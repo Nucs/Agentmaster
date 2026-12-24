@@ -268,7 +268,8 @@
     <!-- Agentmaster (MESSAGING.md section 21.43, VOICE.md): VOICE NOTES - the session vocabulary and the dictionary pass
          (VoiceVocabulary.h, pure), the voice worker protocol (VoiceProtocol.h, pure), the transcriber seam (VoiceBridge.h),
          the worker process, the endpoint client, the spell checker word test, the correction layer (VoiceCorrect.h: its
-         prompt, arguments and guard, pure; the claude call is VoiceCorrect.cpp) and the transcriber. -->
+         prompt, arguments and guard, pure; the claude call is VoiceCorrect.cpp), the change of a voice2text text as its owner
+         says (VoiceRewrite.h: the same three for it, pure; section 21.66.8) and the transcriber. -->
     <ClInclude Include="AgentMaster\VoiceVocabulary.h" />
     <ClInclude Include="AgentMaster\VoiceProtocol.h" />
     <ClInclude Include="AgentMaster\VoiceBridge.h" />
@@ -276,6 +277,7 @@
     <ClInclude Include="AgentMaster\VoiceHttp.h" />
     <ClInclude Include="AgentMaster\VoiceSpellWords.h" />
     <ClInclude Include="AgentMaster\VoiceCorrect.h" />
+    <ClInclude Include="AgentMaster\VoiceRewrite.h" />
     <ClInclude Include="AgentMaster\VoiceTranscriber.h" />
     <!-- Agentmaster (AI_TITLES.md): AI SESSION TITLES - a new session's tab named by a small model at its first real prompt, in
          the style of its folder's other tab titles: the pure half (AiSessionTitle.h: who gets a title, the verdict on a prompt,
@@ -289,8 +291,9 @@
     <!-- Agentmaster (MESSAGING.md section 21.65): a voice note is a queued prompt from its arrival - when it gets a SLOT, the slot
          prompt and its fill by the transcript, finding a slot, and the texts (header-only, pure). -->
     <ClInclude Include="AgentMaster\MessagingVoiceSlot.h" />
-    <!-- Agentmaster (MESSAGING.md section 21.66): the voice2text topic - its name and icon, the transcripts it shows, the MERGE
-         rule (one new line between two transcripts), the messages' look and the texts (header-only, pure). -->
+    <!-- Agentmaster (MESSAGING.md section 21.66): the voice2text topic - its name and icon, the texts it shows, what each text's
+         message looks like (words and buttons), and every rule of the buttons: move, merge, copy, the three ways to edit, send,
+         delete, undo (header-only, pure). -->
     <ClInclude Include="AgentMaster\MessagingVoiceText.h" />
     <!-- Agentmaster (MESSAGING.md section 21.68): files dropped in a topic - what a message carries, where it goes, the temporary
          copy's name, the prompt's mentions and how they are shown, the waiting files, the texts (header-only, pure). -->
@@ -873,8 +876,8 @@
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
     <!-- Agentmaster (MESSAGING.md section 21.66): the service's VOICE2TEXT topic - made when missing and checked once per start, a
-         voice note's words posted back as text with an up-arrow Merge button, and the merge (one edit, then the merged message
-         deleted). Plain C++, no PCH. -->
+         voice note's words posted back as text with a row of buttons, and what the buttons do (section 21.66.8): the words move,
+         merge, are copied, edited, sent into a new session's thread or deleted. Plain C++, no PCH. -->
     <ClCompile Include="AgentMaster\Messaging.VoiceText.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>

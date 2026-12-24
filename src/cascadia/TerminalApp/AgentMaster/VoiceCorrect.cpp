@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Agentmaster — VoiceCorrect (see VoiceCorrect.h): the OS half of the voice notes' correction layer — the system prompt file
-// and one hidden `claude -p` per note, through ClaudeStatus.h's RunClaudeCapture.
+// and one hidden `claude -p` per note, through ClaudeStatus.h's RunClaudeCapture. And of the voice2text topic's "say the change"
+// (VoiceRewrite.h): the same prompt file and hidden claude, with the prompt on standard input.
 
 #include "VoiceCorrect.h"
 
@@ -16,10 +17,13 @@
 #include <fstream>
 #include <iterator>
 #include <mutex>
+#include <optional>
+#include <string_view>
 
 #include "ClaudeSpawn.h" // AppendStateLog, LogSwallowedException
-#include "ClaudeStatus.h" // RunClaudeCapture
-#include "ProfileBootstrap.h" // Profiles::detail::WideToUtf8
+#include "ClaudeStatus.h" // RunClaudeCapture, RunClaudeStreamJson
+#include "ProfileBootstrap.h" // Profiles::detail::WideToUtf8, Utf8ToWide
+#include "VoiceRewrite.h"
 
 namespace Agentmaster::Voice
 {
@@ -40,21 +44,23 @@ namespace Agentmaster::Voice
         }
 
         /// <summary>
-        /// The system prompt's file, written when missing or different (byte compare): claude reads it at every call, and a
-        /// prompt changed by an update must reach the next call. One writer at a time (a static mutex): the voice thread is the
-        /// only caller today, the lock keeps a second one safe.
+        /// A system prompt's file in the profile's voice folder, written when missing or different (byte compare): claude reads it at
+        /// every call, and a prompt changed by an update must reach the next call. One writer at a time (a static mutex): the voice
+        /// thread corrects while a worker thread rewrites.
         /// </summary>
         /// <param name="profileDir">The active profile.</param>
+        /// <param name="leaf">The file's name.</param>
+        /// <param name="prompt">What it must hold.</param>
         /// <returns>The file's full path, or "" when it could not be written.</returns>
-        std::wstring EnsureSystemPromptFile(const std::wstring& profileDir)
+        std::wstring EnsureSystemPromptFile(const std::wstring& profileDir, const wchar_t* leaf, const std::wstring& prompt)
         {
             static std::mutex m;
             std::lock_guard lk{ m };
             const std::filesystem::path dir = std::filesystem::path{ profileDir } / L"voice";
             std::error_code ec;
             std::filesystem::create_directories(dir, ec);
-            const std::filesystem::path file = dir / L"correct-system.txt";
-            const std::string want = Profiles::detail::WideToUtf8(CorrectionSystemPrompt());
+            const std::filesystem::path file = dir / leaf;
+            const std::string want = Profiles::detail::WideToUtf8(prompt);
             {
                 std::ifstream in(file, std::ios::binary);
                 const std::string have((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -81,7 +87,7 @@ namespace Agentmaster::Voice
                 r.error = L"Claude Code was not found on this PC";
                 return r;
             }
-            const std::wstring systemFile = EnsureSystemPromptFile(profileDir);
+            const std::wstring systemFile = EnsureSystemPromptFile(profileDir, L"correct-system.txt", CorrectionSystemPrompt());
             if (systemFile.empty())
             {
                 r.error = L"the correction's system prompt could not be written";
@@ -126,6 +132,86 @@ namespace Agentmaster::Voice
             LogSwallowedException(L"Voice::CorrectTranscript");
             r.ok = false;
             r.error = L"the correction failed (an exception; see hooks.log)";
+            return r;
+        }
+    }
+
+    RewriteResult RewriteText(const std::wstring& claudeExe, const std::wstring& profileDir, const std::wstring& model, const std::wstring& effort,
+                              const std::wstring& text, const std::wstring& instruction) noexcept
+    {
+        RewriteResult r;
+        try
+        {
+            if (claudeExe.empty())
+            {
+                r.error = L"Claude Code was not found on this PC";
+                return r;
+            }
+            const std::wstring systemFile = EnsureSystemPromptFile(profileDir, L"rewrite-system.txt", RewriteSystemPrompt());
+            if (systemFile.empty())
+            {
+                r.error = L"its system prompt could not be written";
+                return r;
+            }
+            ClaudeStreamRun run;
+            run.exe = claudeExe;
+            run.args = BuildRewriteArgs(model, effort.empty() ? std::wstring{ L"low" } : effort, systemFile);
+            run.workDir = (std::filesystem::path{ profileDir } / L"voice").wstring(); // the correction's folder: no CLAUDE.md there
+            run.harnessName = L"voice-rewrite"; // AM_HARNESS: the Fleet Observer and the CLI skip the child
+            run.stdinUtf8 = Profiles::detail::WideToUtf8(BuildRewriteInputLine(BuildRewriteUserPrompt(text, instruction)));
+            run.timeoutMs = kRewriteTimeoutMs;
+            std::optional<RewriteStreamLine> got;
+            run.onLine = [&got](std::string_view line) noexcept -> bool {
+                try
+                {
+                    if (auto read = ReadRewriteStreamLine(Profiles::detail::Utf8ToWide(line)))
+                    {
+                        got = std::move(read);
+                        return true; // the result line ends the conversation: the input closes and the child ends by itself
+                    }
+                    return false;
+                }
+                catch (...)
+                {
+                    // Rule #18. Recovery: this line is passed by; a lost result line reads as "no answer" below.
+                    LogSwallowedException(L"Voice::RewriteText (a line)");
+                    return false;
+                }
+            };
+            const ClaudeStreamResult result = RunClaudeStreamJson(run);
+            r.ms = result.tookMs;
+            if (!got)
+            {
+                r.error = !result.started ? L"claude could not start: " + result.error :
+                          result.timedOut ? L"Claude did not answer within " + std::to_wstring(kRewriteTimeoutMs / 1000) + L" s" :
+                                            L"claude ended without an answer (exit code " + std::to_wstring(result.exitCode) + L")";
+                if (!result.errTail.empty())
+                {
+                    CorrectLog(L"[voice] rewrite: claude said on its error output: " + result.errTail.substr(0, 400));
+                }
+                return r;
+            }
+            if (!got->ok)
+            {
+                r.error = got->error;
+                return r;
+            }
+            const int64_t took = r.ms;
+            r = ReadRewriteAnswer(got->text, text);
+            r.ms = took;
+            if (!r.ok)
+            {
+                // The log keeps the start of what the model said: "it did not work" alone could not be looked into.
+                CorrectLog(L"[voice] rewrite not used (" + r.error + L"): " + got->text.substr(0, 200));
+            }
+            return r;
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the text stays as it is, and the topic says so.
+            LogSwallowedException(L"Voice::RewriteText");
+            r.ok = false;
+            r.error = L"it failed (an exception; see hooks.log)";
             return r;
         }
     }

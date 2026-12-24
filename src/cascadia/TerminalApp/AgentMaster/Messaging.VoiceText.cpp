@@ -2,35 +2,44 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Agentmaster — the Telegram service's 🎤 VOICE2TEXT topic (MESSAGING.md §21.66): a dedicated topic like 🔎 Search, made by the
-// bot whenever it is missing, where a voice note comes back as TEXT. The pure half (the name, the icon, the records, the merge
-// rule, the texts) is MessagingVoiceText.h; the note's way in is the voice path (Messaging.Voice.cpp: _voiceTake routes it here
-// by DecideVoiceNoteRoute's TranscribeForText, _voiceRun gives it the fleet's vocabulary, _voiceDeliver hands its words to
-// _voiceTextPost). Plain C++ (no WinRT, no PCH).
+// bot whenever it is missing, where a voice note comes back as TEXT with a row of buttons under it. The pure half (the records, what
+// a message shows, every rule of the buttons, the texts) is MessagingVoiceText.h; the note's way in is the voice path
+// (Messaging.Voice.cpp: _voiceTake routes it here by DecideVoiceNoteRoute's TranscribeForText, _voiceRun gives it the fleet's
+// vocabulary, _voiceDeliver hands its words to _voiceTextPost, or to _takeVoiceTextReply when the note replies to a text). Plain C++
+// (no WinRT, no PCH).
 //
-// The flow:
-//   tick thread  _ensureVoiceTextTopic: the topic made when missing (with its 🎤 icon and its opening message), or — once per bot
-//                start — checked with its own name and icon, and forgotten after two "thread not found" answers (the next tick
-//                makes a new one); _voiceTextPost: a transcript posted (its words and nothing else, so a copy of it is ready to
-//                paste; ⬆️ Merge on it when one is above) and recorded in MessagingState::voiceTextEntries; _voiceTextMakePlain:
-//                a transcript an earlier build posted with the 🎤 and italics edited to its words alone, one at a time, once
-//   poll thread  _onVoiceTextTap → _voiceTextMerge: the tapped transcript's words joined to the one above it (one new line) by ONE
-//                editMessageText, both records busy meanwhile
-//   send thread  _onVoiceTextMergeEdited: the records follow Telegram's answer; the merged-away message is deleted (or, past 48 h,
-//                edited to a "merged" mark: _voiceTextRetire); a target the user deleted sends the merge one transcript up;
-//                _onVoiceTextMadePlain: the clean-up edit's answer
-// Every merge runs inside the tap's scope (§21.28), so the ⬆️ Merge button spins until the edit and the delete are in, and its
-// toast says what happened.
+// The threads:
+//   tick   _ensureVoiceTextTopic (the topic made when missing, checked once per start); _voiceTextPost (a note's words); _voiceTextSync:
+//          whatever does not show what it should is posted or edited, one message at a time, behind everything else
+//   poll   _onVoiceTextTap: the buttons; _handleVoiceTextMessage: an edit from the input box, "say the change", /words; the editor
+//          page's answer (_onVoiceTextSheetData)
+//   send   the answers: _onVoiceTextPosted, _onVoiceTextShown, and the second halves of the steps (a move, a merge, 🚀)
+//   worker _runVoiceTextRewrite (Claude changes a text); the new thread's picker (_holdForNewThread)
+// Everything a tap sets off is queued in its scope (§21.28), so its button spins until the chat shows the change.
+//
+// How no word is lost:
+//   - a text is recorded, and saved, before it is posted; one that is not posted yet is posted by the next start;
+//   - the records are on disk before the chat changes by them (_voiceTextSaveNow), and a message whose edit was cut off by a stop or a
+//     crash is edited again by the next start;
+//   - a step between two messages changes the records only when Telegram has taken it, and its texts are `busy` until then;
+//   - new words that find their text busy wait for it; ones that cannot be used are told, and shown when nothing else shows them;
+//   - a message found deleted takes its text with it only if the chat had shown those very words (VoiceTextWords::unseen).
 
 #include "Messaging.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
+#include <initializer_list>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include "ClaudeSpawn.h" // LogNav, LogSwallowedException
+#include "MessagingNewThread.h" // NewThreadNameForMessage
 #include "MessagingVoiceText.h"
 
 namespace Agentmaster::Msg
@@ -87,19 +96,34 @@ namespace Agentmaster::Msg
             return r.transportFailed ? std::wstring{ L"no answer from Telegram" } : L"HTTP " + std::to_wstring(r.httpStatus);
         }
 
-        /// <summary>Whether a text holds any words (anything but white space at a merge's seam: VoiceTextSeamSpace).</summary>
-        /// <param name="text">The text.</param>
-        /// <returns>True when there is something to show.</returns>
-        bool HasWords(const std::wstring& text) noexcept
+        /// <summary>
+        /// The outbox key of everything that changes one text's message: a newer edit takes the place of one still waiting, and a delete takes
+        /// its place too (an edit after it would only be refused).
+        /// </summary>
+        /// <param name="messageId">The message.</param>
+        /// <returns>The key.</returns>
+        /// <exception cref="std::bad_alloc">If the key cannot be allocated.</exception>
+        std::wstring VoiceTextOutboxKey(int64_t messageId)
         {
-            for (const wchar_t c : text)
+            return L"v2t:" + std::to_wstring(messageId);
+        }
+
+        /// <summary>
+        /// The message a message REPLIES to (0 = none). ⚠ In a topic every message carries a reply_to_message: with nothing quoted it is the
+        /// topic's creation message, whose id is the thread's.
+        /// </summary>
+        /// <param name="msg">The message.</param>
+        /// <param name="threadId">Its topic.</param>
+        /// <returns>The quoted message, or null.</returns>
+        const json::Value* QuotedMessage(const json::Value& msg, int64_t threadId)
+        {
+            const json::Value* quoted = msg.Find(L"reply_to_message");
+            if (!quoted || quoted->type != json::Value::Type::Obj)
             {
-                if (!VoiceTextSeamSpace(c))
-                {
-                    return true;
-                }
+                return nullptr;
             }
-            return false;
+            const int64_t id = quoted->I64At(L"message_id", 0);
+            return id <= 0 || id == threadId || quoted->Find(L"forum_topic_created") ? nullptr : quoted;
         }
     }
 
@@ -174,7 +198,9 @@ namespace Agentmaster::Msg
             {
                 std::lock_guard lk{ _mtx };
                 _state.voiceTextThreadId = made;
-                _state.voiceTextEntries.clear(); // records of an older topic name messages of no topic now
+                ForgetPostedVoiceTexts(_state.voiceTextEntries); // records of an older topic name messages of no topic now
+                _state.voiceTextSheetMessageId = 0;
+                _voiceTextLookAtMs = 0; // a text that never got a message is posted here
                 _stateDirty = true;
             }
             // Made in this run: it is there, so the start's check has nothing to ask.
@@ -203,6 +229,10 @@ namespace Agentmaster::Msg
         {
             _voiceTextChecked = true;
             _voiceTextGoneAnswers = 0;
+            {
+                std::lock_guard lk{ _mtx };
+                _voiceTextLookAtMs = 0; // from now on _voiceTextSync may edit and post: it looks at every text once
+            }
             _log(L"[msg] voice2text topic (thread " + std::to_wstring(thread) + L") is there: name \x201C" + std::wstring{ kVoiceTextTopicName } + L"\x201D" +
                  (withIcon ? L", icon \U0001F3A4" : L", no icon"));
             return;
@@ -221,7 +251,7 @@ namespace Agentmaster::Msg
         }
         if (r.ThreadNotFound())
         {
-            // One answer is never the verdict (MESSAGING_OUTBOX.md §8): a wrong one would leave the old topic, with its transcripts,
+            // One answer is never the verdict (MESSAGING_OUTBOX.md §8): a wrong one would leave the old topic, with its texts,
             // beside a new empty one. The second, kVoiceTextGoneProbeGapMs later, is.
             if (++_voiceTextGoneAnswers < 2)
             {
@@ -237,7 +267,8 @@ namespace Agentmaster::Msg
                 if (_state.voiceTextThreadId == thread)
                 {
                     _state.voiceTextThreadId = 0;
-                    _state.voiceTextEntries.clear();
+                    ForgetPostedVoiceTexts(_state.voiceTextEntries);
+                    _state.voiceTextSheetMessageId = 0;
                     _stateDirty = true;
                     forgot = true;
                 }
@@ -254,219 +285,1147 @@ namespace Agentmaster::Msg
              std::to_wstring(kVoiceTextRetryMs / 1000) + L" s");
     }
 
-    // ===== a transcript ==============================================================================================
+    // ===== a text's message: posted, and kept right ==================================================================
+
+    VoiceTextLook MessagingService::_voiceTextLookLocked() const noexcept
+    {
+        VoiceTextLook look;
+        look.wordButtons = _state.voiceTextWordButtons;
+        look.inputBox = !_botInlineMode.load();
+        return look;
+    }
+
+    void MessagingService::_voiceTextTouchLocked() noexcept
+    {
+        _voiceTextLookAtMs = 0;
+        _tickRequested = true;
+    }
+
+    void MessagingService::_voiceTextSaveNow()
+    {
+        {
+            std::lock_guard lk{ _mtx };
+            _stateDirty = true;
+            _lastStateSaveMs = 0; // due now: the gap between saves only spares the disk from the fleet's steady changes
+        }
+        _saveStateIfDirty(false);
+    }
 
     void MessagingService::_voiceTextPost(int64_t threadId, int64_t noteMessageId, const std::wstring& text, const std::wstring& correctionError)
     {
-        if (!HasWords(text))
+        const std::wstring words = NormalizeVoiceTextWords(text);
+        if (words.empty())
         {
-            // Silence or noise: no transcript to show — and none to merge, so no record either.
+            // Silence or noise: no text to show, so no record either.
             _reply(threadId, VoiceTextNoWordsHtml(), false, json::Value{}, noteMessageId);
             _log(L"[msg] voice2text topic: voice note " + std::to_wstring(noteMessageId) + L" holds no words");
             return;
         }
-        // The words and nothing else (the owner's rule: a copy of the message must be ready to paste), never cut: one message for a usual
-        // note, more for a very long one. Only a one-message transcript can take part in a merge.
-        const std::vector<std::wstring> pages = VoiceTextPages(text);
-        const bool whole = pages.size() == 1;
         bool recorded = false;
-        bool button = false;
         {
             std::lock_guard lk{ _mtx };
             // Recorded only in the topic it belongs to: a note whose topic was made again while it was transcribed is posted where its
             // thread's posts now go (the outbox moves them), but the new topic's list starts empty.
-            if (threadId > 0 && threadId == _state.voiceTextThreadId)
+            if (threadId > 0 && threadId == _state.voiceTextThreadId && noteMessageId > 0 &&
+                FindVoiceTextEntryByNote(_state.voiceTextEntries, noteMessageId) == std::wstring::npos)
             {
-                // ⬆️ Merge goes on every one-message transcript with a transcript above it (the owner's "the second voice message gets
-                // a button"); the first one here has nothing to merge into.
-                button = whole && !_state.voiceTextEntries.empty();
                 VoiceTextEntry e;
-                e.noteMessageId = noteMessageId;
-                e.text = text;
-                e.mergeButton = button;
-                e.whole = whole;
-                e.plain = true; // posted as the words alone: nothing for _voiceTextMakePlain to do
-                e.postedMs = WallMs();
-                // In the list NOW, in delivery order — the order the posts go out in (one outbox, FIFO at one priority) — so "the one
-                // above" is right even before the answers come. Saved once its message id is known (the answer marks the state).
+                e.words.noteMessageId = noteMessageId;
+                e.words.text = words;
+                e.words.unseen = true; // until Telegram has taken it: a restart before that posts it then
                 AppendVoiceTextEntry(_state.voiceTextEntries, std::move(e));
+                _stateDirty = true;
                 recorded = true;
             }
         }
-        const json::Value markup = button ? _buttons(VoiceTextMergeButtonRows()) : json::Value{};
-        auto self = weak_from_this();
-        for (size_t i = 0; i < pages.size(); ++i)
+        if (recorded)
         {
-            std::function<void(const TgResult&)> onDone;
-            if (i == 0 && recorded)
+            _voiceTextSaveNow(); // the words exist nowhere else yet
+            _voiceTextPostEntry(noteMessageId);
+        }
+        else
+        {
+            for (const std::wstring& page : VoiceTextCopyPages(words))
             {
-                // The FIRST page's answer names the record's message (the only page of a mergeable transcript). A refused post drops
-                // the record: a merge must never aim at a message that does not exist.
-                onDone = [self, noteMessageId](const TgResult& sent) {
-                    const auto me = self.lock();
-                    if (!me)
-                    {
-                        return;
-                    }
-                    const int64_t posted = sent.ok ? sent.result.I64At(L"message_id", 0) : 0;
-                    std::lock_guard lk{ me->_mtx };
-                    auto& entries = me->_state.voiceTextEntries;
-                    const size_t at = FindVoiceTextEntryByNote(entries, noteMessageId);
-                    if (at == std::wstring::npos)
-                    {
-                        return; // the topic was made again, or the record left the list meanwhile
-                    }
-                    if (posted > 0)
-                    {
-                        entries[at].messageId = posted;
-                        me->_stateDirty = true; // structural: a restart must still find the message a ⬆️ Merge names
-                    }
-                    else if (entries[at].messageId <= 0 && !entries[at].busy)
-                    {
-                        entries.erase(entries.begin() + static_cast<std::ptrdiff_t>(at));
-                    }
-                };
+                _sendText(threadId, page, true, SendPriority::Final, L"", json::Value{}, nullptr, noteMessageId);
             }
-            // Silent, quoting the note — the echo's way — and only the last page carries the keyboard (one page when it has one). The
-            // quote says which note the words are of, and a copy of the message leaves it out.
-            _sendText(threadId, pages[i], true, SendPriority::Final, L"", i + 1 == pages.size() ? markup : json::Value{}, std::move(onDone), noteMessageId);
         }
         if (!correctionError.empty())
         {
             // The correction failed: its reason follows in a message of ITS OWN — under the words, where a session's echo puts it, a copy
-            // of the transcript would take it along. Silent, quoting the same note.
+            // of the text would take it along. Silent, quoting the same note.
             _reply(threadId, VoiceTextNotCorrectedHtml(correctionError), false, json::Value{}, noteMessageId);
         }
-        _log(L"[msg] voice2text topic: voice note " + std::to_wstring(noteMessageId) + L" posted as text (" + std::to_wstring(text.size()) + L" chars, " +
-             std::to_wstring(pages.size()) + L" message(s)" + (button ? L", with \x2B06\xFE0F Merge" : L"") + (correctionError.empty() ? L"" : L", not corrected: said under it") +
-             (recorded ? L"" : L", not recorded: its topic was made again") + L")");
+        _log(L"[msg] voice2text topic: voice note " + std::to_wstring(noteMessageId) + L" goes up as text (" + std::to_wstring(words.size()) + L" chars" +
+             (correctionError.empty() ? L"" : L", not corrected: said under it") + (recorded ? L"" : L", without buttons: its topic was made again") + L")");
     }
 
-    // ===== the look of an earlier build's transcripts ================================================================
-
-    void MessagingService::_voiceTextMakePlain()
+    void MessagingService::_voiceTextPostEntry(int64_t noteMessageId)
     {
-        if (!_voiceTextChecked)
-        {
-            return; // voice notes are off, or the start's check has not found the topic yet: its messages may be gone with it
-        }
-        int64_t messageId = 0;
-        std::wstring html;
-        bool button = false;
+        std::lock_guard show{ _voiceTextShowMtx };
+        int64_t threadId = 0;
+        uint32_t base = 0;
+        VoiceTextView view;
         {
             std::lock_guard lk{ _mtx };
-            if (WallMs() < _voiceTextPlainRetryAtMs)
+            auto& entries = _state.voiceTextEntries;
+            size_t at = FindVoiceTextEntryByNote(entries, noteMessageId);
+            threadId = _state.voiceTextThreadId;
+            if (at == std::wstring::npos || threadId <= 0 || entries[at].messageId > 0 || entries[at].posting)
             {
-                return;
+                return; // gone, there already, on its way — or no topic yet: the one made next gets it
             }
-            const size_t at = NextVoiceTextToMakePlain(_state.voiceTextEntries);
-            if (at == std::wstring::npos)
-            {
-                return; // nearly every tick: every transcript shows its words alone, or an edit of one is still on its way
-            }
-            VoiceTextEntry& e = _state.voiceTextEntries[at];
-            // One page: the words fitted one message with the 🎤 and the italics around them (whole), so they fit without.
-            html = VoiceTextPages(e.text).front();
-            messageId = e.messageId;
-            button = e.mergeButton;
-            // Busy until Telegram answers: a merge planned meanwhile would edit the same message, and this edit — queued behind it, with
-            // the words of before — would take the merged ones away again. LAST in the lock: nothing after it here can throw and leave
-            // the flag set.
-            e.busy = true;
+            // Telegram puts the message at the END of the topic, so its record goes to the end of the list: "the text above" stays true.
+            std::rotate(entries.begin() + static_cast<std::ptrdiff_t>(at), entries.begin() + static_cast<std::ptrdiff_t>(at) + 1, entries.end());
+            at = entries.size() - 1;
+            view = BuildVoiceTextView(entries, at, _voiceTextLookLocked(), WallMs());
+            base = VoiceTextBase(entries[at].words.text);
+            entries[at].posting = true; // last: nothing after it here can throw and leave it set
         }
+        const uint32_t hash = VoiceTextViewHash(view);
         try
         {
             auto self = weak_from_this();
-            // Behind every post and answer (WorkLogEdit): it is only a look, and a start has more urgent things to say.
-            _editText(messageId,
-                      html,
-                      SendPriority::WorkLogEdit,
-                      L"",
-                      button ? _buttons(VoiceTextMergeButtonRows()) : json::Value{}, // an edit without a keyboard would remove ⬆️ Merge
-                      [self, messageId](const TgResult& r) {
+            // Keyed: the outbox then tries it until Telegram answers (§21.50), and holds the topic's later posts behind it.
+            _sendText(threadId, view.html, true, SendPriority::Final, L"v2tp:" + std::to_wstring(noteMessageId), VoiceTextKeyboard(view.rows),
+                      [self, noteMessageId, hash, base](const TgResult& r) {
                           if (const auto me = self.lock())
                           {
-                              me->_onVoiceTextMadePlain(messageId, r);
+                              me->_onVoiceTextPosted(noteMessageId, hash, base, r);
                           }
-                      });
+                      },
+                      noteMessageId);
         }
         catch (...)
         {
-            // Nothing was queued: the record is free again (a busy one would refuse every merge with it until the next start), and the
-            // tick loop's catch reports the failure (Rule #18: logged there, with its stack).
+            // Nothing was queued: the text is still to be posted, and the caller's catch reports the failure (Rule #18: logged there).
             std::lock_guard lk{ _mtx };
-            if (const size_t at = FindVoiceTextEntry(_state.voiceTextEntries, messageId); at != std::wstring::npos)
+            if (const size_t at = FindVoiceTextEntryByNote(_state.voiceTextEntries, noteMessageId); at != std::wstring::npos)
             {
-                _state.voiceTextEntries[at].busy = false;
+                _state.voiceTextEntries[at].posting = false;
             }
+            _voiceTextTouchLocked();
             throw;
         }
     }
 
-    void MessagingService::_onVoiceTextMadePlain(int64_t messageId, const TgResult& r) noexcept
+    void MessagingService::_onVoiceTextPosted(int64_t noteMessageId, uint32_t hash, uint32_t base, const TgResult& r) noexcept
     {
         try
         {
-            // Deleted in Telegram meanwhile: its record goes, as after a merge's edit that finds the message gone.
+            const int64_t posted = r.ok ? r.result.I64At(L"message_id", 0) : 0;
+            // A 400 is Telegram's no to THIS message, the same one next time — unless it is about the topic, which is made again.
+            const bool refused = !r.ok && r.httpStatus == 400 && !r.ThreadNotFound();
+            std::wstring alone;
+            int64_t threadId = 0;
+            {
+                std::lock_guard lk{ _mtx };
+                auto& entries = _state.voiceTextEntries;
+                const size_t at = FindVoiceTextEntryByNote(entries, noteMessageId);
+                if (at != std::wstring::npos && entries[at].messageId <= 0)
+                {
+                    VoiceTextEntry& e = entries[at];
+                    e.posting = false;
+                    if (posted > 0)
+                    {
+                        e.messageId = posted;
+                        e.postedMs = WallMs();
+                        e.shown = hash;
+                        e.words.unseen = VoiceTextBase(e.words.text) != base; // changed while the post was on its way: the tick edits it
+                    }
+                    else if (refused)
+                    {
+                        alone = e.words.text;
+                        threadId = _state.voiceTextThreadId;
+                        entries.erase(entries.begin() + static_cast<std::ptrdiff_t>(at));
+                    }
+                    else
+                    {
+                        _voiceTextRestUntilMs = WallMs() + (r.ThreadNotFound() ? kVoiceTextRetryMs : kVoiceTextRestMs);
+                    }
+                    _stateDirty = true; // a restart must find the message, or know that there is none
+                    _voiceTextTouchLocked(); // and the text above it now has one below
+                }
+            }
+            _tickCv.notify_all();
+            if (posted > 0)
+            {
+                _log(L"[msg] voice2text: the text of voice note " + std::to_wstring(noteMessageId) + L" is message " + std::to_wstring(posted));
+                return;
+            }
+            if (!alone.empty())
+            {
+                // The words matter, the buttons do not: they go up as they are, over as many messages as they need.
+                for (const std::wstring& page : VoiceTextCopyPages(alone))
+                {
+                    _sendText(threadId, page, true, SendPriority::Final, L"", json::Value{}, nullptr, noteMessageId);
+                }
+            }
+            _log(L"[msg] voice2text: Telegram did not take the text of voice note " + std::to_wstring(noteMessageId) + L" (" + WhyNot(r) + L")" +
+                 (alone.empty() ? L"; it is posted again later" : L"; its words go up without buttons"));
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the record keeps what it knows; a text without a message is posted again by a later tick or start.
+            LogSwallowedException(L"MessagingService::_onVoiceTextPosted");
+        }
+    }
+
+    void MessagingService::_voiceTextSync()
+    {
+        std::vector<VoiceTextChange> ready;
+        std::vector<int64_t> posts;
+        int64_t edit = 0;
+        bool sheetOver = false;
+        {
+            std::lock_guard lk{ _mtx };
+            const int64_t now = WallMs();
+            if (now < _voiceTextLookAtMs)
+            {
+                return; // nearly every tick: every message shows what it should, and nothing ends yet
+            }
+            auto& entries = _state.voiceTextEntries;
+            int64_t next = INT64_MAX; // when something ends by itself
+            for (auto it = _voiceTextChanges.begin(); it != _voiceTextChanges.end();)
+            {
+                const size_t at = FindVoiceTextEntryByNote(entries, it->noteMessageId);
+                if (at != std::wstring::npos && entries[at].busy)
+                {
+                    ++it; // its step still runs; the step's end looks here again
+                    continue;
+                }
+                ready.push_back(std::move(*it));
+                it = _voiceTextChanges.erase(it);
+            }
+            if (_state.voiceTextSheetMessageId > 0)
+            {
+                const int64_t over = _state.voiceTextSheetPostedMs + kVoiceTextSheetStaysMs;
+                sheetOver = now >= over;
+                next = sheetOver ? next : (std::min)(next, over);
+            }
+            const bool mayAct = _voiceTextChecked && now >= _voiceTextRestUntilMs;
+            if (now < _voiceTextRestUntilMs)
+            {
+                next = (std::min)(next, _voiceTextRestUntilMs);
+            }
+            // One edit of the tick's own at a time: these only follow what the user did, and must not fill the chat's budget. The answer to
+            // the one on its way looks here again.
+            const bool waits = std::any_of(entries.begin(), entries.end(), [](const VoiceTextEntry& e) { return e.queued != 0; });
+            const VoiceTextLook look = _voiceTextLookLocked();
+            for (size_t i = entries.size(); i-- > 0;)
+            {
+                VoiceTextEntry& e = entries[i];
+                if (e.ask != VoiceTextAsk::None)
+                {
+                    if (now >= e.askUntilMs)
+                    {
+                        e.ask = VoiceTextAsk::None;
+                        e.askUntilMs = 0;
+                    }
+                    else
+                    {
+                        next = (std::min)(next, e.askUntilMs);
+                    }
+                }
+                if (e.unfoldUntilMs != 0)
+                {
+                    if (now >= e.unfoldUntilMs)
+                    {
+                        e.unfoldUntilMs = 0;
+                    }
+                    else
+                    {
+                        next = (std::min)(next, e.unfoldUntilMs);
+                    }
+                }
+                if (!mayAct || e.busy)
+                {
+                    continue;
+                }
+                if (e.messageId <= 0)
+                {
+                    if (!e.posting)
+                    {
+                        posts.push_back(e.words.noteMessageId);
+                    }
+                }
+                else if (edit == 0 && !waits && VoiceTextViewHash(BuildVoiceTextView(entries, i, look, now)) != e.shown)
+                {
+                    edit = e.messageId; // the newest first: that is where the user looks
+                }
+            }
+            _voiceTextLookAtMs = next;
+        }
+        if (sheetOver)
+        {
+            _endVoiceTextSheet();
+        }
+        for (auto& change : ready)
+        {
+            _voiceTextChange(std::move(change));
+        }
+        for (auto note = posts.rbegin(); note != posts.rend(); ++note)
+        {
+            _voiceTextPostEntry(*note); // the oldest first, so they stand in the topic in their old order
+        }
+        if (edit > 0)
+        {
+            _voiceTextShow(edit, SendPriority::WorkLogEdit);
+        }
+    }
+
+    void MessagingService::_voiceTextShow(int64_t messageId, SendPriority prio, bool endsStep)
+    {
+        std::lock_guard show{ _voiceTextShowMtx };
+        VoiceTextView view;
+        uint32_t hash = 0;
+        uint32_t base = 0;
+        {
+            std::lock_guard lk{ _mtx };
+            auto& entries = _state.voiceTextEntries;
+            const size_t at = FindVoiceTextEntry(entries, messageId);
+            if (at == std::wstring::npos)
+            {
+                return;
+            }
+            VoiceTextEntry& e = entries[at];
+            if (e.busy && !endsStep)
+            {
+                return; // the end of its step shows it, with whatever changed meanwhile
+            }
+            view = BuildVoiceTextView(entries, at, _voiceTextLookLocked(), WallMs());
+            hash = VoiceTextViewHash(view);
+            base = VoiceTextBase(e.words.text);
+            if (hash == (e.queued != 0 ? e.queued : e.shown))
+            {
+                // The message shows just this already, or is about to: two texts with the same words traded places, or a change is in the
+                // part of a long text that its short form leaves out.
+                if (e.words.unseen && e.queued == 0)
+                {
+                    e.words.unseen = false;
+                    _stateDirty = true;
+                }
+                if (endsStep)
+                {
+                    e.busy = false;
+                    _voiceTextTouchLocked();
+                }
+                return;
+            }
+            e.queued = hash;
+        }
+        try
+        {
+            auto self = weak_from_this();
+            _editText(messageId, view.html, prio, VoiceTextOutboxKey(messageId), VoiceTextKeyboard(view.rows), [self, messageId, hash, base, endsStep](const TgResult& r) {
+                if (const auto me = self.lock())
+                {
+                    me->_onVoiceTextShown(messageId, hash, base, endsStep, r);
+                }
+            });
+        }
+        catch (...)
+        {
+            // Nothing was queued: a later tick edits it, and the caller's catch reports the failure (Rule #18: logged there).
+            std::lock_guard lk{ _mtx };
+            if (const size_t at = FindVoiceTextEntry(_state.voiceTextEntries, messageId); at != std::wstring::npos)
+            {
+                VoiceTextEntry& e = _state.voiceTextEntries[at];
+                e.queued = 0;
+                e.busy = e.busy && !endsStep;
+            }
+            _voiceTextTouchLocked();
+            throw;
+        }
+    }
+
+    void MessagingService::_onVoiceTextShown(int64_t messageId, uint32_t hash, uint32_t base, bool endsStep, const TgResult& r) noexcept
+    {
+        try
+        {
+            const bool taken = r.ok || r.NotModified(); // "not modified": an earlier try went through and its answer was lost
             const bool gone = VoiceTextEditTargetGone(r.httpStatus, r.description);
-            // Taken; or "not modified" (an earlier try went through and its answer was lost); or a 400 — Telegram's no to THIS edit, the
-            // same one next time. In each case nothing is left to do for the message's look.
-            const bool settled = r.ok || r.NotModified() || r.httpStatus == 400;
+            std::wstring alone;
+            int64_t threadId = 0;
+            bool known = false;
             {
                 std::lock_guard lk{ _mtx };
                 auto& entries = _state.voiceTextEntries;
                 if (const size_t at = FindVoiceTextEntry(entries, messageId); at != std::wstring::npos)
                 {
-                    if (gone)
+                    known = true;
+                    VoiceTextEntry& e = entries[at];
+                    if (e.queued == hash)
                     {
-                        entries.erase(entries.begin() + static_cast<std::ptrdiff_t>(at));
+                        e.queued = 0; // else a newer edit waits behind this one, and its answer counts
+                    }
+                    if (endsStep)
+                    {
+                        e.busy = false;
+                    }
+                    const bool sameWords = VoiceTextBase(e.words.text) == base;
+                    if (taken)
+                    {
+                        e.shown = hash;
+                        e.words.unseen = e.words.unseen && !sameWords;
+                    }
+                    else if (gone)
+                    {
+                        _voiceTextGoneLocked(messageId);
+                    }
+                    else if (r.httpStatus == 400)
+                    {
+                        // Telegram's no to this very look, the same one next time: never asked for again. Words that nothing shows yet
+                        // still have to reach the user.
+                        e.shown = hash;
+                        if (e.words.unseen && sameWords)
+                        {
+                            alone = e.words.text;
+                            threadId = _state.voiceTextThreadId;
+                            e.words.unseen = false;
+                        }
                     }
                     else
                     {
-                        entries[at].busy = false;
-                        entries[at].plain = settled;
+                        _voiceTextRestUntilMs = WallMs() + kVoiceTextRestMs; // nothing about the message (the user blocked the bot): later
                     }
-                    _stateDirty = _stateDirty || settled; // `gone` is a 400 too: saved, so the next start does not ask again
-                }
-                if (!settled)
-                {
-                    // No answer, or a refusal that passes (Telegram down, the bot blocked): the same message again, after a while.
-                    _voiceTextPlainRetryAtMs = WallMs() + kVoiceTextPlainRetryMs;
+                    _stateDirty = true;
+                    _voiceTextTouchLocked();
                 }
             }
-            if (gone)
+            _tickCv.notify_all();
+            if (taken || !known)
             {
-                _log(L"[msg] voice2text: message " + std::to_wstring(messageId) + L" is gone (deleted in Telegram); its transcript is forgotten");
+                return;
             }
-            else if (r.ok || r.NotModified())
+            for (const std::wstring& page : alone.empty() ? std::vector<std::wstring>{} : VoiceTextCopyPages(alone))
             {
-                _log(L"[msg] voice2text: message " + std::to_wstring(messageId) + L" shows its words alone now (an earlier build had posted it with the \U0001F3A4 and italics)");
+                _sendText(threadId, page, true, SendPriority::Final, L"", json::Value{}, nullptr, messageId);
             }
-            else
-            {
-                _log(L"[msg] voice2text: message " + std::to_wstring(messageId) + L" could not be edited to its words alone (" + WhyNot(r) + L"); " +
-                     (settled ? std::wstring{ L"it stays as it is" } : L"tried again in " + std::to_wstring(kVoiceTextPlainRetryMs / 60000) + L" min"));
-            }
+            _log(L"[msg] voice2text: message " + std::to_wstring(messageId) +
+                 (gone ? std::wstring{ L" is gone (deleted in Telegram)" } :
+                         L" could not be edited (" + WhyNot(r) + L")" + (alone.empty() ? L"" : L"; its new words go up in a message of their own")));
         }
         catch (...)
         {
-            // Rule #18. Recovery: the record is freed (best effort) so a merge can use it; its look is tried again at the next tick or
-            // start — a repeated edit answers "not modified".
-            LogSwallowedException(L"MessagingService::_onVoiceTextMadePlain");
-            try
+            // Rule #18. Recovery: the text is free for the next tap; what its message shows is worked out again by the next tick.
+            LogSwallowedException(L"MessagingService::_onVoiceTextShown");
+            if (endsStep)
             {
-                std::lock_guard lk{ _mtx };
-                if (const size_t at = FindVoiceTextEntry(_state.voiceTextEntries, messageId); at != std::wstring::npos)
+                _voiceTextFree({ messageId });
+            }
+        }
+    }
+
+    void MessagingService::_voiceTextGoneLocked(int64_t messageId) noexcept
+    {
+        auto& entries = _state.voiceTextEntries;
+        const size_t at = FindVoiceTextEntry(entries, messageId);
+        if (at == std::wstring::npos)
+        {
+            return;
+        }
+        if (entries[at].words.unseen)
+        {
+            VoiceTextEntry again; // everything about the old message goes; the words are posted by the tick
+            again.words = std::move(entries[at].words);
+            entries[at] = std::move(again);
+        }
+        else
+        {
+            entries.erase(entries.begin() + static_cast<std::ptrdiff_t>(at));
+        }
+        _stateDirty = true;
+        _voiceTextTouchLocked();
+    }
+
+    void MessagingService::_voiceTextFree(std::initializer_list<int64_t> messageIds) noexcept
+    {
+        {
+            std::lock_guard lk{ _mtx };
+            for (const int64_t id : messageIds)
+            {
+                if (const size_t at = FindVoiceTextEntry(_state.voiceTextEntries, id); at != std::wstring::npos)
                 {
                     _state.voiceTextEntries[at].busy = false;
                 }
             }
-            catch (...)
+            _voiceTextTouchLocked();
+        }
+        _tickCv.notify_all();
+    }
+
+    // ===== the buttons ===============================================================================================
+
+    std::wstring MessagingService::_onVoiceTextTap(const std::wstring& data, int64_t threadId, int64_t messageId)
+    {
+        const VoiceTextTap tap = ParseVoiceTextTap(data);
+        LogNav(L"remote telegram voice2text " + data.substr((std::min)(data.size(), kVoiceTextCallbackPrefix.size())) + L" msg=" + std::to_wstring(messageId) + L" thread=" +
+               std::to_wstring(threadId));
+        switch (tap)
+        {
+        case VoiceTextTap::Up:
+        case VoiceTextTap::Down:
+            return _voiceTextMove(messageId, tap == VoiceTextTap::Up, 0);
+        case VoiceTextTap::Merge:
+            return _voiceTextMerge(messageId, 0);
+        case VoiceTextTap::Copy:
+            return _voiceTextCopy(messageId);
+        case VoiceTextTap::BoxOff:
+            return VoiceTextBoxOffToast(!_botInlineMode.load());
+        case VoiceTextTap::Sheet:
+            return _voiceTextSheet(messageId);
+        case VoiceTextTap::Send:
+        case VoiceTextTap::SendAgain:
+            return _voiceTextSend(messageId, tap == VoiceTextTap::SendAgain);
+        case VoiceTextTap::Delete:
+            return _voiceTextAsk(messageId, VoiceTextAsk::Delete);
+        case VoiceTextTap::DeleteYes:
+            return _voiceTextDelete(messageId);
+        case VoiceTextTap::Keep:
+            return _voiceTextAsk(messageId, VoiceTextAsk::None);
+        case VoiceTextTap::Undo:
+            return _voiceTextUndo(messageId);
+        case VoiceTextTap::None:
+        default:
+            return {}; // a button of a newer build: this one does not know it
+        }
+    }
+
+    void MessagingService::_voiceTextStepEdit(int64_t tappedId, int64_t editedId, const VoiceTextView& view, std::function<void(const TgResult&)> onDone)
+    {
+        try
+        {
+            // The records still say what the messages show NOW, but for the edited one they say "not known" (VoiceTextEntriesToJson): a crash
+            // before its answer makes the next start edit it back, and the step simply did not happen.
+            _voiceTextSaveNow();
+            _editText(editedId, view.html, SendPriority::Final, VoiceTextOutboxKey(editedId), VoiceTextKeyboard(view.rows), std::move(onDone));
+        }
+        catch (...)
+        {
+            // Nothing was queued: both texts are free again (a busy pair would refuse every tap until the next start), and the caller's
+            // catch reports the failure (Rule #18: logged there, with its stack).
             {
-                // Rule #18. Recovery: none left — the record stays busy until the next start drops every busy flag (never saved).
-                LogSwallowedException(L"MessagingService::_onVoiceTextMadePlain (free the record)");
+                std::lock_guard lk{ _mtx };
+                if (const size_t at = FindVoiceTextEntry(_state.voiceTextEntries, editedId); at != std::wstring::npos)
+                {
+                    _state.voiceTextEntries[at].queued = 0;
+                }
+            }
+            _voiceTextFree({ tappedId, editedId });
+            throw;
+        }
+    }
+
+    std::wstring MessagingService::_voiceTextMove(int64_t messageId, bool up, int attempt)
+    {
+        std::lock_guard show{ _voiceTextShowMtx };
+        VoiceTextNeighborPlan plan;
+        VoiceTextView view;
+        uint32_t hash = 0;
+        int64_t neighborId = 0;
+        {
+            std::lock_guard lk{ _mtx };
+            auto& entries = _state.voiceTextEntries;
+            plan = PlanVoiceTextMove(entries, messageId, up);
+            if (plan.verdict == VoiceTextNeighborVerdict::Go)
+            {
+                // The neighbor's message as it will be: the view of a copy of the list in which the two have traded already.
+                std::vector<VoiceTextEntry> after = entries;
+                SwapVoiceTextWords(after[plan.tapped], after[plan.neighbor]);
+                view = BuildVoiceTextView(after, plan.neighbor, _voiceTextLookLocked(), WallMs());
+                hash = VoiceTextViewHash(view);
+                neighborId = entries[plan.neighbor].messageId;
+                _stateDirty = true; // a save before the answer writes "not known" for this message (VoiceTextEntriesToJson)
+                entries[plan.neighbor].queued = hash; // from here on nothing in this scope can throw
+                entries[plan.neighbor].busy = true;
+                entries[plan.tapped].busy = true;
             }
         }
+        const std::wstring toast = VoiceTextMoveToast(plan.verdict, up);
+        if (plan.verdict != VoiceTextNeighborVerdict::Go)
+        {
+            _log(L"[msg] voice2text: message " + std::to_wstring(messageId) + (up ? L" not moved up: " : L" not moved down: ") + toast);
+            return toast;
+        }
+        auto self = weak_from_this();
+        _voiceTextStepEdit(messageId, neighborId, view, [self, messageId, neighborId, up, attempt, hash](const TgResult& r) {
+            if (const auto me = self.lock())
+            {
+                me->_onVoiceTextMoveEdited(messageId, neighborId, up, attempt, hash, r);
+            }
+        });
+        return toast;
+    }
+
+    void MessagingService::_onVoiceTextMoveEdited(int64_t messageId, int64_t neighborId, bool up, int attempt, uint32_t hash, const TgResult& r) noexcept
+    {
+        try
+        {
+            if (r.ok || r.NotModified())
+            {
+                {
+                    std::lock_guard lk{ _mtx };
+                    auto& entries = _state.voiceTextEntries;
+                    const size_t tapped = FindVoiceTextEntry(entries, messageId);
+                    const size_t neighbor = FindVoiceTextEntry(entries, neighborId);
+                    if (tapped != std::wstring::npos && neighbor != std::wstring::npos)
+                    {
+                        SwapVoiceTextWords(entries[tapped], entries[neighbor]);
+                        entries[neighbor].words.unseen = false;
+                        entries[tapped].words.unseen = true; // the message that showed them has just been given other words
+                    }
+                    if (neighbor != std::wstring::npos)
+                    {
+                        VoiceTextEntry& n = entries[neighbor];
+                        n.shown = hash;
+                        n.queued = n.queued == hash ? 0 : n.queued;
+                        n.busy = false;
+                    }
+                    _stateDirty = true;
+                    _voiceTextTouchLocked();
+                }
+                _tickCv.notify_all();
+                _voiceTextSaveNow(); // the neighbor's old words are in no message until the next edit is in
+                // The tapped message stays busy until it shows its new words: a second tap on it in between would be about words the user
+                // does not see there yet.
+                _voiceTextShow(messageId, SendPriority::Final, true);
+                _log(L"[msg] voice2text: messages " + std::to_wstring(messageId) + L" and " + std::to_wstring(neighborId) + L" traded their texts (" + (up ? L"up)" : L"down)"));
+                return;
+            }
+            const bool gone = VoiceTextEditTargetGone(r.httpStatus, r.description);
+            {
+                std::lock_guard lk{ _mtx };
+                auto& entries = _state.voiceTextEntries;
+                if (const size_t neighbor = FindVoiceTextEntry(entries, neighborId); neighbor != std::wstring::npos)
+                {
+                    entries[neighbor].queued = 0;
+                    if (gone)
+                    {
+                        _voiceTextGoneLocked(neighborId);
+                    }
+                }
+            }
+            _voiceTextFree({ messageId, neighborId });
+            if (gone)
+            {
+                // The user deleted the neighbor in Telegram (only the edit can tell): the next one on that side is the neighbor.
+                _log(L"[msg] voice2text: message " + std::to_wstring(neighborId) + L" is gone (deleted in Telegram); message " + std::to_wstring(messageId) + L" moves past it");
+                _toastScopeTaps(attempt + 1 < kVoiceTextNeighborTriesMax ? _voiceTextMove(messageId, up, attempt + 1) :
+                                                                           VoiceTextMoveToast(VoiceTextNeighborVerdict::NoNeighbor, up));
+                return;
+            }
+            const std::wstring why = WhyNot(r);
+            _log(L"[msg] voice2text: Telegram refused the move of message " + std::to_wstring(messageId) + L" (" + why + L")");
+            _toastScopeTaps(L"Telegram did not take the move: " + why);
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: both texts are free, the records say what they said, and the next tick makes the messages show that.
+            LogSwallowedException(L"MessagingService::_onVoiceTextMoveEdited");
+            _voiceTextFree({ messageId, neighborId });
+        }
+    }
+
+    std::wstring MessagingService::_voiceTextMerge(int64_t messageId, int attempt)
+    {
+        std::lock_guard show{ _voiceTextShowMtx };
+        VoiceTextNeighborPlan plan;
+        VoiceTextView view;
+        uint32_t hash = 0;
+        int64_t aboveId = 0;
+        {
+            std::lock_guard lk{ _mtx };
+            auto& entries = _state.voiceTextEntries;
+            plan = PlanVoiceTextMerge(entries, messageId);
+            if (plan.verdict == VoiceTextNeighborVerdict::Go)
+            {
+                // The upper message as it will be: with the words of both, and nothing below it when the tapped text was the last.
+                std::vector<VoiceTextEntry> after = entries;
+                MergeVoiceTextWords(after[plan.neighbor], after[plan.tapped], plan.merged);
+                after.erase(after.begin() + static_cast<std::ptrdiff_t>(plan.tapped));
+                view = BuildVoiceTextView(after, plan.neighbor, _voiceTextLookLocked(), WallMs());
+                hash = VoiceTextViewHash(view);
+                aboveId = entries[plan.neighbor].messageId;
+                _stateDirty = true; // a save before the answer writes "not known" for this message (VoiceTextEntriesToJson)
+                entries[plan.neighbor].queued = hash; // from here on nothing in this scope can throw
+                entries[plan.neighbor].busy = true;
+                entries[plan.tapped].busy = true;
+            }
+        }
+        const std::wstring toast = VoiceTextMergeToast(plan.verdict);
+        if (plan.verdict != VoiceTextNeighborVerdict::Go)
+        {
+            _log(L"[msg] voice2text: message " + std::to_wstring(messageId) + L" not merged: " + toast);
+            return toast;
+        }
+        auto self = weak_from_this();
+        _voiceTextStepEdit(messageId, aboveId, view, [self, messageId, aboveId, merged = plan.merged, attempt, hash](const TgResult& r) {
+            if (const auto me = self.lock())
+            {
+                me->_onVoiceTextMergeEdited(messageId, aboveId, merged, attempt, hash, r);
+            }
+        });
+        return toast;
+    }
+
+    void MessagingService::_onVoiceTextMergeEdited(int64_t messageId, int64_t aboveId, const std::wstring& merged, int attempt, uint32_t hash, const TgResult& r) noexcept
+    {
+        try
+        {
+            if (r.ok || r.NotModified())
+            {
+                int64_t postedMs = 0;
+                {
+                    std::lock_guard lk{ _mtx };
+                    auto& entries = _state.voiceTextEntries;
+                    const size_t above = FindVoiceTextEntry(entries, aboveId);
+                    const size_t tapped = FindVoiceTextEntry(entries, messageId);
+                    if (above != std::wstring::npos)
+                    {
+                        VoiceTextEntry& a = entries[above];
+                        MergeVoiceTextWords(a, tapped != std::wstring::npos ? entries[tapped] : VoiceTextEntry{}, merged);
+                        a.words.unseen = false;
+                        a.shown = hash;
+                        a.queued = a.queued == hash ? 0 : a.queued;
+                        a.busy = false;
+                    }
+                    if (tapped != std::wstring::npos)
+                    {
+                        postedMs = entries[tapped].postedMs;
+                        entries.erase(entries.begin() + static_cast<std::ptrdiff_t>(tapped));
+                    }
+                    _stateDirty = true;
+                    _voiceTextTouchLocked();
+                }
+                _tickCv.notify_all();
+                _voiceTextSaveNow(); // before the message that still shows the lower words goes
+                _voiceTextRetire(messageId, postedMs, kVoiceTextMergedAwayHtml); // in this answer's tap scope: the button spins until it is in
+                _log(L"[msg] voice2text: message " + std::to_wstring(messageId) + L" merged into message " + std::to_wstring(aboveId) + L" (" + std::to_wstring(merged.size()) +
+                     L" chars)");
+                return;
+            }
+            const bool gone = VoiceTextEditTargetGone(r.httpStatus, r.description);
+            {
+                std::lock_guard lk{ _mtx };
+                auto& entries = _state.voiceTextEntries;
+                if (const size_t above = FindVoiceTextEntry(entries, aboveId); above != std::wstring::npos)
+                {
+                    entries[above].queued = 0;
+                    if (gone)
+                    {
+                        _voiceTextGoneLocked(aboveId);
+                    }
+                }
+            }
+            _voiceTextFree({ messageId, aboveId });
+            if (gone)
+            {
+                // The text above was deleted in Telegram (only the edit can tell): "the text above" is the nearest one still there.
+                _log(L"[msg] voice2text: message " + std::to_wstring(aboveId) + L" is gone (deleted in Telegram); the merge of message " + std::to_wstring(messageId) +
+                     L" goes on with the text above it");
+                _toastScopeTaps(attempt + 1 < kVoiceTextNeighborTriesMax ? _voiceTextMerge(messageId, attempt + 1) : VoiceTextMergeToast(VoiceTextNeighborVerdict::NoNeighbor));
+                return;
+            }
+            const std::wstring why = WhyNot(r);
+            _log(L"[msg] voice2text: Telegram refused the merge of message " + std::to_wstring(messageId) + L" into message " + std::to_wstring(aboveId) + L" (" + why + L")");
+            _toastScopeTaps(L"Telegram did not take the merge: " + why);
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: both texts are free, the records say what they said, and the next tick makes the messages show that.
+            LogSwallowedException(L"MessagingService::_onVoiceTextMergeEdited");
+            _voiceTextFree({ messageId, aboveId });
+        }
+    }
+
+    std::wstring MessagingService::_voiceTextCopy(int64_t messageId)
+    {
+        std::wstring whole; // a text that no single message holds
+        int64_t threadId = 0;
+        bool open = false;
+        {
+            std::lock_guard lk{ _mtx };
+            auto& entries = _state.voiceTextEntries;
+            const size_t at = FindVoiceTextEntry(entries, messageId);
+            if (at == std::wstring::npos)
+            {
+                return std::wstring{ kVoiceTextUnknownToast };
+            }
+            VoiceTextEntry& e = entries[at];
+            if (VoiceTextOneTapHtml(e.words.text).size() > kTelegramMessageMaxChars)
+            {
+                whole = e.words.text;
+                threadId = _state.voiceTextThreadId;
+            }
+            else
+            {
+                const int64_t now = WallMs();
+                open = now >= e.unfoldUntilMs;
+                e.unfoldUntilMs = open ? now + kVoiceTextUnfoldMs : 0;
+                e.ask = VoiceTextAsk::None;
+                _voiceTextLookAtMs = open ? (std::min)(_voiceTextLookAtMs, e.unfoldUntilMs) : _voiceTextLookAtMs;
+            }
+        }
+        if (!whole.empty())
+        {
+            const std::vector<std::wstring> pages = VoiceTextCopyPages(whole);
+            for (const std::wstring& page : pages)
+            {
+                _sendText(threadId, page, true, SendPriority::Final, L"", json::Value{}, nullptr, messageId);
+            }
+            return L"The whole text is below, in " + std::to_wstring(pages.size()) + L" messages. One tap on each copies it.";
+        }
+        _voiceTextShow(messageId, SendPriority::Final);
+        return open ? L"Now tap the words: that copies all of them." : L"";
+    }
+
+    std::wstring MessagingService::_voiceTextAsk(int64_t messageId, VoiceTextAsk ask)
+    {
+        {
+            std::lock_guard lk{ _mtx };
+            auto& entries = _state.voiceTextEntries;
+            const size_t at = FindVoiceTextEntry(entries, messageId);
+            if (at == std::wstring::npos)
+            {
+                return std::wstring{ kVoiceTextUnknownToast };
+            }
+            VoiceTextEntry& e = entries[at];
+            if (e.busy)
+            {
+                return std::wstring{ kVoiceTextBusyToast };
+            }
+            e.ask = ask;
+            e.askUntilMs = ask == VoiceTextAsk::None ? 0 : WallMs() + kVoiceTextAskMs;
+            _voiceTextLookAtMs = ask == VoiceTextAsk::None ? _voiceTextLookAtMs : (std::min)(_voiceTextLookAtMs, e.askUntilMs);
+        }
+        _voiceTextShow(messageId, SendPriority::Final);
+        return ask == VoiceTextAsk::Delete ? L"Delete this text?" : L"";
+    }
+
+    std::wstring MessagingService::_voiceTextDelete(int64_t messageId)
+    {
+        int64_t postedMs = 0;
+        {
+            std::lock_guard lk{ _mtx };
+            auto& entries = _state.voiceTextEntries;
+            const size_t at = FindVoiceTextEntry(entries, messageId);
+            if (at == std::wstring::npos)
+            {
+                return std::wstring{ kVoiceTextUnknownToast };
+            }
+            if (entries[at].busy)
+            {
+                return std::wstring{ kVoiceTextBusyToast };
+            }
+            postedMs = entries[at].postedMs;
+            entries.erase(entries.begin() + static_cast<std::ptrdiff_t>(at));
+            _stateDirty = true;
+            _voiceTextTouchLocked(); // the texts around it may be the first or the last now
+        }
+        _tickCv.notify_all();
+        _voiceTextRetire(messageId, postedMs, kVoiceTextDeletedHtml);
+        _log(L"[msg] voice2text: message " + std::to_wstring(messageId) + L" deleted by its owner");
+        return L"Deleted. Your voice note stays.";
+    }
+
+    std::wstring MessagingService::_voiceTextUndo(int64_t messageId)
+    {
+        bool newer = false;
+        {
+            std::lock_guard lk{ _mtx };
+            auto& entries = _state.voiceTextEntries;
+            const size_t at = FindVoiceTextEntry(entries, messageId);
+            if (at == std::wstring::npos)
+            {
+                return std::wstring{ kVoiceTextUnknownToast };
+            }
+            VoiceTextEntry& e = entries[at];
+            if (e.busy)
+            {
+                return std::wstring{ kVoiceTextBusyToast };
+            }
+            newer = e.words.otherIsNewer;
+            if (!UndoVoiceTextWords(e.words))
+            {
+                return L"There is nothing to undo.";
+            }
+        }
+        _voiceTextSaveNow();
+        _voiceTextShow(messageId, SendPriority::Final);
+        return newer ? L"\x21AA The change is back." : L"\x21A9 The old words are back.";
+    }
+
+    // ===== 🚀 a new session ===========================================================================================
+
+    std::wstring MessagingService::_voiceTextSend(int64_t messageId, bool again)
+    {
+        const int64_t now = WallMs();
+        std::wstring words;
+        std::wstring asked;
+        {
+            std::lock_guard lk{ _mtx };
+            auto& entries = _state.voiceTextEntries;
+            const size_t at = FindVoiceTextEntry(entries, messageId);
+            if (at == std::wstring::npos)
+            {
+                return std::wstring{ kVoiceTextUnknownToast };
+            }
+            VoiceTextEntry& e = entries[at];
+            if (e.busy)
+            {
+                return std::wstring{ kVoiceTextBusyToast };
+            }
+            if (e.words.sentMs > 0 && !again)
+            {
+                asked = VoiceTextSendAgainToast(e.words.sentMs, now);
+                e.ask = VoiceTextAsk::SendAgain;
+                e.askUntilMs = now + kVoiceTextAskMs;
+                _voiceTextLookAtMs = (std::min)(_voiceTextLookAtMs, e.askUntilMs);
+            }
+            else
+            {
+                words = e.words.text;
+                e.ask = VoiceTextAsk::None;
+                e.busy = true;
+            }
+        }
+        if (!asked.empty())
+        {
+            _voiceTextShow(messageId, SendPriority::Final);
+            return asked;
+        }
+        // Every way out from here frees the text first, and shows it: the question it may have worn is answered.
+        const auto giveUp = [this, messageId] {
+            _voiceTextFree({ messageId });
+            _voiceTextShow(messageId, SendPriority::Final);
+        };
+        try
+        {
+            if (int64_t until = 0; _topicCreatesPaused(now, &until))
+            {
+                // §21.51: Telegram refuses topics for the whole chat right now. No create is asked for: it would only be one refusal more.
+                giveUp();
+                return L"Telegram refuses new threads right now. Try again at " + TgClockText(until, now) + L".";
+            }
+            OutItem item;
+            item.prio = SendPriority::Final;
+            item.method = L"createForumTopic";
+            item.params = json::Value::MkObj();
+            item.params.Set(L"chat_id", json::Value::MkNum(static_cast<double>(_ownerId)));
+            item.params.Set(L"name", json::Value::MkStr(NewThreadNameForMessage(words))); // as Telegram names a thread opened from "All"
+            auto self = weak_from_this();
+            item.onDone = [self, messageId, words](const TgResult& r) {
+                if (const auto me = self.lock())
+                {
+                    me->_onVoiceTextThreadMade(messageId, words, r);
+                }
+            };
+            _enqueue(std::move(item));
+        }
+        catch (...)
+        {
+            _voiceTextFree({ messageId }); // the caller's catch reports the failure (Rule #18: logged there)
+            throw;
+        }
+        return L"\U0001F680 Opening a thread for it\x2026";
+    }
+
+    void MessagingService::_onVoiceTextThreadMade(int64_t messageId, const std::wstring& words, const TgResult& r) noexcept
+    {
+        try
+        {
+            const int64_t thread = r.ok ? r.result.I64At(L"message_thread_id", 0) : 0;
+            if (thread <= 0)
+            {
+                const std::wstring why = WhyNot(r);
+                if (r.TopicHomeRefused())
+                {
+                    _pauseTopicCreates(why); // §21.51: Telegram refuses topics for the whole chat — every create waits
+                }
+                _log(L"[msg] voice2text: no thread could be opened for message " + std::to_wstring(messageId) + L" (" + why + L")");
+                _voiceTextFree({ messageId });
+                _voiceTextShow(messageId, SendPriority::Final);
+                _toastScopeTaps(L"No thread could be opened: " + why);
+                return;
+            }
+            _noteTopicCreateWorked(L""); // §21.51: a pause of the chat ends with any create that works
+            {
+                // The thread's wizard, as a thread the user opens from "All" gets it: no name of its own, so the session is named after
+                // its folder (or by AI).
+                std::lock_guard lk{ _mtx };
+                auto& nt = _newThreads[thread];
+                nt.topicName.clear();
+                nt.lastUseMs = WallMs();
+                _stateDirty = true;
+            }
+            LogNav(L"remote telegram voice2text send msg=" + std::to_wstring(messageId) + L" -> new thread " + std::to_wstring(thread));
+            auto self = weak_from_this();
+            // The words are posted IN the thread, so the session's topic shows what it was started with; that post is the prompt's message.
+            _sendText(
+                thread, VoiceTextPromptHtml(WallMs(), words), true, SendPriority::Final, L"", json::Value{},
+                [self, messageId, thread, words](const TgResult& posted) {
+                    if (const auto me = self.lock())
+                    {
+                        me->_onVoiceTextPromptPosted(messageId, thread, words, posted);
+                    }
+                },
+                0, false, nullptr, nullptr, false);
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the text is free, and its 🚀 can be tapped again; a thread opened meanwhile has a wizard, and is deleted
+            // when nobody uses it (_newThreadsTick).
+            LogSwallowedException(L"MessagingService::_onVoiceTextThreadMade");
+            _voiceTextFree({ messageId });
+        }
+    }
+
+    void MessagingService::_onVoiceTextPromptPosted(int64_t messageId, int64_t threadId, const std::wstring& words, const TgResult& r) noexcept
+    {
+        try
+        {
+            const int64_t posted = r.ok ? r.result.I64At(L"message_id", 0) : 0;
+            if (posted <= 0)
+            {
+                const std::wstring why = WhyNot(r);
+                _log(L"[msg] voice2text: the words of message " + std::to_wstring(messageId) + L" could not be posted in thread " + std::to_wstring(threadId) + L" (" + why + L")");
+                _voiceTextFree({ messageId });
+                _voiceTextShow(messageId, SendPriority::Final);
+                _toastScopeTaps(L"The text could not be sent: " + why);
+                _abortUntouchedNewThread(threadId, L"the voice2text topic's words could not be posted in it");
+                return;
+            }
+            // The thread holds that post for its session exactly as it holds a message the user writes there: the 👀, the picker counting
+            // it, the first prompt of the session it starts.
+            auto user = json::Value::MkObj();
+            user.Set(L"id", json::Value::MkNum(static_cast<double>(_ownerId)));
+            auto held = json::Value::MkObj();
+            held.Set(L"message_id", json::Value::MkNum(static_cast<double>(posted)));
+            held.Set(L"message_thread_id", json::Value::MkNum(static_cast<double>(threadId)));
+            held.Set(L"date", json::Value::MkNum(static_cast<double>(WallMs() / 1000)));
+            held.Set(L"chat", user);
+            held.Set(L"from", std::move(user));
+            held.Set(L"text", json::Value::MkStr(words));
+            // On a worker of its own, as every opened thread (_openNewSessionThread): the picker looks at every listed folder, and this is
+            // the send loop's thread, which every other message waits for.
+            std::thread([self = weak_from_this(), threadId, held = std::move(held)]() noexcept {
+                try
+                {
+                    if (const auto me = self.lock())
+                    {
+                        me->_holdForNewThread(threadId, held, false);
+                    }
+                }
+                catch (...)
+                {
+                    // Rule #18. Recovery: the thread shows the words but no picker; the user's next message there posts it.
+                    LogSwallowedException(L"MessagingService (hold a voice2text prompt)");
+                }
+            }).detach();
+            {
+                std::lock_guard lk{ _mtx };
+                auto& entries = _state.voiceTextEntries;
+                if (const size_t at = FindVoiceTextEntry(entries, messageId); at != std::wstring::npos)
+                {
+                    entries[at].words.sentMs = WallMs();
+                    entries[at].words.other.clear(); // sent as it is: there is nothing left to undo
+                    entries[at].words.otherIsNewer = false;
+                    _stateDirty = true;
+                }
+            }
+            _voiceTextShow(messageId, SendPriority::Final, true); // ✅, still in the tap's scope
+            _toastScopeTaps(L"\U0001F680 Sent. Its thread is first in the list and asks for the folder.");
+            _log(L"[msg] voice2text: message " + std::to_wstring(messageId) + L" sent to a new session's thread " + std::to_wstring(threadId) + L" (" +
+                 std::to_wstring(words.size()) + L" chars)");
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the text is free; whether its thread got the words shows in that thread.
+            LogSwallowedException(L"MessagingService::_onVoiceTextPromptPosted");
+            _voiceTextFree({ messageId });
+        }
+    }
+
+    // ===== 📝 the editor page =========================================================================================
+
+    std::wstring MessagingService::_voiceTextSheet(int64_t messageId)
+    {
+        std::wstring url;
+        int64_t threadId = 0;
+        {
+            std::lock_guard lk{ _mtx };
+            const auto& entries = _state.voiceTextEntries;
+            const size_t at = FindVoiceTextEntry(entries, messageId);
+            if (at == std::wstring::npos)
+            {
+                return std::wstring{ kVoiceTextUnknownToast };
+            }
+            if (!VoiceTextFitsSheet(entries[at].words.text))
+            {
+                return L"Too long for the editor: Telegram takes about 4,000 letters back from it. Reply to this text with what to change.";
+            }
+            url = VoiceTextSheetUrl(entries[at].words);
+            threadId = _state.voiceTextThreadId;
+        }
+        _endVoiceTextSheet(); // one button at a time: the last one tapped is the one the user means
+        auto self = weak_from_this();
+        _sendText(threadId, VoiceTextSheetHtml(), true, SendPriority::Final, L"v2t-sheet", VoiceTextSheetKeyboard(url), [self](const TgResult& r) {
+            const auto me = self.lock();
+            const int64_t posted = r.ok ? r.result.I64At(L"message_id", 0) : 0;
+            if (!me || posted <= 0)
+            {
+                if (me)
+                {
+                    me->_log(L"[msg] voice2text: Telegram did not take the editor's button (" + WhyNot(r) + L")");
+                    me->_toastScopeTaps(L"Telegram did not take the editor's button: " + WhyNot(r));
+                }
+                return;
+            }
+            int64_t older = 0; // a second tap overtook the first one's answer
+            {
+                std::lock_guard lk{ me->_mtx };
+                older = me->_state.voiceTextSheetMessageId;
+                me->_state.voiceTextSheetMessageId = posted;
+                me->_state.voiceTextSheetPostedMs = WallMs();
+                me->_voiceTextLookAtMs = (std::min)(me->_voiceTextLookAtMs, me->_state.voiceTextSheetPostedMs + kVoiceTextSheetStaysMs);
+                me->_stateDirty = true; // a restart must still find it, or the button stands for good
+            }
+            me->_deleteChatMessage(older, SendPriority::Final, {});
+        });
+        return L"Tap \x201C" + std::wstring{ kVoiceTextSheetButtonLabel } + L"\x201D below your input box.";
+    }
+
+    void MessagingService::_endVoiceTextSheet()
+    {
+        int64_t messageId = 0;
+        {
+            std::lock_guard lk{ _mtx };
+            messageId = std::exchange(_state.voiceTextSheetMessageId, 0);
+            _stateDirty = _stateDirty || messageId != 0;
+        }
+        _deleteChatMessage(messageId, SendPriority::Final, {}); // nothing for 0
+    }
+
+    void MessagingService::_onVoiceTextSheetData(const json::Value& msg)
+    {
+        const json::Value* page = msg.Find(L"web_app_data");
+        const int64_t messageId = msg.I64At(L"message_id", 0);
+        const VoiceTextSheetEdit edit = ReadVoiceTextSheetData(page ? page->StrAt(L"data") : std::wstring{});
+        LogNav(L"remote telegram voice2text editor-save chars=" + std::to_wstring(edit.words.size()) + (edit.ok ? L"" : L" (not understood)"));
+        _endVoiceTextSheet(); // the page is closed: its button has done its work
+        if (!edit.ok)
+        {
+            int64_t threadId = 0;
+            {
+                std::lock_guard lk{ _mtx };
+                threadId = _state.voiceTextThreadId;
+            }
+            _reply(threadId, VoiceTextNotRewrittenHtml(L"the editor page is of another version than this app"), false);
+            _deleteChatMessage(messageId, SendPriority::Final, {});
+            return;
+        }
+        _voiceTextChange(VoiceTextChange{ edit.noteMessageId, edit.base, edit.words, messageId, VoiceTextChangeFrom::Sheet });
     }
 
     // ===== typed messages ============================================================================================
@@ -474,10 +1433,42 @@ namespace Agentmaster::Msg
     void MessagingService::_handleVoiceTextMessage(const json::Value& msg, int64_t threadId)
     {
         const std::wstring text = msg.StrAt(L"text");
+        const int64_t messageId = msg.I64At(L"message_id", 0);
+        // An edit from the input box first: it starts with the bot's name, and its words may be anything, a "/" or a quote included.
+        if (const VoiceTextBoxEdit edit = ReadVoiceTextBoxEdit(text, _linkBot()); edit.isEdit)
+        {
+            _takeVoiceTextBoxEdit(edit, text.size(), messageId, threadId);
+            return;
+        }
         const RemoteCommand cmd = ParseRemoteCommand(text);
         if (cmd.kind == RemoteKind::Text)
         {
-            // Words typed here are the owner's own (a note beside the transcripts, the start of a text): left as they are, unanswered.
+            if (_takeVoiceTextReply(msg, cmd.text, threadId))
+            {
+                return;
+            }
+            // A reply to something of the bot's that is no text it keeps: said, or the user would wait for a change that never comes. Any
+            // other words typed here are the owner's own (a note beside the texts, the start of one): left as they are, unanswered.
+            const json::Value* quoted = QuotedMessage(msg, threadId);
+            const json::Value* from = quoted ? quoted->Find(L"from") : nullptr;
+            if (from && from->type == json::Value::Type::Obj && from->BoolAt(L"is_bot", false))
+            {
+                _reply(threadId, VoiceTextReplyLostHtml(), false, json::Value{}, messageId);
+            }
+            return;
+        }
+        if (cmd.name == L"words" || cmd.name == L"icons")
+        {
+            const bool words = cmd.name == L"words";
+            {
+                std::lock_guard lk{ _mtx };
+                _state.voiceTextWordButtons = words;
+                _stateDirty = true;
+                _voiceTextTouchLocked(); // every text's message follows, the newest first
+            }
+            _tickCv.notify_all();
+            _reply(threadId, VoiceTextButtonsHtml(words), false, json::Value{}, messageId);
+            LogNav(L"remote telegram voice2text /" + cmd.name);
             return;
         }
         if (cmd.kind == RemoteKind::AgentmasterCommand && cmd.name == L"newsession")
@@ -489,201 +1480,267 @@ namespace Agentmaster::Msg
             return;
         }
         // Any other command — /help, or one that belongs to a session's topic — gets what this topic does: nothing else runs here.
-        _reply(threadId, VoiceTextHelpHtml(), false, json::Value{}, msg.I64At(L"message_id", 0));
+        _reply(threadId, VoiceTextHelpHtml(), false, json::Value{}, messageId);
         LogNav(L"remote telegram voice2text /" + cmd.name + L" -> help");
     }
 
-    // ===== ⬆️ Merge ==================================================================================================
-
-    std::wstring MessagingService::_onVoiceTextTap(const std::wstring& data, int64_t threadId, int64_t messageId)
+    void MessagingService::_takeVoiceTextBoxEdit(const VoiceTextBoxEdit& edit, size_t length, int64_t messageId, int64_t threadId)
     {
-        if (data != kVoiceTextMergeCallbackData)
+        const std::wstring how = edit.marked ? L"marked" : L"marker lost";
+        if (length >= kVoiceTextBoxReplyMaxChars)
         {
-            return {};
+            _reply(threadId, VoiceTextEditSplitHtml(), false, json::Value{}, messageId);
+            LogNav(L"remote telegram voice2text edit (" + how + L") -> refused:split");
+            return;
         }
-        LogNav(L"remote telegram voice2text merge msg=" + std::to_wstring(messageId) + L" thread=" + std::to_wstring(threadId));
-        return _voiceTextMerge(messageId, 0);
-    }
-
-    std::wstring MessagingService::_voiceTextMerge(int64_t sourceMessageId, int attempt)
-    {
-        VoiceTextMergePlan plan;
-        int64_t targetMessageId = 0;
-        bool targetButton = false;
+        VoiceTextChange change{ edit.noteMessageId, edit.base, edit.words, messageId, VoiceTextChangeFrom::Box };
+        if (!edit.marked)
         {
             std::lock_guard lk{ _mtx };
-            plan = PlanVoiceTextMerge(_state.voiceTextEntries, sourceMessageId);
-            if (plan.verdict == VoiceTextMergeVerdict::Merge)
+            if (const size_t at = ClosestVoiceText(_state.voiceTextEntries, edit.words); at != std::wstring::npos)
             {
-                // Both busy until Telegram answers the edit: a second tap, or a tap on the transcript below, must not plan with words
-                // that are about to change (PlanVoiceTextMerge answers Busy meanwhile).
-                VoiceTextEntry& below = _state.voiceTextEntries[plan.source];
-                VoiceTextEntry& above = _state.voiceTextEntries[plan.target];
-                below.busy = true;
-                above.busy = true;
-                targetMessageId = above.messageId;
-                targetButton = above.mergeButton;
+                change.noteMessageId = _state.voiceTextEntries[at].words.noteMessageId;
+                change.base = VoiceTextBase(_state.voiceTextEntries[at].words.text); // guessed: it can only mean the text as it is
             }
         }
-        const std::wstring toast = VoiceTextMergeToast(plan.verdict);
-        if (plan.verdict != VoiceTextMergeVerdict::Merge)
+        if (change.noteMessageId == 0)
         {
-            _log(L"[msg] voice2text: \x2B06\xFE0F Merge of message " + std::to_wstring(sourceMessageId) + L" not done: " + toast);
-            return toast;
+            _reply(threadId, VoiceTextEditLostHtml(), false, json::Value{}, messageId);
+            LogNav(L"remote telegram voice2text edit (" + how + L") -> refused:which");
+            return;
         }
-        try
-        {
-            // The target keeps its own ⬆️ Merge (an edit without a keyboard would remove it), so a merged message can itself be merged
-            // up later. One page: PlanVoiceTextMerge checked that the words fit one message.
-            const std::wstring html = VoiceTextPages(plan.merged).front();
-            auto self = weak_from_this();
-            _editText(targetMessageId,
-                      html,
-                      SendPriority::Final,
-                      L"",
-                      targetButton ? _buttons(VoiceTextMergeButtonRows()) : json::Value{},
-                      [self, sourceMessageId, targetMessageId, merged = plan.merged, attempt](const TgResult& r) {
-                          if (const auto me = self.lock())
-                          {
-                              me->_onVoiceTextMergeEdited(sourceMessageId, targetMessageId, merged, attempt, r);
-                          }
-                      });
-        }
-        catch (...)
-        {
-            // Nothing was queued: both records are free again (a busy pair would refuse every tap until the next start), and the
-            // caller's catch reports the failure (Rule #18: logged there, with its stack).
-            std::lock_guard lk{ _mtx };
-            for (auto& e : _state.voiceTextEntries)
-            {
-                if (e.messageId == sourceMessageId || e.messageId == targetMessageId)
-                {
-                    e.busy = false;
-                }
-            }
-            throw;
-        }
-        _log(L"[msg] voice2text: \x2B06\xFE0F Merge of message " + std::to_wstring(sourceMessageId) + L" into message " + std::to_wstring(targetMessageId) +
-             L" queued (" + std::to_wstring(plan.merged.size()) + L" chars" + (attempt > 0 ? L", try " + std::to_wstring(attempt + 1) : std::wstring{}) + L")");
-        return toast;
+        LogNav(L"remote telegram voice2text edit (" + how + L") note=" + std::to_wstring(change.noteMessageId) + L" chars=" + std::to_wstring(edit.words.size()));
+        _voiceTextChange(std::move(change));
     }
 
-    void MessagingService::_onVoiceTextMergeEdited(int64_t sourceMessageId, int64_t targetMessageId, const std::wstring& merged, int attempt, const TgResult& r) noexcept
+    bool MessagingService::_takeVoiceTextReply(const json::Value& msg, const std::wstring& words, int64_t threadId)
+    {
+        const json::Value* quoted = QuotedMessage(msg, threadId);
+        if (!quoted || NormalizeVoiceTextWords(words).empty())
+        {
+            return false; // a voice note of silence says no change: its caller answers that it heard no words
+        }
+        const int64_t target = quoted->I64At(L"message_id", 0);
+        VoiceTextRewrite job;
+        job.instruction = words;
+        job.messageId = msg.I64At(L"message_id", 0);
+        job.threadId = threadId;
+        {
+            std::lock_guard lk{ _mtx };
+            const auto& entries = _state.voiceTextEntries;
+            size_t at = FindVoiceTextEntry(entries, target);
+            if (at == std::wstring::npos)
+            {
+                at = FindVoiceTextEntryByNote(entries, target); // a reply to the voice note itself is about its text, wherever it stands now
+            }
+            if (at == std::wstring::npos)
+            {
+                return false;
+            }
+            job.noteMessageId = entries[at].words.noteMessageId;
+        }
+        LogNav(L"remote telegram voice2text change note=" + std::to_wstring(job.noteMessageId) + L" chars=" + std::to_wstring(words.size()));
+        _react(job.messageId, kVoiceTextWorkingReaction);
+        {
+            std::lock_guard lk{ _voiceTextRewriteMtx };
+            _voiceTextRewrites.push_back(std::move(job));
+        }
+        _pumpVoiceTextRewrites();
+        return true;
+    }
+
+    // ===== new words =================================================================================================
+
+    void MessagingService::_pumpVoiceTextRewrites() noexcept
     {
         try
         {
-            if (r.ok || r.NotModified())
             {
-                // Taken ("not modified": an earlier try went through and its answer was lost — the message shows these words). The
-                // target's record holds the merged words now; the tapped one leaves the list, then the chat.
-                int64_t sourcePostedMs = 0;
+                std::lock_guard lk{ _voiceTextRewriteMtx };
+                if (_voiceTextRewriting || _voiceTextRewrites.empty())
                 {
-                    std::lock_guard lk{ _mtx };
-                    auto& entries = _state.voiceTextEntries;
-                    if (const size_t t = FindVoiceTextEntry(entries, targetMessageId); t != std::wstring::npos)
-                    {
-                        entries[t].text = merged;
-                        entries[t].plain = true; // the merge's edit wrote the words alone, whatever the message looked like before
-                        entries[t].busy = false;
-                    }
-                    if (const size_t s = FindVoiceTextEntry(entries, sourceMessageId); s != std::wstring::npos)
-                    {
-                        sourcePostedMs = entries[s].postedMs;
-                        entries.erase(entries.begin() + static_cast<std::ptrdiff_t>(s));
-                    }
-                    _stateDirty = true;
+                    return; // the worker that runs takes the new job too
                 }
-                _voiceTextRetire(sourceMessageId, sourcePostedMs); // queued in this answer's tap scope: the button spins until it is in
-                _log(L"[msg] voice2text: message " + std::to_wstring(sourceMessageId) + L" merged into message " + std::to_wstring(targetMessageId) + L" (" +
-                     std::to_wstring(merged.size()) + L" chars)");
-                LogNav(L"remote telegram voice2text merged msg=" + std::to_wstring(sourceMessageId) + L" into=" + std::to_wstring(targetMessageId));
-                return;
+                _voiceTextRewriting = true;
             }
-            if (VoiceTextEditTargetGone(r.httpStatus, r.description))
-            {
-                // The transcript above was deleted in Telegram (only the edit can tell): its record goes, and the merge tries the one
-                // above IT — "the message above" is the nearest transcript still there. Each try drops one record, so it ends.
+            // One worker for all of them: two instructions for one text must follow each other, and the owner sends them one at a time.
+            std::thread([self = weak_from_this()]() noexcept {
+                for (;;)
                 {
-                    std::lock_guard lk{ _mtx };
-                    auto& entries = _state.voiceTextEntries;
-                    if (const size_t t = FindVoiceTextEntry(entries, targetMessageId); t != std::wstring::npos)
+                    const auto me = self.lock();
+                    if (!me)
                     {
-                        entries.erase(entries.begin() + static_cast<std::ptrdiff_t>(t));
+                        return; // the service is gone (an app quit): nothing to change any more
                     }
-                    if (const size_t s = FindVoiceTextEntry(entries, sourceMessageId); s != std::wstring::npos)
+                    VoiceTextRewrite job;
                     {
-                        entries[s].busy = false; // free for the next plan just below
+                        std::lock_guard lk{ me->_voiceTextRewriteMtx };
+                        if (me->_voiceTextRewrites.empty())
+                        {
+                            me->_voiceTextRewriting = false;
+                            return;
+                        }
+                        job = std::move(me->_voiceTextRewrites.front());
+                        me->_voiceTextRewrites.pop_front();
                     }
-                    _stateDirty = true;
+                    me->_runVoiceTextRewrite(job);
                 }
-                _log(L"[msg] voice2text: message " + std::to_wstring(targetMessageId) + L" is gone (deleted in Telegram); the merge of message " +
-                     std::to_wstring(sourceMessageId) + L" goes on with the transcript above it");
-                const std::wstring toast = attempt + 1 < kVoiceTextMergeAttemptsMax ? _voiceTextMerge(sourceMessageId, attempt + 1)
-                                                                                     : std::wstring{ L"The transcripts above were deleted: nothing left to merge into." };
-                _toastScopeTaps(toast);
-                return;
-            }
-            // Any other refusal: both are free again, the words stay where they were, and the toast says why.
-            {
-                std::lock_guard lk{ _mtx };
-                for (auto& e : _state.voiceTextEntries)
-                {
-                    if (e.messageId == sourceMessageId || e.messageId == targetMessageId)
-                    {
-                        e.busy = false;
-                    }
-                }
-            }
-            const std::wstring why = WhyNot(r);
-            _log(L"[msg] voice2text: Telegram refused the merge of message " + std::to_wstring(sourceMessageId) + L" into message " +
-                 std::to_wstring(targetMessageId) + L" (" + why + L")");
-            _toastScopeTaps(L"Telegram did not take the merge: " + why);
+            }).detach();
         }
         catch (...)
         {
-            // Rule #18. Recovery: the two records are freed (best effort) so a later tap can merge again; the words in the chat are
-            // whatever Telegram did with the edit.
-            LogSwallowedException(L"MessagingService::_onVoiceTextMergeEdited");
-            try
-            {
-                std::lock_guard lk{ _mtx };
-                for (auto& e : _state.voiceTextEntries)
-                {
-                    if (e.messageId == sourceMessageId || e.messageId == targetMessageId)
-                    {
-                        e.busy = false;
-                    }
-                }
-            }
-            catch (...)
-            {
-                // Rule #18. Recovery: none left — the pair stays busy until the next start drops every busy flag (never saved).
-                LogSwallowedException(L"MessagingService::_onVoiceTextMergeEdited (free the records)");
-            }
+            // Rule #18. Recovery: no worker could start; the jobs wait for the next instruction, which tries again.
+            LogSwallowedException(L"MessagingService::_pumpVoiceTextRewrites");
+            std::lock_guard lk{ _voiceTextRewriteMtx };
+            _voiceTextRewriting = false;
         }
     }
 
-    void MessagingService::_voiceTextRetire(int64_t messageId, int64_t postedMs)
+    void MessagingService::_runVoiceTextRewrite(const VoiceTextRewrite& job) noexcept
+    {
+        try
+        {
+            Voice::VoiceRewriteRequest request;
+            {
+                // Read NOW, not when the instruction came: the one before it may have changed the text.
+                std::lock_guard lk{ _mtx };
+                const auto& entries = _state.voiceTextEntries;
+                if (const size_t at = FindVoiceTextEntryByNote(entries, job.noteMessageId); at != std::wstring::npos)
+                {
+                    request.text = entries[at].words.text;
+                }
+            }
+            if (request.text.empty())
+            {
+                _react(job.messageId, L"");
+                _reply(job.threadId, VoiceTextGoneHtml(VoiceTextChangeFrom::Reply), false, json::Value{}, job.messageId);
+                return;
+            }
+            request.instruction = job.instruction;
+            request.claudeExe = _hooks.claudeExe ? _hooks.claudeExe() : std::wstring{};
+            Voice::VoiceRewriteResult result;
+            if (const std::shared_ptr<Voice::VoiceBridge> voice = _voiceBridgeNow())
+            {
+                result = voice->Rewrite(request);
+            }
+            else
+            {
+                result.error = _stop.load() ? L"the bot was stopping. Say it again." : L"voice notes are not available in this build";
+            }
+            if (!result.ok)
+            {
+                _react(job.messageId, L"");
+                _reply(job.threadId, VoiceTextNotRewrittenHtml(result.error), false, json::Value{}, job.messageId);
+                _log(L"[msg] voice2text: the text of voice note " + std::to_wstring(job.noteMessageId) + L" was not changed by message " + std::to_wstring(job.messageId) + L" (" +
+                     result.error + L")");
+                return;
+            }
+            _voiceTextChange(VoiceTextChange{ job.noteMessageId, VoiceTextBase(request.text), result.text, job.messageId, VoiceTextChangeFrom::Reply });
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the text stays as it is; the ✍ under the instruction is the only sign left of it.
+            LogSwallowedException(L"MessagingService::_runVoiceTextRewrite");
+        }
+    }
+
+    void MessagingService::_voiceTextChange(VoiceTextChange change)
+    {
+        int64_t threadId = 0;
+        int64_t textMessageId = 0;
+        bool known = false;
+        VoiceTextChangeResult result = VoiceTextChangeResult::MovedOn;
+        {
+            std::lock_guard lk{ _mtx };
+            auto& entries = _state.voiceTextEntries;
+            threadId = _state.voiceTextThreadId;
+            if (const size_t at = FindVoiceTextEntryByNote(entries, change.noteMessageId); at != std::wstring::npos)
+            {
+                VoiceTextEntry& e = entries[at];
+                if (e.busy)
+                {
+                    // A move, a merge or 🚀 has the text: the words wait for its end (_voiceTextSync). They then go to the text wherever it
+                    // is, and into a merged one line for line (ReplaceVoiceTextPart).
+                    _voiceTextChanges.push_back(std::move(change));
+                    return;
+                }
+                known = true;
+                textMessageId = e.messageId;
+                result = ChangeVoiceTextWords(e.words, change.base, change.words);
+                if (result == VoiceTextChangeResult::Changed)
+                {
+                    e.ask = VoiceTextAsk::None;
+                    e.unfoldUntilMs = 0;
+                }
+            }
+        }
+        const std::wstring how = change.from == VoiceTextChangeFrom::Box ? L"the input box" : change.from == VoiceTextChangeFrom::Sheet ? L"the editor" : L"Claude";
+        const std::wstring told = known ? VoiceTextNotChangedHtml(result, change.from) : VoiceTextGoneHtml(change.from);
+        if (told.empty())
+        {
+            if (result == VoiceTextChangeResult::Changed)
+            {
+                _voiceTextSaveNow(); // before the message that brought the words goes
+            }
+            _voiceTextShow(textMessageId, SendPriority::Final);
+            if (change.from == VoiceTextChangeFrom::Reply)
+            {
+                _react(change.messageId, kVoiceTextDoneReaction);
+            }
+            else
+            {
+                _deleteChatMessage(change.messageId, SendPriority::Final, {}); // the text shows its very words now
+            }
+            _log(L"[msg] voice2text: the text of voice note " + std::to_wstring(change.noteMessageId) + (result == VoiceTextChangeResult::Changed ? L" changed by " : L" unchanged by ") + how +
+                 L" (" + std::to_wstring(change.words.size()) + L" chars)");
+            return;
+        }
+        // Not used. The user's message says what they wanted, so it stays, with the reason under it — but the editor's words are in no message
+        // anyone can read, so they are posted.
+        const bool shown = change.from != VoiceTextChangeFrom::Sheet;
+        if (change.from == VoiceTextChangeFrom::Reply)
+        {
+            _react(change.messageId, L""); // the ✍ of an instruction that did nothing
+        }
+        _reply(threadId, told, false, json::Value{}, shown ? change.messageId : 0);
+        if (!shown)
+        {
+            const std::wstring words = NormalizeVoiceTextWords(change.words);
+            for (const std::wstring& page : words.empty() ? std::vector<std::wstring>{} : VoiceTextCopyPages(words))
+            {
+                _sendText(threadId, page, true, SendPriority::Final, L"", json::Value{}, nullptr);
+            }
+            _deleteChatMessage(change.messageId, SendPriority::Final, {});
+        }
+        _log(L"[msg] voice2text: new words from " + how + L" for the text of voice note " + std::to_wstring(change.noteMessageId) + L" were not used (" +
+             (!known ? L"it is gone" : result == VoiceTextChangeResult::Empty ? L"no words" : result == VoiceTextChangeResult::Same ? L"nothing to change" : L"it changed meanwhile") + L")");
+    }
+
+    // ===== leaving the chat ==========================================================================================
+
+    void MessagingService::_voiceTextRetire(int64_t messageId, int64_t postedMs, std::wstring_view mark)
     {
         if (messageId <= 0)
         {
             return;
         }
+        const std::wstring gone{ mark };
         if (CardTooOldToDelete(postedMs, WallMs()))
         {
             // Past what Telegram lets a bot delete (48 h, with the cards' margin): no refused call — the message is edited instead, its
             // words gone and no button left (a bot may edit its own message at any age).
-            _editText(messageId, std::wstring{ kVoiceTextMergedAwayHtml }, SendPriority::Final, L"", json::Value{});
+            _editText(messageId, gone, SendPriority::Final, VoiceTextOutboxKey(messageId), json::Value{});
             return;
         }
         OutItem del;
         del.prio = SendPriority::Final;
+        del.key = VoiceTextOutboxKey(messageId); // an edit of it still waiting is pointless now
         del.method = L"deleteMessage";
         del.params = json::Value::MkObj();
         del.params.Set(L"chat_id", json::Value::MkNum(static_cast<double>(_ownerId)));
         del.params.Set(L"message_id", json::Value::MkNum(static_cast<double>(messageId)));
         auto self = weak_from_this();
-        del.onDone = [self, messageId](const TgResult& r) {
+        del.onDone = [self, messageId, gone](const TgResult& r) {
             if (r.ok || VoiceTextDeleteTargetGone(r.httpStatus, r.description))
             {
                 return; // gone, as wanted
@@ -693,10 +1750,10 @@ namespace Agentmaster::Msg
             {
                 return;
             }
-            // Refused (Telegram's clock past 48 h, a passing failure the outbox gave up on): its words must not stay twice in the
-            // chat — the merged message holds them — so the message becomes the "merged" mark.
-            me->_log(L"[msg] voice2text: the merged message " + std::to_wstring(messageId) + L" could not be deleted (" + WhyNot(r) + L"); it now says it was merged");
-            me->_editText(messageId, std::wstring{ kVoiceTextMergedAwayHtml }, SendPriority::Final, L"", json::Value{});
+            // Refused (Telegram's clock past 48 h, a passing failure the outbox gave up on): its words must not stay as if nothing had
+            // happened, so the message becomes the mark.
+            me->_log(L"[msg] voice2text: message " + std::to_wstring(messageId) + L" could not be deleted (" + WhyNot(r) + L"); it now says why it is empty");
+            me->_editText(messageId, gone, SendPriority::Final, VoiceTextOutboxKey(messageId), json::Value{});
         };
         _enqueue(std::move(del));
     }

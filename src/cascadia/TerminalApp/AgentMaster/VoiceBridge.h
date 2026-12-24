@@ -96,10 +96,27 @@ namespace Agentmaster::Voice
         std::wstring correctionError; // why a correction that ran did not replace the text ("" = it did, or none ran)
     };
 
+    /// <summary>A text of the voice2text topic to change the way its owner asked (MESSAGING.md §21.66.8).</summary>
+    struct VoiceRewriteRequest
+    {
+        std::wstring text; // the text as it is now, whole
+        std::wstring instruction; // what the owner said or typed about it
+        std::wstring claudeExe; // the engine's claude.exe, resolved for THIS call ("" = none found)
+    };
+
+    /// <summary>What became of a rewrite.</summary>
+    struct VoiceRewriteResult
+    {
+        bool ok{ false };
+        std::wstring text; // the whole changed text (ok == true)
+        std::wstring error; // why the text stays as it is, in words the topic can show (ok == false)
+        int64_t ms{ 0 }; // the call's wall time (the log)
+    };
+
     /// <summary>
-    /// The transcriber as the service sees it. Every call comes from the service's ONE voice thread (Messaging.Voice.cpp),
-    /// so an implementation needs no lock of its own for its engine; Configure may come from another thread (a cog Save)
-    /// and must be synchronized against Transcribe.
+    /// The transcriber as the service sees it. Every call but two comes from the service's ONE voice thread (Messaging.Voice.cpp),
+    /// so an implementation needs no lock of its own for its engine. Configure may come from another thread (a cog Save)
+    /// and must be synchronized against Transcribe; Rewrite runs on a worker thread, beside a transcription.
     /// </summary>
     struct VoiceBridge
     {
@@ -108,6 +125,14 @@ namespace Agentmaster::Voice
         /// <param name="note">The note.</param>
         /// <returns>The transcript, or a failure with its reason; never throws.</returns>
         virtual VoiceTranscript Transcribe(const VoiceNote& note) noexcept = 0;
+        /// <summary>
+        /// Changes a text by its owner's instruction, with the model that corrects the voice notes (VoiceRewrite.h). Blocks for the call
+        /// (1-3 s for a usual text, longer for a long one).
+        /// </summary>
+        /// <param name="request">The text and the instruction.</param>
+        /// <returns>The changed text, or why it stays as it is; never throws.</returns>
+        /// <remarks>⚠ Any thread but the voice thread, whose notes would wait: an implementation must touch nothing of its engine here.</remarks>
+        virtual VoiceRewriteResult Rewrite(const VoiceRewriteRequest& request) noexcept = 0;
         /// <summary>Takes new settings (any thread). A changed engine or worker command ends the running worker.</summary>
         /// <param name="config">The settings.</param>
         virtual void Configure(const VoiceEngineConfig& config) noexcept = 0;

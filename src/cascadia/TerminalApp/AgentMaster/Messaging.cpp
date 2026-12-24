@@ -1176,10 +1176,13 @@ namespace Agentmaster::Msg
             _searchIconRetryAtMs = 0; // §21.46: every start may give the Search topic its icon at once
             _searchIconRefused = false; // §21.46: and tries the 🔎 again after a refusal in the previous run
             // §21.66: every start checks the voice2text topic once more (a topic deleted while the app was closed is made again), and
-            // tries its 🎤 icon again after a refusal in the previous run — and at once an old transcript's edit that got no answer.
+            // tries its 🎤 icon again after a refusal in the previous run. Its texts are looked at from the first tick on: one that a
+            // stop cut off before its post or its edit was in goes out then. No thread of this start runs yet: no lock is needed here.
             _voiceTextCreateRetryAtMs = 0;
             _voiceTextCheckRetryAtMs = 0;
-            _voiceTextPlainRetryAtMs = 0; // no thread of this start runs yet, so no lock is needed for it here
+            _voiceTextLookAtMs = 0;
+            _voiceTextRestUntilMs = 0;
+            _voiceTextChanges.clear();
             _voiceTextChecked = false;
             _voiceTextGoneAnswers = 0;
             _voiceTextIconRefused = false;
@@ -1232,6 +1235,7 @@ namespace Agentmaster::Msg
                     _tickets.clear();
                 }
                 _outbox.clear();
+                ForgetVoiceTextSteps(_state.voiceTextEntries); // §21.66: no post, edit or step of the last run is on its way any more
                 // §21.50: the durable outbox's run state. What the last run left in the JOURNAL comes back right after this block
                 // (_outboxRecover); everything else the queue held (cards, edits, reactions, a replay batch) is rebuilt by its own
                 // state machine, as before.
@@ -3379,6 +3383,10 @@ namespace Agentmaster::Msg
                             {
                                 std::lock_guard lk{ _mtx };
                                 _botUsername = user;
+                                // §21.66.8: with the bot's inline mode on, ✏️ cannot fill the input box (VoiceTextLook::inputBox); every text's
+                                // look depends on it, so all of them are compared again.
+                                _botInlineMode.store(r.result.BoolAt(L"supports_inline_queries", false));
+                                _voiceTextLookAtMs = 0;
                                 {
                                     // §21.17: the title links' copy, behind its own leaf lock (_linkBot): the send paths read it
                                     // whatever their callers hold. A different bot's username replaces it with the rest below.
@@ -3396,10 +3404,12 @@ namespace Agentmaster::Msg
                                     _state.updateOffset = 0;
                                     _state.searchThreadId = 0;
                                     _state.searchIconThreadId = 0; // §21.46: the old bot's Search topic had it, not the new one's
-                                    // §21.66: the old bot's voice2text topic and its transcripts live in the old bot's chat; the new
-                                    // bot makes its own at the next tick.
+                                    // §21.66: the old bot's voice2text topic, its texts and the editor's button live in the old bot's
+                                    // chat; the new bot makes its own topic at the next tick. The look of the buttons is the owner's choice
+                                    // and stays.
                                     _state.voiceTextThreadId = 0;
                                     _state.voiceTextEntries.clear();
+                                    _state.voiceTextSheetMessageId = 0;
                                     _state.setupNoticeMs = 0;
                                     _state.topics.clear();
                                     // A business connection (secretary mode) is made to ONE bot: the new bot has none
@@ -3530,9 +3540,9 @@ namespace Agentmaster::Msg
 
                 _ensureSearchTopic();
                 // §21.66: the 🎤 voice2text topic, made when it is missing (and checked once per start), right after the Search topic —
-                // the start note and the "/" menu go first. Then the transcripts an earlier build put a 🎤 into: one per tick, once.
+                // the start note and the "/" menu go first. Then its texts: what does not show what it should is posted or edited.
                 _ensureVoiceTextTopic();
-                _voiceTextMakePlain();
+                _voiceTextSync();
                 if (_probeWanted.load())
                 {
                     int64_t search = 0;
@@ -4501,12 +4511,14 @@ namespace Agentmaster::Msg
                 if (h.voiceTextTopic || _state.voiceTextThreadId == threadId)
                 {
                     // §21.66: the voice2text topic: _ensureVoiceTextTopic makes a new one (its icon, its opening message) once the thread
-                    // is cleared. Its transcripts' records go with it: they name messages of the deleted topic.
+                    // is cleared. Its texts go with it, as their messages did; one whose post was still waiting (this thread's held post,
+                    // most likely) has its words nowhere else and goes up in the new topic.
                     h.voiceTextTopic = true;
                     if (_state.voiceTextThreadId == threadId)
                     {
                         _state.voiceTextThreadId = 0;
-                        _state.voiceTextEntries.clear();
+                        ForgetPostedVoiceTexts(_state.voiceTextEntries);
+                        _state.voiceTextSheetMessageId = 0;
                     }
                     _stateDirty = true;
                 }

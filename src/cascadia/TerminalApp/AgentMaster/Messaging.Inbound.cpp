@@ -885,6 +885,13 @@ namespace Agentmaster::Msg
             _notePromptEcho(msg.I64At(L"message_thread_id", 0), msg.StrAt(L"text"), msg.I64At(L"message_id", 0));
             return;
         }
+        // §21.66.8: the voice2text topic's EDITOR PAGE sent the text back — a service message that Telegram puts in the main view, whatever
+        // topic the page was opened from, so it is taken here, before anything asks for the message's thread.
+        if (msg.Find(L"web_app_data"))
+        {
+            _onVoiceTextSheetData(msg);
+            return;
+        }
         const int64_t threadId = msg.I64At(L"message_thread_id", 0);
         // §21.48: the OPENER of a thread the user opened from "All". Telegram for Android 13.0.x creates the thread and then sends
         // the message that named it WITHOUT message_thread_id, so it read as a main-view message here — the bot answered "This is
@@ -1052,9 +1059,9 @@ namespace Agentmaster::Msg
             }
             return;
         }
-        // §21.66: the 🎤 voice2text topic — its voice notes went to the voice path above (_voiceTake); a typed message is the owner's
-        // own (left alone) or a command (answered with the topic's help). Never a new session's first message, as a thread no session
-        // owns would make it below. An edit asks for nothing.
+        // §21.66: the 🎤 voice2text topic — its voice notes went to the voice path above (_voiceTake); a typed message changes a text (✏️'s
+        // edit, a reply), is a command, or is the owner's own (left alone). Never a new session's first message, as a thread no
+        // session owns would make it below. An edit asks for nothing.
         if (threadId != 0 && threadId == voiceTextThread)
         {
             if (!edited)
@@ -3291,10 +3298,10 @@ namespace Agentmaster::Msg
             answer(_filesOnTap(data, threadId));
             return;
         }
-        // §21.66: the 🎤 voice2text topic's ⬆️ MERGE ("v2t:merge") — stateless: the transcript is the message the button sits on, and the
-        // one above it is found in the records at the tap, so it works after a restart too. The toast says what happened; the tap stays
-        // busy until the edit and the delete are in (§21.28).
-        if (data == kVoiceTextMergeCallbackData)
+        // §21.66: a button of the 🎤 voice2text topic ("v2t:<what>": move, merge, copy, edit, send, delete, undo) — stateless: the text is
+        // the message the button sits on, and its neighbors are found in the records at the tap, so it works after a restart too. The
+        // toast says what happened; the tap stays busy until what it set off is in the chat (§21.28).
+        if (data.rfind(kVoiceTextCallbackPrefix, 0) == 0)
         {
             answer(_onVoiceTextTap(data, threadId, messageId));
             return;

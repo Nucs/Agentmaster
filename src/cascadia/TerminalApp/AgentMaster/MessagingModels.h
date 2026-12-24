@@ -2625,12 +2625,24 @@ namespace Agentmaster::Msg
         /// </summary>
         int64_t voiceTextThreadId{ 0 };
         /// <summary>
-        /// §21.66: the transcripts the voice2text topic shows, oldest first (MessagingVoiceText.h VoiceTextEntry: the bot's message, the
-        /// note it quotes, the words, whether it carries ⬆️ Merge, whether it shows the words alone) — what a ⬆️ Merge tap needs to find
-        /// "the transcript above" and its words, after a restart too. At most kVoiceTextEntriesMax; cleared with the topic (made again,
-        /// or another bot). Persisted as `voiceTextEntries` (omitted while empty; a record whose post was never answered is not written).
+        /// §21.66: the texts of the voice2text topic, oldest message first (MessagingVoiceText.h VoiceTextEntry: the bot's message, the words
+        /// and the note they came from, what the message shows) — what every button needs to find its text and the ones beside it, after a
+        /// restart too. At most kVoiceTextEntriesMax, usually. A topic made again starts without the old one's texts, but keeps the ones not
+        /// posted yet (ForgetPostedVoiceTexts); another bot starts without any. Persisted as `voiceTextEntries` (omitted while empty).
         /// </summary>
         std::vector<VoiceTextEntry> voiceTextEntries;
+        /// <summary>
+        /// §21.66.8: the buttons under those texts carry WORDS (/words); false = one row of icons (/icons, the default). The owner's choice,
+        /// so it outlives the topic and the bot. Persisted as `voiceTextWordButtons` (omitted while false).
+        /// </summary>
+        bool voiceTextWordButtons{ false };
+        /// <summary>
+        /// §21.66.8: the message that carries the editor's button below the input box (📝), 0 = none stands. Telegram takes the button away only
+        /// with its message, so a restart must still know which one to delete. Persisted, with the time it was posted, as
+        /// `voiceTextSheetMessageId` and `voiceTextSheetPostedMs` (both omitted while there is none).
+        /// </summary>
+        int64_t voiceTextSheetMessageId{ 0 };
+        int64_t voiceTextSheetPostedMs{ 0 }; // wall ms: kVoiceTextSheetStaysMs later it goes by itself
         /// <summary>
         /// §21.68: the dropped files that WAIT in a topic for the user's words, by thread (MessagingDrop.h WaitingDrop): the next plain
         /// message there takes them. Per bot like everything here. Persisted as `waitingDrops` (omitted while empty); volatile for the
@@ -2775,8 +2787,17 @@ namespace Agentmaster::Msg
         o.Set(L"voiceTextThreadId", json::Value::MkNum(static_cast<double>(s.voiceTextThreadId))); // §21.66 (0 = no voice2text topic)
         if (json::Value entries = VoiceTextEntriesToJson(s.voiceTextEntries); !entries.arr.empty())
         {
-            // §21.66: the voice2text topic's transcripts (omitted while none is posted: a file without the key reads as none).
+            // §21.66: the voice2text topic's texts (omitted while there are none: a file without the key reads as none).
             o.Set(L"voiceTextEntries", std::move(entries));
+        }
+        if (s.voiceTextWordButtons)
+        {
+            o.Set(L"voiceTextWordButtons", json::Value::MkBool(true)); // §21.66.8 (absent = icons)
+        }
+        if (s.voiceTextSheetMessageId > 0)
+        {
+            o.Set(L"voiceTextSheetMessageId", json::Value::MkNum(static_cast<double>(s.voiceTextSheetMessageId))); // §21.66.8
+            o.Set(L"voiceTextSheetPostedMs", json::Value::MkNum(static_cast<double>(s.voiceTextSheetPostedMs)));
         }
         // §21.68: the dropped files' records, each omitted while empty: a file without them reads as none.
         if (!s.waitingDrops.empty())
@@ -2947,13 +2968,16 @@ namespace Agentmaster::Msg
         // §21.66 (absent in a file written before it: no voice2text topic yet — the tick makes one). A negative id reads as none: it
         // could only come from a damaged file, and a topic that never exists must not hold the creation back.
         s.voiceTextThreadId = (std::max)(int64_t{ 0 }, v.I64At(L"voiceTextThreadId", 0)); // (std::max): the <windows.h> macro
-        // The records are READ either way (the lookup marks the key as this build's, PERSISTENCE.md §17: an unread key would be kept
-        // as residue and written back forever), then kept only with a topic — records without one name messages of no topic.
-        std::vector<VoiceTextEntry> voiceTextEntries = VoiceTextEntriesFromJson(v.Find(L"voiceTextEntries"));
-        if (s.voiceTextThreadId > 0)
+        // A record that names a message is kept only with a topic: without one its message is in no topic any more. A text that was never
+        // posted is kept either way, and goes up in the topic made next.
+        s.voiceTextEntries = VoiceTextEntriesFromJson(v.Find(L"voiceTextEntries"));
+        if (s.voiceTextThreadId <= 0)
         {
-            s.voiceTextEntries = std::move(voiceTextEntries);
+            ForgetPostedVoiceTexts(s.voiceTextEntries);
         }
+        s.voiceTextWordButtons = v.BoolAt(L"voiceTextWordButtons", false); // §21.66.8 (absent: icons)
+        s.voiceTextSheetMessageId = (std::max)(int64_t{ 0 }, v.I64At(L"voiceTextSheetMessageId", 0)); // §21.66.8 (absent: no editor button stands)
+        s.voiceTextSheetPostedMs = v.I64At(L"voiceTextSheetPostedMs", 0);
         // §21.68 (absent in a file written before it, or while nothing waits: none).
         s.waitingDrops = WaitingDropsFromJson(v.Find(L"waitingDrops"));
         s.dropFiles = DropFilesFromJson(v.Find(L"dropFiles"));

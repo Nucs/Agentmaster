@@ -351,14 +351,16 @@ exactly like a session's; the goldens prove the session vocabularies unchanged b
 either, and what the owner dictates there is most often about the fleet's projects. The service sets `VoiceNote::forSearch` for it
 (the same folders, titles, caps, switch and cache as above) and `VoiceNote::forText`. The second only names it in the logs:
 voice.log says `voice2text`, and hooks.log says `[msg] voice2text topic voice note …`. Its transcript is posted back as the topic's
-text and read by nothing.
+text and read by nothing, unless the note REPLIES to one of the topic's texts: then its words say what to change in that text, and the
+correction's model changes it (`VoiceBridge::Rewrite`, `VoiceRewrite.h`; MESSAGING.md §21.66.8 *Say the change*).
 
 ## 6. The integration
 
 ### 6.1 The seam
 
 `MessagingService` (engine code, also in the m5 harness) knows only `Voice::VoiceBridge` (`VoiceBridge.h`): `Transcribe(note)`
-→ the corrected transcript, `Configure(settings)`, `Tick()` (the idle end), `Shutdown()`, `Describe()`. The app layer sets the
+→ the corrected transcript, `Rewrite(request)` (a voice2text text changed as its owner says; the one call from a worker thread, so it
+touches nothing of the engine), `Configure(settings)`, `Tick()` (the idle end), `Shutdown()`, `Describe()`. The app layer sets the
 factory (`TerminalPage.AgentEngine.cpp`, beside the Search agent's): `Voice::MakeVoiceTranscriber()` (`VoiceTranscriber.cpp`)
 — for each note it builds the session vocabulary (cached while the session's folder, title, CLAUDE.md stamp and the
 dictionary are unchanged; a Search note's is the fleet's, `VoiceNote::forSearch` with its folders and titles, §5.6), runs the
@@ -461,7 +463,7 @@ A worker that ships with Agentmaster, so a fresh install reads voice notes with 
 | What | Where |
 |---|---|
 | A downloaded note | `<profile>\messaging\telegram\voice\<message id>.oga`, deleted right after its transcription |
-| The correction's system prompt | `<profile>\voice\correct-system.txt`, rewritten when an update changes the prompt; `<profile>\voice\` is also the correction's working folder |
+| The correction's system prompt | `<profile>\voice\correct-system.txt`, rewritten when an update changes the prompt; `<profile>\voice\` is also the correction's working folder. Beside it `rewrite-system.txt`, the same for a voice2text text changed by its owner's instruction (MESSAGING.md §21.66.8) |
 | The worker's stderr, its start / stop / idle end, each transcription's timings, other hearings, respellings and correction (`, correction N ms (changed)` / `(unchanged)` / `FAILED after N ms: <why>`), a correction the guard refused | `<profile>\voice.log` |
 | The service's lines | `hooks.log`: `[msg] <sid> voice note queued for transcription …`, `… transcribed (… chars, <engine>, … ms, N vocabulary fix(es)[, corrected in N ms \| , correction kept it, N ms \| , correction failed: <why>])`, `… not transcribed …`; a Search note's say `[msg] Search topic voice note …` (queued with `, a search: the fleet's names are its vocabulary)`); `[nav] remote telegram voice <sid8 \| search> …` |
 

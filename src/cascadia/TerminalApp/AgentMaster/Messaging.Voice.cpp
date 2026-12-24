@@ -16,8 +16,9 @@
 //                answer to an open question card, a backlog question for a note sent while Agentmaster was closed) — or, for a
 //                Search note, by _handleSearchMessage, the path of a search typed there (a request asked of the Search agent,
 //                /clear, a fleet command; the backlog answer for a note sent while Agentmaster was closed) — or, for a 🎤 voice2text
-//                note (§21.66, the fleet's vocabulary like a Search note's), POSTED as that topic's text with ⬆️ Merge and read by
-//                nothing (_voiceTextPost, Messaging.VoiceText.cpp)
+//                note (§21.66, the fleet's vocabulary like a Search note's), POSTED as that topic's text with its buttons and read by
+//                nothing (_voiceTextPost, Messaging.VoiceText.cpp) — unless it REPLIES to one of that topic's texts: then its words
+//                say what to change there (§21.66.8, _takeVoiceTextReply)
 // Messages of the same thread that arrive while a note is pending wait in its lane and are handed to _handleMessage again in
 // arrival order, so "voice, then a typed follow-up" reaches the session (or the search) in that order.
 //
@@ -716,51 +717,56 @@ namespace Agentmaster::Msg
         }
     }
 
+    std::shared_ptr<Voice::VoiceBridge> MessagingService::_voiceBridgeNow()
+    {
+        std::shared_ptr<Voice::VoiceBridge> voice;
+        bool made = false;
+        Voice::VoiceEngineConfig cfg;
+        Voice::VoiceBridgeFactory factory;
+        {
+            std::lock_guard lk{ _voiceMtx };
+            voice = _voice;
+            if (!voice)
+            {
+                factory = _voiceFactory;
+            }
+            cfg = _voiceConfig;
+        }
+        if (!voice && factory)
+        {
+            // Made outside the leaf lock (the factory allocates; it starts no process), then published unless a concurrent
+            // stop came first.
+            std::shared_ptr<Voice::VoiceBridge> fresh{ factory().release() };
+            std::lock_guard lk{ _voiceMtx };
+            if (!_voiceStopping)
+            {
+                if (!_voice)
+                {
+                    _voice = fresh;
+                    made = true;
+                }
+                voice = _voice;
+            }
+        }
+        if (voice && made)
+        {
+            voice->Configure(cfg); // with the settings in force; a later change reaches it through _voiceApply
+        }
+        return voice;
+    }
+
     Voice::VoiceTranscript MessagingService::_voiceRun(const VoiceJob& job) noexcept
     {
         Voice::VoiceTranscript out;
         std::wstring path;
         try
         {
-            // The transcriber, made by the first note of a bot run (from the factory the app layer set; _voiceStart explains why
-            // not earlier) and configured with the settings in force; later notes reuse it.
-            std::shared_ptr<Voice::VoiceBridge> voice;
-            bool made = false;
-            Voice::VoiceEngineConfig cfg;
-            Voice::VoiceBridgeFactory factory;
-            {
-                std::lock_guard lk{ _voiceMtx };
-                voice = _voice;
-                if (!voice)
-                {
-                    factory = _voiceFactory;
-                }
-                cfg = _voiceConfig;
-            }
-            if (!voice && factory)
-            {
-                // Made outside the leaf lock (the factory allocates; it starts no process), then published unless a concurrent
-                // stop came first.
-                std::shared_ptr<Voice::VoiceBridge> fresh{ factory().release() };
-                std::lock_guard lk{ _voiceMtx };
-                if (!_voiceStopping)
-                {
-                    if (!_voice)
-                    {
-                        _voice = fresh;
-                        made = true;
-                    }
-                    voice = _voice;
-                }
-            }
+            // The transcriber, made by the first note of a bot run and reused by the later ones.
+            const std::shared_ptr<Voice::VoiceBridge> voice = _voiceBridgeNow();
             if (!voice)
             {
                 out.error = L"the transcriber is not available";
                 return out;
-            }
-            if (made)
-            {
-                voice->Configure(cfg);
             }
             // 1. getFile names the download (paced like every direct call: the chat's ~1 call/s budget is shared).
             if (!_awaitCallSlot(L"getFile"))
@@ -988,8 +994,15 @@ namespace Agentmaster::Msg
             }
             if (item.forText)
             {
-                // §21.66: the 🎤 voice2text topic's note — its words ARE the answer: posted as the topic's text (the words and nothing
-                // else, ready to copy; ⬆️ Merge when a transcript is above it) and read by nothing. The 👀 comes off as the text goes up.
+                // §21.66: the 🎤 voice2text topic's note. One that REPLIES to a text says what to change in it (§21.66.8): its 👀 turns ✍.
+                if (_takeVoiceTextReply(item.msg, text, threadId))
+                {
+                    _log(L"[msg] " + VoiceLogWho(item.forSearch, item.sessionId, true) + L" voice note transcribed (message " + std::to_wstring(messageId) + L", " +
+                         TranscriptLogFacts(r) + L"): it says what to change in a text");
+                    return;
+                }
+                // Any other note's words ARE the answer: posted as a text of the topic (the words and nothing else, ready to copy, with
+                // the topic's buttons) and read by nothing. The 👀 comes off as the text goes up.
                 _react(messageId, L"");
                 _voiceTextPost(threadId, messageId, text, r.correctionError);
                 _log(L"[msg] " + VoiceLogWho(item.forSearch, item.sessionId, true) + L" voice note transcribed (message " + std::to_wstring(messageId) + L", " +

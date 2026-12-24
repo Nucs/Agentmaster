@@ -131,15 +131,18 @@ REM define it) and the test's layout and end-to-end cases report a skip.
 REM tests_voice.cpp: MESSAGING.md 21.43 / VOICE.md 5.5 - the voice notes' session vocabulary (VoiceVocabulary.h, header-only and
 REM pure) against the POC's goldens in voice\ (written by voice\make_goldens.py from tools\voice-poc\vocab.py and llm_fix.py),
 REM the voice worker protocol (VoiceProtocol.h, pure) and the correction layer's prompt, arguments, guard and answer parser
-REM (VoiceCorrect.h, pure; its claude call, VoiceCorrect.cpp, is not linked: no test runs a model). Messaging.Voice.cpp joins
+REM (VoiceCorrect.h, pure; its claude call, VoiceCorrect.cpp, is not linked: no test runs a model), and the same of the change a
+REM voice2text text's owner asks for (VoiceRewrite.h, pure; its call is in VoiceCorrect.cpp too). Messaging.Voice.cpp joins
 REM as a LINK dependency of Messaging.cpp (the service's voice lanes and thread); the transcriber behind its seam
 REM (VoiceTranscriber.cpp, VoiceWorker.cpp, VoiceHttp.cpp, VoiceCorrect.cpp) is TerminalApp-only, like the Search agent's
 REM bridge: with no factory set, the harness's service answers a voice note "not available in this build".
 REM tests_voice_text.cpp: MESSAGING.md 21.66 - the voice2text topic's pure half (MessagingVoiceText.h, header-only: the name and
-REM icon, the records and their JSON, the merge plan and its one-new-line join, the look, the toasts and texts), the voice route
-REM of its thread (MessagingVoice.h), its state round trip (MessagingModels.h), and the real service from a note to the message
-REM Telegram gets (messaging_test_peer.h, shared with tests_messaging_cardedits.cpp). Messaging.VoiceText.cpp is also a LINK
-REM dependency of Messaging.cpp, Messaging.Inbound.cpp and Messaging.Voice.cpp (the topic's create, a transcript's post, the merge).
+REM icon, the records and their JSON, the plans of a move and a merge, the look of a text and its buttons, the editor page's address
+REM and answer, the toasts and texts), the voice route of its thread (MessagingVoice.h), its state round trip (MessagingModels.h),
+REM and the real service (messaging_test_peer.h, shared with tests_messaging_cardedits.cpp) against a stand-in Telegram: from a note
+REM to the message Telegram gets, every button, an app that ends at any step of one (the real state file on disk), and 6,000 random
+REM deeds beside a plain model of the topic. Messaging.VoiceText.cpp is also a LINK dependency of Messaging.cpp,
+REM Messaging.Inbound.cpp and Messaging.Voice.cpp (the topic's create, a transcript's post, the taps, the replies).
 REM tests_messaging_drop.cpp: MESSAGING.md 21.68 - files dropped in a topic: the pure half (MessagingDrop.h, header-only, and
 REM ReadDropCaption in MessagingModels.h) and the real service from a file's message to the queued prompt (messaging_test_peer.h; the
 REM download itself is stood in for). Messaging.Drop.cpp is also a LINK dependency of Messaging.cpp, Messaging.Inbound.cpp,

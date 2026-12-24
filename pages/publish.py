@@ -125,5 +125,6 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    # line_buffering: the wait for the site takes a minute, and a log of it must show each line when it happens.
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
     sys.exit(main())

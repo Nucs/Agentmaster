@@ -183,19 +183,31 @@ namespace Agentmaster::Msg
 
         // ----- §21.66: the voice2text topic -----
 
-        /// <summary>Gives the bot its paired user and a voice2text topic with these transcripts, as a state file read at a start would.</summary>
+        /// <summary>Gives the bot its paired user, its name and a voice2text topic with these texts, as a state file read at a start would.</summary>
         /// <param name="bot">The service.</param>
         /// <param name="threadId">The topic's thread.</param>
-        /// <param name="entries">Its transcripts, oldest first.</param>
+        /// <param name="entries">Its texts, oldest first.</param>
         static void SetVoiceText(MessagingService& bot, int64_t threadId, std::vector<VoiceTextEntry> entries)
         {
             bot._ownerId = 777;
+            bot._linkBotName = L"standin_bot";
             std::lock_guard lk{ bot._mtx };
             bot._state.voiceTextThreadId = threadId;
             bot._state.voiceTextEntries = std::move(entries);
         }
 
-        /// <summary>The transcripts the bot remembers.</summary>
+        /// <summary>Changes the bot's state as another part of it, or the clock, would, and lets the next tick look at the texts.</summary>
+        /// <param name="bot">The service.</param>
+        /// <param name="change">The change.</param>
+        static void EditState(MessagingService& bot, const std::function<void(MessagingState&)>& change)
+        {
+            std::lock_guard lk{ bot._mtx };
+            change(bot._state);
+            bot._voiceTextLookAtMs = 0;
+            bot._voiceTextRestUntilMs = 0;
+        }
+
+        /// <summary>The texts the bot remembers.</summary>
         /// <param name="bot">The service.</param>
         /// <returns>A copy, oldest first.</returns>
         static std::vector<VoiceTextEntry> VoiceTexts(MessagingService& bot)
@@ -252,31 +264,104 @@ namespace Agentmaster::Msg
             bot._handleVoiceTextMessage(message, threadId);
         }
 
-        /// <summary>A tap on a transcript's ⬆️ Merge.</summary>
+        /// <summary>A tapped button, as Telegram's update brings it (_handleCallback): its answer comes once everything it set off is in.</summary>
         /// <param name="bot">The service.</param>
-        /// <param name="threadId">The topic's thread.</param>
-        /// <param name="messageId">The transcript the button sits on.</param>
-        /// <returns>The toast.</returns>
-        static std::wstring TapVoiceTextMerge(MessagingService& bot, int64_t threadId, int64_t messageId)
+        /// <param name="data">The button's data.</param>
+        /// <param name="threadId">The thread its message is in.</param>
+        /// <param name="messageId">The message.</param>
+        /// <param name="tapId">Telegram's id of the tap (the answer names it).</param>
+        static void Tap(MessagingService& bot, const std::wstring& data, int64_t threadId, int64_t messageId, const std::wstring& tapId)
         {
-            return bot._onVoiceTextTap(std::wstring{ kVoiceTextMergeCallbackData }, threadId, messageId);
+            auto from = json::Value::MkObj();
+            from.Set(L"id", json::Value::MkNum(777));
+            auto message = json::Value::MkObj();
+            message.Set(L"message_id", json::Value::MkNum(static_cast<double>(messageId)));
+            message.Set(L"message_thread_id", json::Value::MkNum(static_cast<double>(threadId)));
+            auto cq = json::Value::MkObj();
+            cq.Set(L"id", json::Value::MkStr(tapId));
+            cq.Set(L"from", std::move(from));
+            cq.Set(L"message", std::move(message));
+            cq.Set(L"data", json::Value::MkStr(data));
+            bot._handleCallback(cq);
         }
 
-        /// <summary>One tick's look for a transcript an earlier build posted with the 🎤 (_voiceTextMakePlain).</summary>
+        /// <summary>Queues the answers of the taps whose work is in, as the send loop does before every call.</summary>
+        /// <param name="bot">The service.</param>
+        static void AnswerTaps(MessagingService& bot)
+        {
+            bot._answerDueTaps();
+        }
+
+        /// <summary>One tick's look at the texts (_voiceTextSync).</summary>
         /// <param name="bot">The service.</param>
         /// <param name="topicChecked">The start's check has found the topic.</param>
-        static void VoiceTextTick(MessagingService& bot, bool topicChecked)
+        static void VoiceTextTick(MessagingService& bot, bool topicChecked = true)
         {
             bot._voiceTextChecked = topicChecked;
-            bot._voiceTextMakePlain();
+            bot._voiceTextSync();
         }
 
-        /// <summary>Ends the rest after an edit of _voiceTextMakePlain that got no answer, as if its ten minutes were over.</summary>
+        /// <summary>Whether the next tick has anything to look at now (0 = at once).</summary>
         /// <param name="bot">The service.</param>
-        static void EndVoiceTextRest(MessagingService& bot)
+        /// <returns>The time of the next look.</returns>
+        static int64_t VoiceTextLooksAt(MessagingService& bot)
         {
             std::lock_guard lk{ bot._mtx };
-            bot._voiceTextPlainRetryAtMs = 0;
+            return bot._voiceTextLookAtMs;
+        }
+
+        /// <summary>Keeps this service off the disk: a test that saves hundreds of times is about the chat, not the file.</summary>
+        /// <param name="bot">The service.</param>
+        static void NeverSave(MessagingService& bot)
+        {
+            bot._stateSaveDisabled = true;
+        }
+
+        /// <summary>Writes the state now, as every change of a text does (_voiceTextSaveNow).</summary>
+        /// <param name="bot">The service.</param>
+        static void SaveNow(MessagingService& bot)
+        {
+            bot._voiceTextSaveNow();
+        }
+
+        /// <summary>The bot's inline mode, as getMe reports it.</summary>
+        /// <param name="bot">The service.</param>
+        /// <param name="on">supports_inline_queries.</param>
+        static void SetInlineMode(MessagingService& bot, bool on)
+        {
+            bot._botInlineMode.store(on);
+            std::lock_guard lk{ bot._mtx };
+            bot._voiceTextLookAtMs = 0;
+        }
+
+        /// <summary>Gives the service this transcriber (its voice thread does not run: only Rewrite is ever asked).</summary>
+        /// <param name="bot">The service.</param>
+        /// <param name="voice">The transcriber.</param>
+        static void SetTranscriber(MessagingService& bot, std::shared_ptr<Voice::VoiceBridge> voice)
+        {
+            std::lock_guard lk{ bot._voiceMtx };
+            bot._voiceOn = true;
+            bot._voice = std::move(voice);
+        }
+
+        /// <summary>Whether the worker that changes texts by their owner's words has nothing left to do.</summary>
+        /// <param name="bot">The service.</param>
+        /// <returns>True when it is idle.</returns>
+        static bool RewritesDone(MessagingService& bot)
+        {
+            std::lock_guard lk{ bot._voiceTextRewriteMtx };
+            return bot._voiceTextRewrites.empty() && !bot._voiceTextRewriting;
+        }
+
+        /// <summary>What a new session's thread holds for its session.</summary>
+        /// <param name="bot">The service.</param>
+        /// <param name="threadId">The thread.</param>
+        /// <returns>The held messages, or nullopt when the thread has no wizard.</returns>
+        static std::optional<std::vector<json::Value>> HeldIn(MessagingService& bot, int64_t threadId)
+        {
+            std::lock_guard lk{ bot._mtx };
+            const auto it = bot._newThreads.find(threadId);
+            return it == bot._newThreads.end() ? std::nullopt : std::optional<std::vector<json::Value>>{ it->second.held };
         }
 
         // ----- §21.68: dropped files -----

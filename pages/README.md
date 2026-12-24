@@ -35,8 +35,8 @@ python pages/publish.py          # what would change
 python pages/publish.py --push   # publish the last commit's pages, and wait until the site shows them
 ```
 
-It publishes a commit, never the working files, and touches neither the checkout nor the current branch. Once per repository, after the
-first push, Pages is switched on:
+It publishes a commit, never the working files, and touches neither the checkout nor the current branch. The site follows a push within about
+half a minute. GitHub switched Pages on by itself when the `gh-pages` branch first appeared (2026-12-24); by hand it is:
 
 ```bash
 gh api -X POST repos/Nucs/Agentmaster/pages -f "source[branch]=gh-pages" -f "source[path]=/"

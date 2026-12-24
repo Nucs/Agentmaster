@@ -25,6 +25,7 @@
 #include "VoiceCorrect.h"
 #include "VoiceHttp.h"
 #include "VoiceProtocol.h"
+#include "VoiceRewrite.h" // RewriteText, kRewriteDefaultModel
 #include "VoiceSpellWords.h"
 #include "VoiceVocabulary.h"
 #include "VoiceWorker.h"
@@ -332,6 +333,44 @@ namespace Agentmaster::Voice
                     out.error = L"the transcription failed (an exception; see hooks.log)";
                     return out;
                 }
+            }
+
+            /// <summary>
+            /// VoiceBridge::Rewrite — on a worker thread of the service, beside a note being transcribed: one hidden claude with the
+            /// correction's model and effort. It reads the settings and nothing else of this object (the vocabulary and its spell
+            /// checker belong to the voice thread). With the correction switched off the owner still gets their change: the default
+            /// model makes it.
+            /// </summary>
+            /// <param name="request">The text and the instruction.</param>
+            /// <returns>The changed text or the failure; never throws.</returns>
+            VoiceRewriteResult Rewrite(const VoiceRewriteRequest& request) noexcept override
+            {
+                VoiceRewriteResult out;
+                try
+                {
+                    VoiceEngineConfig cfg;
+                    {
+                        std::lock_guard lk{ _mtx };
+                        cfg = _config;
+                    }
+                    const std::wstring model = cfg.correctionModel.empty() || cfg.correctionModel == L"off" ? std::wstring{ kRewriteDefaultModel } : cfg.correctionModel;
+                    const RewriteResult r = RewriteText(request.claudeExe, cfg.profileDir, model, cfg.correctionEffort, request.text, request.instruction);
+                    out.ok = r.ok;
+                    out.text = r.text;
+                    out.error = r.error;
+                    out.ms = r.ms;
+                    VoiceLog(L"[voice] voice2text: a text of " + std::to_wstring(request.text.size()) + L" characters " +
+                             (r.ok ? L"changed by its owner's instruction to " + std::to_wstring(r.text.size()) + L" characters" : L"not changed: " + r.error) + L" (" + model +
+                             L", " + std::to_wstring(r.ms) + L" ms)");
+                }
+                catch (...)
+                {
+                    // Rule #18. Recovery: the text stays as it is, and the topic says so.
+                    LogSwallowedException(L"VoiceTranscriber::Rewrite");
+                    out.ok = false;
+                    out.error = L"it failed (an exception; see hooks.log)";
+                }
+                return out;
             }
 
             /// <summary>

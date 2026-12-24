@@ -11,7 +11,8 @@
 //     sessions worked in, the open tabs' titles: OrderVoiceSearchTitles, VoiceVocabulary.h SearchVocabulary) — and read as a
 //     search typed there (the Search topic's own reading: a request, /clear, a fleet command; VOICE.md §5.6);
 //   - the 🎤 voice2text topic (§21.66): transcribed now with the fleet's names, like a Search note, and posted back as TEXT with
-//     ⬆️ Merge — never read as a prompt or a search (MessagingVoiceText.h, Messaging.VoiceText.cpp);
+//     its row of buttons — or, sent as a reply to one of the topic's texts, taken as what to change in that text (§21.66.8) —
+//     never read as a prompt or a search (MessagingVoiceText.h, Messaging.VoiceText.cpp);
 //   - a thread no session owns yet — one the user opened (writing in the chat's "All" view opens one with that very message),
 //     or one whose session closed while the thread stayed: HELD by the thread's new-thread wizard (§21.17 / §21.25) like a
 //     typed first message, and transcribed only when the session is up, so the new session's own folder and CLAUDE.md shape
@@ -137,7 +138,8 @@ namespace Agentmaster::Msg
         // 2026-11-03 this was a refusal ("reads typed searches only").
         TranscribeForSearch,
         // §21.66: the 🎤 voice2text topic — the voice thread and the thread's lane, now, with the fleet's names as the vocabulary (as
-        // for a Search note), and the transcript posted back as the topic's TEXT with ⬆️ Merge (_voiceTextPost): nothing reads it.
+        // for a Search note), and the transcript posted back as one of the topic's TEXTS (_voiceTextPost) — or, for a note that replies
+        // to a text, taken as what to change in it (_takeVoiceTextReply). Never a prompt, never a search.
         TranscribeForText,
         HoldForNewThread, // a thread no session owns yet: held by its new-thread wizard, transcribed once its session is up
         HoldInBind, // a session's topic whose new-thread bind still hands messages over: held by the bind, behind them
