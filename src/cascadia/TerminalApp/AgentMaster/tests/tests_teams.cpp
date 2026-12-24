@@ -73,7 +73,12 @@
 //      default first with its reason, a window's line, what a default keeps), a typed window name (the own name, the
 //      name in the step, a name two windows carry) and `/model <id>`, what a default does for a post (taken, gone),
 //      the "Opening…" reply with the defaults in use, the legend's commands (`/defaults`, `/defaults stop …`,
-//      `/status`, `/help`, another command, words) and their answers, and a search answer's watch payload.
+//      `/status`, `/help`, another command, words) and their answers, and a search answer's watch payload;
+//  32. a reply that waits in the queue (§15.9): Graph's edit mark on a message, what a look at the owner's waiting
+//      reply changes (kept, new words, an edit into a command refused, a deleted reply), the queue's three changes
+//      (new words and label, taken out, moved first — each only for a prompt that still waits), `/queue`'s list (its
+//      count, each line's source, its cap), and the new emoji with their actions and words: the bolt and the double
+//      arrow on a waiting reply, the play emoji on a hold's notice, the repeat emoji and the hand on a card.
 // The service's half runs against a stand-in for the channel in tests_teams_service.cpp; what needs Graph and a window is
 // checked by the owner's live run at home (TEAMS_CHANNEL.md §13).
 
@@ -1931,6 +1936,131 @@ namespace
               "teams steps: on a step and on a search answer only a number acts");
     }
 
+    /// <summary>A prompt for the queue tests.</summary>
+    /// <param name="id">Its id.</param>
+    /// <param name="text">Its words.</param>
+    /// <param name="status">Its status.</param>
+    /// <param name="source">Its remote source ("" = the runner's own).</param>
+    /// <returns>The prompt.</returns>
+    /// <exception cref="std::bad_alloc">If the prompt cannot be allocated.</exception>
+    QueuedPrompt QueueEntry(const std::wstring& id, const std::wstring& text, PromptStatus status, const std::wstring& source)
+    {
+        QueuedPrompt q;
+        q.id = id;
+        q.text = text;
+        q.status = status;
+        q.remoteSource = source;
+        return q;
+    }
+
+    /// <summary>
+    /// Pins a reply that waits in the queue (TEAMS_CHANNEL.md §15.9; M15): the edit mark Graph gives a message, what a
+    /// look at the owner's waiting reply changes (kept, new words, a refused command, out of the queue), the queue's
+    /// three changes (new words, taken out, moved first), `/queue`'s list, and the new emoji and their actions (⚡ ⏫ on
+    /// a waiting reply, ▶️ on a hold's notice, 🔁 ✋ on a card).
+    /// </summary>
+    void TestTeamsWaitingReply()
+    {
+        constexpr auto npos = std::wstring::npos;
+        using T::Action;
+        using T::MessageKind;
+        using T::WaitingReplyVerdict;
+
+        // 1. Graph's edit mark: lastEditedDateTime is read, and its absence is "never edited".
+        const auto edited = json::Parse(L"{\"id\":\"7\",\"createdDateTime\":\"2026-11-18T11:42:29.199Z\",\"lastEditedDateTime\":\"2026-11-18T11:43:29.199Z\",\"body\":{\"contentType\":\"html\",\"content\":\"<p>x</p>\"}}");
+        const auto plain = json::Parse(L"{\"id\":\"8\",\"createdDateTime\":\"2026-11-18T11:42:29.199Z\",\"lastEditedDateTime\":null,\"body\":{\"contentType\":\"html\",\"content\":\"<p>x</p>\"}}");
+        CHECK(edited && T::ParseInboundMessage(*edited).editedMs == T::ParseInboundMessage(*edited).createdMs + 60'000, "teams queue: a message's edit time is read");
+        CHECK(plain && T::ParseInboundMessage(*plain).editedMs == 0, "teams queue: a message that was never edited has none");
+
+        // 2. A look at the owner's waiting reply.
+        T::InboundMessage reply;
+        reply.text = L"fix the build and the tests";
+        CHECK(T::DecideWaitingReply(L"fix the build", reply).verdict == WaitingReplyVerdict::Keep, "teams queue: a reply that Graph does not mark as edited is kept, whatever its body reads as");
+        reply.editedMs = 1'800'000'000'000LL;
+        const T::WaitingReplyDecision newWords = T::DecideWaitingReply(L"fix the build", reply);
+        CHECK(newWords.verdict == WaitingReplyVerdict::Replace && newWords.text == L"fix the build and the tests", "teams queue: an edited reply gives its prompt the new words");
+        CHECK(T::DecideWaitingReply(L"fix the build and the tests", reply).verdict == WaitingReplyVerdict::Keep, "teams queue: an edit that was taken already changes nothing");
+        reply.text = L"  \n ";
+        CHECK(T::DecideWaitingReply(L"fix the build", reply).verdict == WaitingReplyVerdict::Keep, "teams queue: an edit that left no words keeps the prompt");
+        reply.text = L"/steer now";
+        const T::WaitingReplyDecision intoCommand = T::DecideWaitingReply(L"fix the build", reply);
+        CHECK(intoCommand.verdict == WaitingReplyVerdict::Refuse && !intoCommand.refusalHtml.empty() && intoCommand.text.empty(),
+              "teams queue: an edit into one of Agentmaster's commands is refused, and the prompt keeps its words");
+        reply.text = L"/exit";
+        CHECK(T::DecideWaitingReply(L"fix the build", reply).verdict == WaitingReplyVerdict::Refuse, "teams queue: an edit into a command that is refused when typed is refused too");
+        reply.deleted = true;
+        CHECK(T::DecideWaitingReply(L"fix the build", reply).verdict == WaitingReplyVerdict::Remove, "teams queue: a deleted reply takes its prompt out");
+
+        // 3. The queue's three changes act on a prompt that still WAITS, never on one that was sent.
+        std::vector<QueuedPrompt> queue = { QueueEntry(L"s", L"sent already", PromptStatus::Sent, L"teams:1"), QueueEntry(L"a", L"first", PromptStatus::Pending, L"teams:2"),
+                                            QueueEntry(L"b", L"second", PromptStatus::Pending, L"telegram:3"), QueueEntry(L"c", L"third", PromptStatus::Pending, L"") };
+        CHECK(T::MoveWaitingPromptFirst(queue, L"c") && queue.size() == 4 && queue[0].id == L"s" && queue[1].id == L"c" && queue[2].id == L"a" && queue[3].id == L"b",
+              "teams queue: a waiting prompt moves to the first waiting place, behind what was sent");
+        CHECK(T::MoveWaitingPromptFirst(queue, L"c") && queue[1].id == L"c" && !T::MoveWaitingPromptFirst(queue, L"s") && !T::MoveWaitingPromptFirst(queue, L"nope"),
+              "teams queue: a prompt that is first stays first; a sent or an unknown one does not move");
+        CHECK(T::ReplaceWaitingPromptText(queue, L"a", L"first, with more\nwords") && queue[2].text == L"first, with more\nwords" && queue[2].label == L"first, with more" &&
+                  !T::ReplaceWaitingPromptText(queue, L"s", L"x") && queue[0].text == L"sent already",
+              "teams queue: a waiting prompt takes new words and a new label; a sent one keeps its own");
+        const std::optional<std::wstring> taken = T::TakeWaitingPrompt(queue, L"b");
+        CHECK(taken && *taken == L"second" && queue.size() == 3 && !T::TakeWaitingPrompt(queue, L"b") && !T::TakeWaitingPrompt(queue, L"s") && queue.size() == 3,
+              "teams queue: a waiting prompt is taken out with its words, once; a sent one is not");
+
+        // 4. /queue: the prompts that wait, in order, with where each came from.
+        SessionInfo s;
+        s.queue = { QueueEntry(L"s", L"sent already", PromptStatus::Sent, L"teams:1"), QueueEntry(L"a", L"fix <the> build\nnow", PromptStatus::Pending, L"teams:2"),
+                    QueueEntry(L"b", L"deploy", PromptStatus::Pending, L"telegram:3"), QueueEntry(L"c", L"the plan's step", PromptStatus::Held, L"") };
+        const std::wstring list = T::QueueListHtml(s);
+        CHECK(list.find(L"<b>Queue</b>: 3 prompts wait") != npos && list.find(L"sent already") == npos, "teams queue: /queue counts and lists what waits, not what was sent");
+        CHECK(list.find(L"<b>1.</b> fix &lt;the&gt; build \u00B7 <i>from Teams</i>") != npos && list.find(L"<b>2.</b> deploy \u00B7 <i>from Telegram</i>") != npos &&
+                  list.find(L"<b>3.</b> the plan's step \u00B7 <i>the runner's own</i>") != npos,
+              "teams queue: each line is the prompt's first line, escaped, and where it came from");
+        CHECK(list.find(std::wstring{ T::kEmojiSendNow } + L" sends it now") != npos && list.find(std::wstring{ T::kEmojiMoveFirst } + L" moves it first") != npos,
+              "teams queue: the list says what a waiting reply's emoji do");
+        SessionInfo one;
+        one.queue = { QueueEntry(L"a", L"only", PromptStatus::Pending, L"teams:2") };
+        CHECK(T::QueueListHtml(one).find(L"1 prompt waits") != npos && T::QueueListHtml(SessionInfo{}).find(L"Nothing waits") != npos, "teams queue: one prompt, and none");
+        SessionInfo many;
+        for (size_t k = 0; k < T::kQueueListMax + 4; ++k)
+        {
+            many.queue.push_back(QueueEntry(L"p" + std::to_wstring(k), L"prompt " + std::to_wstring(k), PromptStatus::Pending, L""));
+        }
+        CHECK(T::QueueListHtml(many).find(L"and 4 more") != npos && T::QueueListHtml(many).find(L"<b>" + std::to_wstring(T::kQueueListMax + 1) + L".</b>") == npos,
+              "teams queue: past its cap the list counts the rest");
+        CHECK(!T::WaitingReplyEditedHtml().empty() && !T::WaitingReplyDeletedHtml().empty() && T::MovedFirstHtml(true) != T::MovedFirstHtml(false) && T::kTeamsSourcePrefix == L"teams:",
+              "teams queue: the answers have their words, and a prompt from Teams its source prefix");
+
+        // 5. The new emoji act only where the legend says, and each has its word.
+        const auto act = [](MessageKind kind, std::wstring_view emoji) { return T::ActionForReaction(kind, emoji).action; };
+        CHECK(act(MessageKind::QueuedPrompt, T::kEmojiSendNow) == Action::SendNow && act(MessageKind::QueuedPrompt, T::kEmojiMoveFirst) == Action::MoveFirst &&
+                  act(MessageKind::QueuedPrompt, T::kEmojiNo) == Action::No && act(MessageKind::QueuedPrompt, T::kEmojiYes) == Action::None,
+              "teams queue: on a waiting reply the bolt sends now, the double arrow moves first, the cross takes out");
+        CHECK(act(MessageKind::Hold, T::kEmojiStart) == Action::Start && act(MessageKind::Hold, T::kEmojiYes) == Action::None && act(MessageKind::SessionCard, T::kEmojiStart) == Action::None,
+              "teams queue: the play emoji starts a held tab from its notice, and nowhere else");
+        CHECK(act(MessageKind::SessionCard, T::kEmojiRestartNow) == Action::RestartNow && act(MessageKind::SessionCard, T::kEmojiStopRestart) == Action::StopRestart &&
+                  act(MessageKind::SessionCard, T::kEmojiRestart) == Action::Restart && act(MessageKind::QueuedPrompt, T::kEmojiRestartNow) == Action::None &&
+                  act(MessageKind::SessionCard, T::kEmojiSendNow) == Action::None,
+              "teams queue: on a card the repeat emoji runs the planned restart now and the hand stops it; neither is the restart that asks first");
+        CHECK(std::wstring{ T::ActionWord(Action::SendNow) } == L"sendnow" && std::wstring{ T::ActionWord(Action::MoveFirst) } == L"movefirst" &&
+                  std::wstring{ T::ActionWord(Action::Start) } == L"start" && std::wstring{ T::ActionWord(Action::RestartNow) } == L"restartnow" &&
+                  std::wstring{ T::ActionWord(Action::StopRestart) } == L"stoprestart",
+              "teams queue: each new action has its word");
+        CHECK(std::wstring{ T::MessageKindWord(MessageKind::Hold) } == L"hold" && T::MessageKindFromWord(L"hold") == MessageKind::Hold, "teams queue: a hold's notice is a kind of its own in the state");
+        bool sendNowRow = false;
+        bool moveFirstRow = false;
+        bool startRow = false;
+        bool restartNowRow = false;
+        bool stopRestartRow = false;
+        for (const T::LegendRow& row : T::LegendRows())
+        {
+            sendNowRow = sendNowRow || T::SameEmoji(row.emoji, T::kEmojiSendNow);
+            moveFirstRow = moveFirstRow || T::SameEmoji(row.emoji, T::kEmojiMoveFirst);
+            startRow = startRow || T::SameEmoji(row.emoji, T::kEmojiStart);
+            restartNowRow = restartNowRow || T::SameEmoji(row.emoji, T::kEmojiRestartNow);
+            stopRestartRow = stopRestartRow || T::SameEmoji(row.emoji, T::kEmojiStopRestart);
+        }
+        CHECK(sendNowRow && moveFirstRow && startRow && restartNowRow && stopRestartRow, "teams queue: the legend post lists every new emoji");
+    }
+
     /// <summary>Pins section 22: the conversation pictures' part height, captions, cut notice and usage line.</summary>
     void TestTeamsAllScreen()
     {
@@ -3624,6 +3754,7 @@ void TestTeams()
     TestTeamsPictures();
     TestTeamsWizard();
     TestTeamsNewSessionSteps();
+    TestTeamsWaitingReply();
     TestTeamsAllScreen();
     TestTeamsFork();
     TestTeamsSearch();

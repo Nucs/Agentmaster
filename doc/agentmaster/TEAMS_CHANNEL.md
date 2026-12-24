@@ -787,11 +787,29 @@ moment where that is too much. The last gates are the functions that hand words 
   restart of seconds changes nothing for the owner, and a first sync of an old channel posts no offer.
 - **Emoji:** only an emoji that the legend gives a meaning on that kind of message is read as an action and removed
   (`ActionForReaction` first, then the removal). Any other emoji of the owner's stays where it is.
-- **A reply that waits in the queue** (M15): the owner edits it → the prompt takes the new words; the owner deletes it →
-  the prompt leaves the queue. Both are checked again right before the send, by one read of that reply: the scheduler
-  asks each connector about its own prompts (`Scheduler::SetRemotePreSendCheck` takes a check per source prefix,
-  `telegram:` and `teams:`). ❌ removes it, ⚡ sends it now (`/steer`'s path), ⏫ moves it first; `/queue` lists what
-  waits.
+- **A reply that waits in the queue** (M15; `MessageKind::QueuedPrompt`, watched while its prompt waits):
+  - **An edit:** a reply that Graph marks as edited (`lastEditedDateTime`, `InboundMessage::editedMs`) is read like a
+    typed reply (`DecideWaitingReply`, over the Telegram bot's `Msg::DecideQueuedEdit`): new words replace the prompt's
+    (`ReplaceWaitingPromptText`; told once, "Edited: the queued prompt has your new words"); an edit into a command
+    that is refused when typed, or into one of Agentmaster's own commands, is refused once per edit and the prompt
+    keeps its words. A reply that was never edited is kept whatever its body reads as: only the edit mark makes a
+    change of words an edit. With `teamsInbound` other than `all` an edit gives no new words (§15.6).
+  - **A delete:** the prompt leaves the queue (`_waitingReplyGone`), and the thread is told.
+  - **Where it is looked at:** when its thread is read (`_watchedStep`: the reply is on the thread's first page, so the
+    look costs no request), and ONCE more right before the send. The scheduler asks each connector about its own
+    prompts: `Scheduler::SetRemotePreSendCheck(prefix, check)` keeps a check per source prefix (`telegram:`, `teams:`),
+    and a prompt is shown only to the check whose prefix its `remoteSource` starts with. The Teams check
+    (`_preSendCheck`, on the scheduler's worker thread) makes one read of the reply, `kPreSendCheckTimeoutMs` (5 s) at
+    most; a reply found as it was queued counts as checked for 15 s; a read that tells nothing lets the prompt go (a
+    lost prompt costs more than a stray one).
+  - **Its emoji:** ❌ takes it out; ⚡ sends its words NOW by `/steer`'s path (`_sendNowTeams`: into a running turn too,
+    or first in the queue when the session cannot take words now — what `/steer` would refuse is refused before the
+    words leave their prompt, so a refusal loses nothing); ⏫ moves it to the first waiting place
+    (`MoveWaitingPromptFirst`) and leaves the reply watched.
+  - **`/queue`** lists what waits, in the order it goes, each line with where it came from (Teams, Telegram, the
+    runner's own plan), and says what a waiting reply's emoji do (`QueueListHtml`, 20 lines at most).
+  - **Limit:** the watch lasts as long as the prompt's status follow (`kPromptTrackMaxMs`). A reply whose prompt waits
+    longer than that is no longer looked at: its edit, its delete and its emoji then do nothing.
 - **A picture or a file in a reply:** the words go to Claude, and one line says that the picture or the file was not
   passed on. Saving it on the PC and naming it in the prompt is later work.
 - **`↩️` is the raw Enter key** (M13): one Enter whatever the screen shows, as the Telegram card's ⏎ (MESSAGING.md
@@ -1019,7 +1037,7 @@ moment where that is too much. The last gates are the functions that hand words 
 | M12 | The row store, a closed session's 30 days, threads adopted by their footers (§15.11) | yes (§15.15; not compiled: D-C11) | the harness; a lost profile, live |
 | M13 | Questions; the raw ↩️; the approval alert with the screen (§15.12, §15.9) | yes (§15.15; not compiled: D-C11) | the harness; a live question |
 | M14 | A new session's three steps, the defaults, `/defaults`, the refusals; Search picks by emoji (§15.12) | yes (§15.15; not compiled: D-C11) | the harness; a live post |
-| M15 | The hold, the restart plan, `/retitle`, `/note`, `/btw`, `/queue`, ⚡ and ⏫, an edited or deleted waiting reply (§15.12, §15.9) | no | the harness |
+| M15 | The hold, the restart plan, `/retitle`, `/note`, `/btw`, `/queue`, ⚡ and ⏫, an edited or deleted waiting reply (§15.12, §15.9) | part 1 (§15.15; not compiled: D-C11): `/queue`, ⚡ and ⏫, an edited or deleted waiting reply, the check before a send. Not yet: the hold, the restart plan, `/retitle`, `/note`, `/btw` | the harness; O11, O17 |
 | M16 | The cog: the channel list, the holder and Take over, the new settings (the check box of `teamsSoleMemberConfirmed` among them); the PC's notification of a lost reader (§15.10); this document rewritten as built; SETTINGS.md, LOGGING.md, CLAUDE.md | no | the owner's eyes |
 
 ### 15.14 Measured on 2026-12-23
@@ -1442,3 +1460,37 @@ moment where that is too much. The last gates are the functions that hand words 
   window and each default in use with its end; `/defaults`, `/status` and `/help` work as replies under the legend
   post; a PC that can start no session says why under the post; and a number emoji on the newest search answer opens
   that session.
+
+**M15, part 1: a reply that waits in the queue (2026-12-24; not compiled, D-C11).**
+
+- **The scheduler asks each connector about its own prompts** (`Scheduler.{h,cpp}`). `SetRemotePreSendCheck(sourcePrefix,
+  check)` keeps one check per source prefix; the worker copies the table under its lock and shows a prompt to the check
+  whose prefix its `remoteSource` starts with. The one-argument form is the Telegram bot's and installs under
+  `Scheduler::kTelegramSourcePrefix`, so the bot's code is as it was. A connector that stops clears its own prefix only.
+  The log line of a changed queue names the connector.
+- **The rules are pure** (`TeamsModels.h`): `InboundMessage::editedMs` (Graph's `lastEditedDateTime`),
+  `DecideWaitingReply` (kept, new words, refused, out of the queue), `ReplaceWaitingPromptText`, `TakeWaitingPrompt`,
+  `MoveWaitingPromptFirst`, `QueueListHtml`, the answers, `kTeamsSourcePrefix`, `kPreSendCheckTimeoutMs`,
+  `kPreSendCheckReuseMs`. New actions at the end of `Action` (`SendNow`, `MoveFirst`, and for part 2 `Start`,
+  `RestartNow`, `StopRestart`), their emoji (`kEmojiSendNow` ⚡, `kEmojiMoveFirst` ⏫, `kEmojiStart` ▶️,
+  `kEmojiRestartNow` 🔁, `kEmojiStopRestart` ✋), a message kind for a hold's notice (`MessageKind::Hold`, "hold"), and
+  the legend's rows for all of them.
+- **The service** (`TeamsService.cpp`): `_watchedStep` looks at a waiting reply before it reads its emoji — a deleted
+  one goes to `_waitingReplyGone`, any other to `_waitingReplyLook` — and hands ⚡ and ⏫ to `_sendNowTeams` and
+  `_moveFirstTeams` itself, because they end the watch only when the prompt left the queue (`_watchedAction` ends a
+  watch first). `_preSendCheck` is installed under `teams:` at the start and cleared at the stop. `_queueTeams` answers
+  `/queue`. `_readGet` takes a timeout.
+- **Found on the way:**
+  - The scheduler had ONE check, and the Telegram bot set and cleared it. A second connector that set its own would
+    have taken the bot's check away, and its stop would have cleared the bot's.
+  - `_watchedAction` ends a watch before it acts. For ⚡ under `teamsInbound: actions` that would have ended the watch
+    of a prompt that stays in the queue, so ❌ could no longer reach it.
+  - `/steer`'s path answers "closed" and "words are switched off" AFTER it was given the words. ⚡ asks both first,
+    while the words are still in their prompt.
+- **The harness.** The stand-in channel marks an edited message (`UserEdits`; an edit through the connector too), and
+  the peer runs the check before a send (`PreSendCheck`). `tests_teams.cpp`: `TestTeamsWaitingReply`.
+  `tests_teams_service.cpp`: scenario 44. The scheduler's table has no test of its own: its worker runs a real send.
+- **Not measured** (TEAMS.md §15.2): O11 (an edit and a delete of a reply bring its root into the delta), O17 (the edit
+  mark on a reply; the five new emoji as reactions).
+- **What the owner sees differently:** a reply that still waits can be changed in Teams: an edit changes the prompt's
+  words, deleting it takes the prompt out, ⚡ sends it now, ⏫ moves it first, and `/queue` shows what waits.

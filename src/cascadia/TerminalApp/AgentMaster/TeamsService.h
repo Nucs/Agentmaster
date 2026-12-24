@@ -999,9 +999,11 @@ namespace Agentmaster::Teams
         /// <param name="pathOrUrl">The path or a link Graph handed back.</param>
         /// <param name="what">The read's purpose for the log.</param>
         /// <param name="result">Receives the answer.</param>
+        /// <param name="timeoutMs">How long the answer is waited for (30 s by default; the scheduler's check before a send
+        /// waits kPreSendCheckTimeoutMs, because the scheduler's one worker serves every session).</param>
         /// <returns>False when no source can read (nothing was sent).</returns>
         /// <exception cref="std::bad_alloc">If the tokens cannot be copied.</exception>
-        bool _readGet(GraphClient& http, const std::wstring& pathOrUrl, std::wstring_view what, GraphResult& result);
+        bool _readGet(GraphClient& http, const std::wstring& pathOrUrl, std::wstring_view what, GraphResult& result, uint32_t timeoutMs = 30000);
         /// <summary>
         /// A root the delta says changed (§7.2): a session's thread reads its new replies; a post whose new session is under way
         /// goes to its step, one whose offer waits to the offer's emoji; another root is classified (ClassifyNewRoot: the sign
@@ -1765,6 +1767,55 @@ namespace Agentmaster::Teams
         /// <exception cref="std::bad_alloc">If the answer cannot be built.</exception>
         void _unqueueTeams(const std::wstring& sessionId, const std::wstring& promptId);
         /// <summary>
+        /// The owner DELETED a reply whose prompt may still wait (§15.9): the prompt leaves the queue, and the thread is
+        /// told. The caller has ended the reply's watch. Poll thread, or the scheduler's (the check before a send).
+        /// </summary>
+        /// <param name="w">The reply's watch (its payload is the prompt's id).</param>
+        /// <returns>True when the prompt waited and is out of the queue now.</returns>
+        /// <exception cref="std::bad_alloc">If the answer cannot be built.</exception>
+        bool _waitingReplyGone(const Watched& w);
+        /// <summary>
+        /// Looks at the owner's reply while its prompt waits (§15.9, DecideWaitingReply): a reply that Graph marks as edited
+        /// gives the prompt its new words (told in the thread); an edit into a command is refused once per edit and the
+        /// prompt keeps its words. With `teamsInbound` other than "all" no new words are taken (§15.6). Poll thread, or the
+        /// scheduler's.
+        /// </summary>
+        /// <param name="w">The reply's watch.</param>
+        /// <param name="reply">The reply as Graph has it now (not deleted).</param>
+        /// <returns>True when the prompt's words changed.</returns>
+        /// <exception cref="std::bad_alloc">If the words or an answer cannot be stored.</exception>
+        bool _waitingReplyLook(const Watched& w, const InboundMessage& reply);
+        /// <summary>⏫ on the owner's waiting reply (§15.9): its prompt moves first in the queue. The emoji is consumed and the reply stays watched.</summary>
+        /// <param name="w">The reply's watch.</param>
+        /// <param name="emoji">The owner's emoji (removed again).</param>
+        /// <exception cref="std::bad_alloc">If the answer cannot be built.</exception>
+        void _moveFirstTeams(const Watched& w, const std::wstring& emoji);
+        /// <summary>
+        /// ⚡ on the owner's waiting reply (§15.9): its words are sent NOW by /steer's path (_steerTeams: into a running
+        /// turn too, or first in the queue when the session cannot take words now). What /steer would refuse — the mode,
+        /// a closed session — is refused BEFORE the words leave their prompt, so a refusal loses nothing; the watch ends
+        /// only when the words left the prompt.
+        /// </summary>
+        /// <param name="w">The reply's watch.</param>
+        /// <param name="emoji">The owner's emoji (removed again).</param>
+        /// <exception cref="std::bad_alloc">If an answer or the steer's prompt cannot be built.</exception>
+        void _sendNowTeams(const Watched& w, const std::wstring& emoji);
+        /// <summary>
+        /// The scheduler's check right before it sends a prompt that came from Teams (Scheduler::SetRemotePreSendCheck under
+        /// "teams:", §15.9): ONE read of the owner's reply, kPreSendCheckTimeoutMs at most. A deleted reply takes the prompt
+        /// out; an edited one gives it its new words. A reply found as it was queued counts as checked for
+        /// kPreSendCheckReuseMs. Runs on the SCHEDULER's worker thread, under no lock; a stopped service answers "send".
+        /// </summary>
+        /// <param name="sessionId">The session whose queue holds the prompt.</param>
+        /// <param name="prompt">A copy of the prompt the scheduler is about to send.</param>
+        /// <returns>True = send as planned (also when the reply's state could not be read: a lost prompt costs more than a
+        /// stray one); false = the queue changed, so the plan must be decided again.</returns>
+        bool _preSendCheck(const std::wstring& sessionId, const QueuedPrompt& prompt) noexcept;
+        /// <summary>`/queue` (§15.9): the prompts that wait in the session's queue, and what the owner can do with a waiting reply.</summary>
+        /// <param name="sessionId">The session.</param>
+        /// <exception cref="std::bad_alloc">If the answer cannot be built.</exception>
+        void _queueTeams(const std::wstring& sessionId);
+        /// <summary>
         /// The mirror's question for one prompt it is about to post: did the owner write it in the thread? A match is consumed (a
         /// prompt typed again at the PC with the same words is posted).
         /// </summary>
@@ -2218,6 +2269,17 @@ namespace Agentmaster::Teams
         /// taken back when the window wrote nothing. Under _mtx.
         /// </summary>
         std::map<std::wstring, int64_t> _lastEnterKeyMs;
+        /// <summary>
+        /// §15.9: the edit of a waiting reply whose refusal was told, by reply id (the reply's lastEditedDateTime, Unix ms):
+        /// an edit into a command is answered once, though the reply is read again at every change of its thread. Run
+        /// memory (a restart tells a refused edit once more). Under _mtx.
+        /// </summary>
+        std::map<std::wstring, int64_t> _waitingRefusedMs;
+        /// <summary>
+        /// §15.9: when the check before a send last found a reply as it was queued, by reply id (the PC's clock, Unix ms):
+        /// within kPreSendCheckReuseMs the reply is not read again. Under _mtx.
+        /// </summary>
+        std::map<std::wstring, int64_t> _preSendAliveMs;
         /// <summary>
         /// The question registry (SetAskRegistry; null = none: nothing is answered from Teams). Shared with the engine and the
         /// Telegram bot. Under _mtx — copied under it, and CALLED outside it (see the questions' block above).

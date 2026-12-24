@@ -448,14 +448,16 @@ namespace Agentmaster
             // checked once per pass, and after kMaxRemotePreSendChecks rounds the plan goes as decided (a stray send costs less
             // than a stalled queue). The check is copied under the lock and called outside it (it may call into the registry).
             {
-                std::shared_ptr<const RemotePreSendCheck> check;
+                // TEAMS_CHANNEL.md §15.9: one check per connector, by the start of the prompt's source. The table is copied under
+                // the lock (a connector may clear its check at any time) and a check is called outside it.
+                std::vector<std::pair<std::wstring, std::shared_ptr<const RemotePreSendCheck>>> checks;
                 {
                     std::lock_guard lk{ _mtx };
-                    check = _remotePreSendCheck;
+                    checks = _remotePreSendChecks;
                 }
                 constexpr int kMaxRemotePreSendChecks = 4;
                 std::unordered_set<std::wstring> checkedIds;
-                for (int round = 0; check && *check && round < kMaxRemotePreSendChecks; ++round)
+                for (int round = 0; !checks.empty() && round < kMaxRemotePreSendChecks; ++round)
                 {
                     if (plan2.action != AdvanceAction::Send || plan2.promptIndex >= s2->queue.size())
                     {
@@ -465,6 +467,20 @@ namespace Agentmaster
                     if (candidate.remoteSource.empty() || !checkedIds.insert(candidate.id).second)
                     {
                         break; // not a remote prompt, or this pass checked it already (it was kept): send it
+                    }
+                    // The connector that queued the prompt: the one whose prefix its source starts with.
+                    std::shared_ptr<const RemotePreSendCheck> check;
+                    for (const auto& entry : checks)
+                    {
+                        if (candidate.remoteSource.rfind(entry.first, 0) == 0)
+                        {
+                            check = entry.second;
+                            break;
+                        }
+                    }
+                    if (!check || !*check)
+                    {
+                        break; // no connector answers for this source (it is not running): send as planned
                     }
                     bool keep = true;
                     try
@@ -486,7 +502,8 @@ namespace Agentmaster
                     plan2 = DecideAdvance(*s2, NowMs(), _registry->LastHumanInputUnixMs(id), _globalPause.load(), _stateSettleMs.load());
                     if (!keep)
                     {
-                        AppendStateLog(L"autorunner.log", L"[pre-send] " + id + L" a remote prompt's message was deleted in Telegram: left out, the plan decided again\n");
+                        AppendStateLog(L"autorunner.log", L"[pre-send] " + id + L" a remote prompt's message was deleted or edited in its connector (" +
+                                                              candidate.remoteSource.substr(0, candidate.remoteSource.find(L':')) + L"): the queue changed, the plan decided again\n");
                     }
                 }
             }
@@ -856,10 +873,34 @@ namespace Agentmaster
 
     void Scheduler::SetRemotePreSendCheck(RemotePreSendCheck check)
     {
-        // The new copy is made BEFORE the lock (an allocation failure throws and leaves the installed check as it was); the swap
-        // under the lock is all the worker can race with — it copies the pointer under the same lock and calls its own copy.
+        // The Telegram bot's form: its prompts' source starts with "telegram:".
+        SetRemotePreSendCheck(std::wstring{ kTelegramSourcePrefix }, std::move(check));
+    }
+
+    void Scheduler::SetRemotePreSendCheck(std::wstring sourcePrefix, RemotePreSendCheck check)
+    {
+        if (sourcePrefix.empty())
+        {
+            return; // it would match every remote prompt, the other connectors' too
+        }
+        // The new copy and the new table are made BEFORE the swap (an allocation failure throws and leaves the installed checks as
+        // they were); the swap is all the worker can race with — it copies the table under the same lock and calls its own copy
+        // of a check.
         std::shared_ptr<const RemotePreSendCheck> next = check ? std::make_shared<const RemotePreSendCheck>(std::move(check)) : nullptr;
         std::lock_guard lk{ _mtx };
-        _remotePreSendCheck = std::move(next);
+        std::vector<std::pair<std::wstring, std::shared_ptr<const RemotePreSendCheck>>> table;
+        table.reserve(_remotePreSendChecks.size() + 1);
+        for (const auto& entry : _remotePreSendChecks)
+        {
+            if (entry.first != sourcePrefix)
+            {
+                table.push_back(entry);
+            }
+        }
+        if (next)
+        {
+            table.emplace_back(std::move(sourcePrefix), std::move(next));
+        }
+        _remotePreSendChecks.swap(table);
     }
 }

@@ -782,6 +782,9 @@ namespace Agentmaster::Teams
                 // never has, so an emoji on it is answered "not the newest answer" and its watch ends.
                 _searchAnswerSerial = 0;
                 _searchAnswerKey.clear();
+                // §15.9: what this run told and checked of the waiting replies.
+                _waitingRefusedMs.clear();
+                _preSendAliveMs.clear();
                 _searchPosting = false;
                 _searchRetryAtMs = 0;
                 _outbox.clear();
@@ -827,6 +830,25 @@ namespace Agentmaster::Teams
                 // Telegram bot, when it runs), and the mirror shows it.
                 LogSwallowedException(L"TeamsService::_start (questions)");
             }
+            if (_scheduler)
+            {
+                try
+                {
+                    // §15.9: the scheduler asks this connector about ITS prompts right before it sends one (a reply that was
+                    // deleted or edited meanwhile). The check holds the service weakly: a service that is gone answers "send".
+                    const std::weak_ptr<TeamsService> weak = weak_from_this();
+                    _scheduler->SetRemotePreSendCheck(std::wstring{ kTeamsSourcePrefix }, [weak](const std::wstring& sessionId, const QueuedPrompt& prompt) {
+                        const auto self = weak.lock();
+                        return self ? self->_preSendCheck(sessionId, prompt) : true;
+                    });
+                }
+                catch (...)
+                {
+                    // Rule #18; recovery: no check before a send in this run — a reply deleted or edited after its last read
+                    // is sent as it was queued.
+                    LogSwallowedException(L"TeamsService::_start (the check before a send)");
+                }
+            }
             _log(L"[teams] started: team " + config.teamId + L", channel " + config.channelId + (config.clientId.empty() ? L", no app" : L", app " + config.clientId) +
                  (config.useAzureCli ? L", the Azure CLI on" : L", the Azure CLI off"));
         }
@@ -854,6 +876,20 @@ namespace Agentmaster::Teams
             // §15.12: no question is taken at the door any more, and every request this run holds is let go of — before the
             // threads end, so a question hook never waits for a connector that is gone. Never throws.
             _questionsStop();
+            if (_scheduler)
+            {
+                try
+                {
+                    // §15.9: the scheduler stops asking this connector before a send — its OWN prefix only (the Telegram
+                    // bot's check stays). A check already running sees _stopping and answers "send".
+                    _scheduler->SetRemotePreSendCheck(std::wstring{ kTeamsSourcePrefix }, nullptr);
+                }
+                catch (...)
+                {
+                    // Rule #18; recovery: the check stays installed; it holds the service weakly and answers "send".
+                    LogSwallowedException(L"TeamsService::_stop (the check before a send)");
+                }
+            }
             // A call in flight returns at once ("aborted"), and no new one starts: the joins below never wait for the network.
             if (http)
             {
@@ -4631,7 +4667,7 @@ namespace Agentmaster::Teams
         }
     }
 
-    bool TeamsService::_readGet(GraphClient& http, const std::wstring& pathOrUrl, std::wstring_view what, GraphResult& result)
+    bool TeamsService::_readGet(GraphClient& http, const std::wstring& pathOrUrl, std::wstring_view what, GraphResult& result, uint32_t timeoutMs)
     {
         bool useCli = false;
         int64_t waitMs = 0;
@@ -4666,7 +4702,7 @@ namespace Agentmaster::Teams
             return false;
         }
         const AccessToken& token = *source == kAppSource ? *tokens.app : *tokens.cli;
-        result = http.Call(L"GET", pathOrUrl, token.token, nullptr, what);
+        result = http.Call(L"GET", pathOrUrl, token.token, nullptr, what, timeoutMs);
         _noteServerClock(result); // §15.5: every answer of Graph's tells its clock
         {
             std::lock_guard lk{ _mtx };
@@ -5563,6 +5599,10 @@ namespace Agentmaster::Teams
         else if (cmd.name == L"status")
         {
             _statusTeams(sessionId);
+        }
+        else if (cmd.name == L"queue")
+        {
+            _queueTeams(sessionId); // §15.9: what waits, and what a waiting reply's emoji do
         }
         else if (cmd.name == L"screen" || cmd.name == L"screenimage")
         {
@@ -6659,12 +6699,44 @@ namespace Agentmaster::Teams
             if (gone)
             {
                 // The reply is gone (deleted): its watch goes too.
-                std::lock_guard lk{ _mtx };
-                _state.watched.erase(std::remove_if(_state.watched.begin(), _state.watched.end(), [&w](const Watched& x) { return x.messageId == w.messageId; }),
-                                     _state.watched.end());
-                _stateDirty = true;
+                {
+                    std::lock_guard lk{ _mtx };
+                    _state.watched.erase(std::remove_if(_state.watched.begin(), _state.watched.end(), [&w](const Watched& x) { return x.messageId == w.messageId; }),
+                                         _state.watched.end());
+                    _stateDirty = true;
+                    _waitingRefusedMs.erase(w.messageId);
+                    _preSendAliveMs.erase(w.messageId);
+                }
                 changed = true;
+                if (w.kind == MessageKind::QueuedPrompt)
+                {
+                    // §15.9: the owner deleted a reply whose prompt still waits: the prompt leaves the queue. Outside the lock
+                    // (the registry and the answer take their own).
+                    try
+                    {
+                        _waitingReplyGone(w);
+                    }
+                    catch (...)
+                    {
+                        // Rule #18; recovery: the prompt stays in the queue (its watch is gone, so ❌ no longer reaches it): it
+                        // is sent when its turn comes, as if the reply had not been deleted.
+                        LogSwallowedException(L"TeamsService::_watchedStep (a deleted waiting reply)");
+                    }
+                }
                 continue;
+            }
+            if (w.kind == MessageKind::QueuedPrompt)
+            {
+                // §15.9: the owner may have EDITED the reply while its prompt waits: the prompt takes the new words.
+                try
+                {
+                    changed = _waitingReplyLook(w, m) || changed;
+                }
+                catch (...)
+                {
+                    // Rule #18; recovery: the prompt keeps its words; the scheduler's check before the send looks again.
+                    LogSwallowedException(L"TeamsService::_watchedStep (an edited waiting reply)");
+                }
             }
             std::vector<Reaction> acts;
             {
@@ -6724,6 +6796,29 @@ namespace Agentmaster::Teams
                             // Rule #18; recovery: this pick is lost (its emoji may stay on the answer); the owner sets it again.
                             LogSwallowedException(L"TeamsService::_watchedStep (a search answer's emoji)");
                         }
+                    }
+                    continue;
+                }
+                if (w.kind == MessageKind::QueuedPrompt && (ra.action == Action::MoveFirst || ra.action == Action::SendNow))
+                {
+                    // §15.9: ⏫ moves the prompt first and KEEPS the watch — the prompt still waits, so ❌, ⚡, an edit and a
+                    // delete of the reply still act on it. ⚡ sends the words now by /steer's path; it ends the watch itself,
+                    // and only when the words left the waiting prompt (a refused send keeps prompt and watch).
+                    try
+                    {
+                        if (ra.action == Action::MoveFirst)
+                        {
+                            _moveFirstTeams(w, react.emoji);
+                        }
+                        else
+                        {
+                            _sendNowTeams(w, react.emoji);
+                        }
+                    }
+                    catch (...)
+                    {
+                        // Rule #18; recovery: the prompt keeps its place (its emoji may stay on the reply); the owner sets it again.
+                        LogSwallowedException(L"TeamsService::_watchedStep (a waiting reply's emoji)");
                     }
                     continue;
                 }
@@ -6806,7 +6901,7 @@ namespace Agentmaster::Teams
             {
                 _unqueueTeams(w.sessionId, w.payload);
             }
-            break;
+            break; // ⚡ and ⏫ are handled by _watchedStep itself: they end the watch only when the prompt left the queue
         case MessageKind::ForkChoice:
         {
             // §8 🔀: 1️⃣ "Fork interrupted", 2️⃣ "Fork uninterrupted" (what each launches depends on the question's situation,
@@ -8100,6 +8195,243 @@ namespace Agentmaster::Teams
         });
         LogNav(L"remote teams unqueue " + ShortId(sessionId) + (removed ? L" -> removed" : L" -> not waiting"));
         _answer(sessionId, removed ? std::wstring{ L"<i>Taken out of the queue.</i>" } : std::wstring{ L"<i>It was sent already (or is no longer queued).</i>" });
+    }
+
+    // ===== a reply that waits in the queue (§15.9) ===========================================================================
+
+    bool TeamsService::_waitingReplyGone(const Watched& w)
+    {
+        bool removed = false;
+        _registry->Update(w.sessionId, [&](SessionInfo& ss) { removed = TakeWaitingPrompt(ss.queue, w.payload).has_value(); });
+        if (removed)
+        {
+            _answer(w.sessionId, WaitingReplyDeletedHtml());
+        }
+        LogNav(L"remote teams queued " + ShortId(w.sessionId) + (removed ? L" -> its reply was deleted: out of the queue" : L" -> its reply was deleted (the prompt no longer waits)"));
+        return removed;
+    }
+
+    bool TeamsService::_waitingReplyLook(const Watched& w, const InboundMessage& reply)
+    {
+        if (reply.editedMs <= 0)
+        {
+            return false; // never edited: nothing to read again (the common case, and no registry read for it)
+        }
+        // The prompt as it waits now (a FULL read: the queue).
+        std::wstring waitingText;
+        {
+            const auto s = _registry->Get(w.sessionId);
+            if (!s)
+            {
+                return false;
+            }
+            const auto it = std::find_if(s->queue.begin(), s->queue.end(), [&w](const QueuedPrompt& q) { return q.id == w.payload && q.status == PromptStatus::Pending; });
+            if (it == s->queue.end())
+            {
+                return false; // sent already (the watch ends at the follows' next step), or gone
+            }
+            waitingText = it->text;
+        }
+        const WaitingReplyDecision decision = DecideWaitingReply(waitingText, reply);
+        if (decision.verdict == WaitingReplyVerdict::Replace)
+        {
+            // §15.6: new words from Teams reach a session's queue here too, so the mode is asked as _queueTeamsPrompt asks it.
+            bool wordsAllowed = false;
+            {
+                std::lock_guard lk{ _mtx };
+                wordsAllowed = _config.inbound == InboundMode::All;
+            }
+            if (!wordsAllowed)
+            {
+                return false; // the prompt keeps the words it was queued with
+            }
+            bool replaced = false;
+            _registry->Update(w.sessionId, [&](SessionInfo& ss) { replaced = ReplaceWaitingPromptText(ss.queue, w.payload, decision.text); });
+            if (replaced)
+            {
+                {
+                    std::lock_guard lk{ _mtx };
+                    // The mirror knows the new words as the owner's own when their echo comes (no second "You" line).
+                    _teamsPrompts[w.sessionId].emplace_back(NormalizePromptTextForCompare(decision.text), TeamsNowMs());
+                    _waitingRefusedMs.erase(w.messageId);
+                }
+                _answer(w.sessionId, WaitingReplyEditedHtml());
+                LogNav(L"remote teams queued " + ShortId(w.sessionId) + L" -> its reply was edited: the prompt has the new words (chars=" + std::to_wstring(decision.text.size()) + L")");
+            }
+            return replaced;
+        }
+        if (decision.verdict == WaitingReplyVerdict::Refuse)
+        {
+            // Told once per edit: the reply is read again at every change of its thread, and before the send.
+            bool tell = false;
+            {
+                std::lock_guard lk{ _mtx };
+                int64_t& told = _waitingRefusedMs[w.messageId];
+                tell = told < reply.editedMs;
+                told = (std::max)(told, reply.editedMs);
+            }
+            if (tell)
+            {
+                _answer(w.sessionId, decision.refusalHtml);
+                LogNav(L"remote teams queued " + ShortId(w.sessionId) + L" -> its reply was edited into a command: refused, the prompt keeps its words");
+            }
+        }
+        return false;
+    }
+
+    void TeamsService::_moveFirstTeams(const Watched& w, const std::wstring& emoji)
+    {
+        _react(w.rootId, w.messageId, emoji, false); // consumed; the reply stays watched: its prompt still waits
+        bool moved = false;
+        _registry->Update(w.sessionId, [&](SessionInfo& ss) { moved = MoveWaitingPromptFirst(ss.queue, w.payload); });
+        _answer(w.sessionId, MovedFirstHtml(moved));
+        LogNav(L"remote teams movefirst " + ShortId(w.sessionId) + (moved ? L" -> first in the queue" : L" -> not waiting"));
+        if (moved && _scheduler)
+        {
+            _scheduler->RequestAdvance(w.sessionId);
+        }
+    }
+
+    void TeamsService::_sendNowTeams(const Watched& w, const std::wstring& emoji)
+    {
+        _react(w.rootId, w.messageId, emoji, false); // consumed
+        // What /steer itself would refuse is refused BEFORE the words leave their prompt, so a refusal loses nothing: the
+        // mode (§15.6), and a session that is closed or that the registry no longer knows.
+        bool wordsAllowed = false;
+        {
+            std::lock_guard lk{ _mtx };
+            wordsAllowed = _config.inbound == InboundMode::All;
+        }
+        if (!wordsAllowed)
+        {
+            _answer(w.sessionId, InboundOffReplyHtml());
+            return;
+        }
+        const auto s = _registry->GetWithoutQueue(w.sessionId);
+        if (!s || !s->live)
+        {
+            _answer(w.sessionId, TeamsHtmlFromTelegramHtml(Msg::SteerReplyHtml(Msg::SteerAction::Closed)));
+            return;
+        }
+        std::optional<std::wstring> words;
+        _registry->Update(w.sessionId, [&](SessionInfo& ss) { words = TakeWaitingPrompt(ss.queue, w.payload); });
+        if (!words)
+        {
+            _answer(w.sessionId, L"<i>It was sent already (or is no longer queued).</i>");
+            LogNav(L"remote teams sendnow " + ShortId(w.sessionId) + L" -> not waiting");
+            return;
+        }
+        {
+            // The words left their prompt: the reply's watch ends (the steer below follows the reply under a new prompt).
+            std::lock_guard lk{ _mtx };
+            _state.watched.erase(std::remove_if(_state.watched.begin(), _state.watched.end(), [&w](const Watched& x) { return x.messageId == w.messageId; }), _state.watched.end());
+            _stateDirty = true;
+            _waitingRefusedMs.erase(w.messageId);
+            _preSendAliveMs.erase(w.messageId);
+        }
+        LogNav(L"remote teams sendnow " + ShortId(w.sessionId) + L" -> its words go by /steer's path");
+        // Sent now, into a running turn too; or first in the queue when the session cannot take words now (its answer says which).
+        _steerTeams(w.sessionId, w.rootId, w.messageId, *words);
+    }
+
+    bool TeamsService::_preSendCheck(const std::wstring& sessionId, const QueuedPrompt& prompt) noexcept
+    {
+        try
+        {
+            if (prompt.remoteSource.rfind(kTeamsSourcePrefix, 0) != 0)
+            {
+                return true; // not a prompt of this connector
+            }
+            std::shared_ptr<GraphClient> http;
+            TeamsConfig config;
+            std::optional<Watched> watch;
+            const int64_t now = TeamsNowMs();
+            {
+                std::lock_guard lk{ _mtx };
+                if (_stopping)
+                {
+                    return true;
+                }
+                http = _http;
+                config = _config;
+                // Only a REPLY is looked at: its watch names the thread's root. The words of a new post are the post
+                // itself, which is the session's card by now and has no watch.
+                const auto it = std::find_if(_state.watched.begin(), _state.watched.end(),
+                                             [&prompt](const Watched& x) { return x.kind == MessageKind::QueuedPrompt && x.payload == prompt.id; });
+                if (it == _state.watched.end())
+                {
+                    return true;
+                }
+                watch = *it;
+                if (const auto alive = _preSendAliveMs.find(watch->messageId); alive != _preSendAliveMs.end() && now - alive->second < kPreSendCheckReuseMs)
+                {
+                    return true; // found as it was queued a moment ago (a declined send tried again): no second read
+                }
+            }
+            if (!http || watch->sessionId != sessionId || config.inbound == InboundMode::None)
+            {
+                return true; // nothing can be read (a mirror reads nothing): the prompt goes as planned
+            }
+            GraphResult r;
+            if (!_readGet(*http, MessagePath(config.teamId, config.channelId, watch->rootId, watch->messageId), L"queued reply before its send", r, kPreSendCheckTimeoutMs))
+            {
+                return true; // no source can read now
+            }
+            InboundMessage reply;
+            if (r.Ok())
+            {
+                reply = ParseInboundMessage(r.body);
+            }
+            else if (r.httpStatus == 404)
+            {
+                reply.deleted = true; // gone for good: the same as a deleted reply
+            }
+            else
+            {
+                return true; // no answer, or a refusal: the reply's state is not known, and a lost prompt costs more than a stray one
+            }
+            if (reply.deleted)
+            {
+                {
+                    std::lock_guard lk{ _mtx };
+                    _state.watched.erase(std::remove_if(_state.watched.begin(), _state.watched.end(), [&watch](const Watched& x) { return x.messageId == watch->messageId; }),
+                                         _state.watched.end());
+                    _stateDirty = true;
+                    _waitingRefusedMs.erase(watch->messageId);
+                    _preSendAliveMs.erase(watch->messageId);
+                }
+                return !_waitingReplyGone(*watch); // out of the queue: the plan is decided again
+            }
+            if (_waitingReplyLook(*watch, reply))
+            {
+                return false; // the prompt has new words: the plan is decided again, and the send takes them
+            }
+            std::lock_guard lk{ _mtx };
+            _preSendAliveMs[watch->messageId] = now;
+            for (auto it = _preSendAliveMs.begin(); it != _preSendAliveMs.end();)
+            {
+                it = now - it->second >= kPreSendCheckReuseMs ? _preSendAliveMs.erase(it) : std::next(it); // bounded: only fresh answers stay
+            }
+            return true;
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the prompt goes as planned (the check could not tell).
+            LogSwallowedException(L"TeamsService::_preSendCheck");
+            return true;
+        }
+    }
+
+    void TeamsService::_queueTeams(const std::wstring& sessionId)
+    {
+        const auto s = _registry->Get(sessionId); // a FULL read: the queue is listed
+        if (!s)
+        {
+            _answer(sessionId, L"This session is not known any more.");
+            return;
+        }
+        _answer(sessionId, QueueListHtml(*s));
+        LogNav(L"remote teams /queue " + ShortId(sessionId) + L" -> listed");
     }
 
     // ===== the whole conversation as pictures (§8 📜) =========================================================================

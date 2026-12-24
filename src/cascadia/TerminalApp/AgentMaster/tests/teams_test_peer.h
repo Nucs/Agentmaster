@@ -22,6 +22,9 @@
 // worker), the two settings the model step reads (SetLaunchSettings), the tick's step for the windows' answers to a
 // launch (SettleLaunchAnswers), and an event of the Search agent handed in by hand (SearchEvent, SearchRows).
 //
+// M15 (§15.9) added: a message EDITED in the Teams client (UserEdits: Graph's lastEditedDateTime; an edit through the
+// connector sets it too), and the scheduler's check before a send run by hand (PreSendCheck).
+//
 // A header of its own (as messaging_test_peer.h): one program may define a class only once, and the service's tests may
 // be split over files later.
 //
@@ -93,6 +96,8 @@ namespace Agentmaster::Teams
             int64_t createdMs{ 0 };
             /// <summary>When it last changed (the channel's clock, Unix ms).</summary>
             int64_t modifiedMs{ 0 };
+            /// <summary>When its words were last EDITED (the channel's clock, Unix ms; 0 = never): Graph's lastEditedDateTime, which a reaction does not move.</summary>
+            int64_t editedMs{ 0 };
             /// <summary>It was deleted.</summary>
             bool deleted{ false };
             /// <summary>Its reactions, in the order they were set.</summary>
@@ -202,6 +207,27 @@ namespace Agentmaster::Teams
         {
             std::lock_guard lk{ _lock };
             return _react(messageId, userId, emoji, true, atMs);
+        }
+
+        /// <summary>A user edits a message's words, in the Teams client: the body changes and the message is marked as edited.</summary>
+        /// <param name="messageId">The message.</param>
+        /// <param name="html">The new body's HTML.</param>
+        /// <returns>True when the message exists.</returns>
+        /// <exception cref="std::bad_alloc">If the body cannot be stored.</exception>
+        bool UserEdits(const std::wstring& messageId, const std::wstring& html)
+        {
+            std::lock_guard lk{ _lock };
+            Post* p = _find(messageId);
+            if (!p)
+            {
+                return false;
+            }
+            p->html = html;
+            p->modifiedMs = _clockMs;
+            p->editedMs = _clockMs;
+            _touch(*p);
+            _clockMs += kTickMs;
+            return true;
         }
 
         /// <summary>A user deletes a message: it stays listed, marked deleted (as Graph lists a deleted message).</summary>
@@ -654,6 +680,10 @@ namespace Agentmaster::Teams
             }
             m.Set(L"createdDateTime", json::Value::MkStr(FakeGraphTime(p.createdMs)));
             m.Set(L"lastModifiedDateTime", json::Value::MkStr(FakeGraphTime(p.modifiedMs)));
+            if (p.editedMs > 0)
+            {
+                m.Set(L"lastEditedDateTime", json::Value::MkStr(FakeGraphTime(p.editedMs))); // absent (null in Graph) for a message never edited
+            }
             if (p.deleted)
             {
                 m.Set(L"deletedDateTime", json::Value::MkStr(FakeGraphTime(p.modifiedMs)));
@@ -878,6 +908,7 @@ namespace Agentmaster::Teams
                     root->html = content;
                     root->subject = body ? body->StrAt(L"subject") : std::wstring{};
                     root->modifiedMs = _clockMs;
+                    root->editedMs = _clockMs; // an edit through the connector marks the message as edited too, as in Graph
                     _touch(*root);
                     _clockMs += kTickMs;
                     r.httpStatus = 204;
@@ -948,6 +979,7 @@ namespace Agentmaster::Teams
                 {
                     reply->html = content;
                     reply->modifiedMs = _clockMs;
+                    reply->editedMs = _clockMs;
                     _touch(*reply);
                     _clockMs += kTickMs;
                     r.httpStatus = 204;
@@ -1333,6 +1365,9 @@ namespace Agentmaster::Teams
             s._searchAnswerSerial = 0;
             s._searchAnswerKey.clear();
             s._launching.clear();
+            // M15: which refused edits were told, and which waiting replies the check before a send found as they were queued.
+            s._waitingRefusedMs.clear();
+            s._preSendAliveMs.clear();
         }
 
         /// <summary>
@@ -1837,6 +1872,21 @@ namespace Agentmaster::Teams
         static void SearchEvent(TeamsService& s, const Msg::SearchBridgeEvent& ev)
         {
             s._onSearchEvent(ev);
+        }
+
+        // ----- M15: a reply that waits in the queue (TEAMS_CHANNEL.md §15.9) -----
+
+        /// <summary>
+        /// The check before a send, as the scheduler's worker runs it for a prompt it is about to send
+        /// (Scheduler::SetRemotePreSendCheck under "teams:"): one read of the owner's reply.
+        /// </summary>
+        /// <param name="s">The service.</param>
+        /// <param name="sessionId">The session whose queue holds the prompt.</param>
+        /// <param name="prompt">The prompt, as the scheduler copied it.</param>
+        /// <returns>True = send as planned; false = the queue changed (the plan is decided again).</returns>
+        static bool PreSendCheck(TeamsService& s, const std::wstring& sessionId, const QueuedPrompt& prompt)
+        {
+            return s._preSendCheck(sessionId, prompt);
         }
 
         /// <summary>How many rows of the last search answer the service knows (a pick reads them).</summary>
