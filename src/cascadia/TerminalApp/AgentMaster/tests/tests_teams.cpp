@@ -78,7 +78,17 @@
 //      reply changes (kept, new words, an edit into a command refused, a deleted reply), the queue's three changes
 //      (new words and label, taken out, moved first — each only for a prompt that still waits), `/queue`'s list (its
 //      count, each line's source, its cap), and the new emoji with their actions and words: the bolt and the double
-//      arrow on a waiting reply, the play emoji on a hold's notice, the repeat emoji and the hand on a card.
+//      arrow on a waiting reply, the play emoji on a hold's notice, the repeat emoji and the hand on a card;
+//  33. the conversation hold, the automatic restart, the note and three commands (§15.12): the hold's notice (the
+//      holder named and escaped, Agentmaster's sign), its watch's payload, and which notices are due — one per waiting
+//      gate, none for a session with no thread, none twice while one is on its way or watched, a refused one after its
+//      retry time, a hold that ended (its watch ends, it is forgotten), another gate of the same conversation told
+//      again, no other kind of watch touched —, the start's three answers; the automatic restart's line on the card
+//      (the Telegram card's own), its key (the plan's facts, the same on another day), the card's legend line with the
+//      plan's two emoji, a next try and a hold as changed facts, the answers to the two emoji; the note on the card
+//      (shown whole, by lines, by size, never through a surrogate pair; under the title with its line breaks; a fact
+//      by its shown part) and a first prompt still found under a note that holds the prompt's lead; and the texts of
+//      /note, /retitle and /btw, with a side question's confirm payload and what '/clear btw' is.
 // The service's half runs against a stand-in for the channel in tests_teams_service.cpp; what needs Graph and a window is
 // checked by the owner's live run at home (TEAMS_CHANNEL.md §13).
 
@@ -2061,6 +2071,245 @@ namespace
         CHECK(sendNowRow && moveFirstRow && startRow && restartNowRow && stopRestartRow, "teams queue: the legend post lists every new emoji");
     }
 
+    /// <summary>
+    /// Pins section 28 (TEAMS_CHANNEL.md §15.12; M15, part 2): the conversation hold's notice and which notices are due,
+    /// the automatic restart's plan on the card and the answers to its two emoji, the session's note on the card (its
+    /// cut, its place in the facts, a first prompt still found under it), and the texts of /retitle, /note and /btw
+    /// with the confirm payload of a side question.
+    /// </summary>
+    void TestTeamsHoldRestartNoteBtw()
+    {
+        constexpr auto npos = std::wstring::npos;
+        const std::wstring a = L"11111111-aaaa-bbbb-cccc-000000000001";
+        const std::wstring b = L"11111111-aaaa-bbbb-cccc-000000000002";
+
+        // 1. The hold's notice: which claude runs the conversation (escaped), and the emoji that starts the tab.
+        ConversationHoldFile held;
+        held.gatePid = 4242;
+        held.holderPid = 30120;
+        held.holderStart = L"06:37:58";
+        held.holderCwd = L"K:\\a<b\\repo";
+        const std::wstring notice = T::HoldNoticeHtml(held);
+        CHECK(notice.find(L"pid 30120, started 06:37:58, in <code>K:\\a&lt;b\\repo</code>") != npos && notice.find(std::wstring{ T::kEmojiStart } + L" on this message") != npos,
+              "teams hold: the notice names the claude that runs the conversation, escaped, and the emoji that starts the tab");
+        ConversationHoldFile bare;
+        bare.gatePid = 1;
+        bare.holderPid = 7;
+        CHECK(T::HoldNoticeHtml(bare).find(L"pid 7. Two agents") != npos, "teams hold: a holder with no start and no folder is named by its process alone");
+        CHECK(T::SignOf(T::PlainTextFromTeamsHtml(T::SignedPostHtml(notice))) == T::kSignAgentmaster, "teams hold: the notice is posted under Agentmaster's own sign");
+        CHECK(T::HoldWatchPayload(4242) == L"4242" && T::HoldGatePidFromPayload(L"4242") == 4242u && T::HoldGatePidFromPayload(L"") == 0u && T::HoldGatePidFromPayload(L"42x") == 0u &&
+                  T::HoldGatePidFromPayload(L"99999999999") == 0u && T::HoldGatePidFromPayload(L"4294967295") == 4294967295u,
+              "teams hold: the watch's payload is the gate's process, and only a process id reads back");
+
+        // 2. Which notices are due: ONE per waiting gate.
+        const auto holdWatch = [](const std::wstring& messageId, const std::wstring& sessionId, uint32_t gatePid) {
+            T::Watched w;
+            w.messageId = messageId;
+            w.kind = T::MessageKind::Hold;
+            w.sessionId = sessionId;
+            w.payload = T::HoldWatchPayload(gatePid);
+            return w;
+        };
+        std::map<std::wstring, uint32_t> waiting;
+        waiting[a] = 100;
+        waiting[b] = 200;
+        std::vector<T::Watched> watched;
+        std::map<std::wstring, T::HoldNoticed> noticed;
+        const std::vector<std::wstring> onlyA{ a };
+        const std::vector<std::wstring> onlyB{ b };
+        T::HoldNoticePlan plan = T::PlanHoldNotices(waiting, watched, noticed, { a }, 1000);
+        CHECK(plan.post == onlyA && plan.endWatches.empty() && plan.forget.empty(), "teams hold: a new hold of a session with a thread is told; one without a thread waits for its thread");
+        noticed[a] = T::HoldNoticed{ 100, 0 };
+        plan = T::PlanHoldNotices(waiting, watched, noticed, { a }, 2000);
+        CHECK(plan.post.empty() && plan.forget.empty(), "teams hold: a notice that is on its way is not queued a second time");
+        watched.push_back(holdWatch(L"m1", a, 100));
+        plan = T::PlanHoldNotices(waiting, watched, noticed, { a, b }, 3000);
+        CHECK(plan.post == onlyB && plan.endWatches.empty() && plan.forget.empty(), "teams hold: a watched notice is its gate's one notice; the other session has its thread now and is told");
+        plan = T::PlanHoldNotices(waiting, watched, {}, { a }, 4000);
+        CHECK(plan.post.empty() && plan.endWatches.empty(), "teams hold: after a restart the watch alone keeps the notice from a second post");
+        noticed.clear();
+        noticed[b] = T::HoldNoticed{ 200, 10'000 };
+        plan = T::PlanHoldNotices(waiting, watched, noticed, { a, b }, 9'999);
+        CHECK(plan.post.empty(), "teams hold: a notice whose post was refused waits for its retry time");
+        plan = T::PlanHoldNotices(waiting, watched, noticed, { a, b }, 10'000);
+        CHECK(plan.post == onlyB, "teams hold: and is tried again once that time has come");
+        const std::vector<std::wstring> onlyM1{ L"m1" };
+        waiting.erase(a);
+        noticed.clear();
+        noticed[a] = T::HoldNoticed{ 100, 0 };
+        plan = T::PlanHoldNotices(waiting, watched, noticed, { b }, 11'000);
+        CHECK(plan.endWatches == onlyM1 && plan.forget == onlyA && plan.post == onlyB, "teams hold: a hold that ended ends its watch and is forgotten");
+        waiting[a] = 300;
+        plan = T::PlanHoldNotices(waiting, watched, noticed, { a }, 12'000);
+        CHECK(plan.post == onlyA && plan.endWatches == onlyM1 && plan.forget == onlyA,
+              "teams hold: another gate of the same conversation is a new hold - told again, and the old notice is watched no longer");
+        T::Watched confirm;
+        confirm.messageId = L"c1";
+        confirm.kind = T::MessageKind::Confirm;
+        confirm.sessionId = b;
+        confirm.payload = L"200";
+        plan = T::PlanHoldNotices({}, { confirm }, {}, {}, 13'000);
+        CHECK(plan.endWatches.empty() && plan.post.empty() && plan.forget.empty(), "teams hold: the hold's look ends no watch of another kind");
+        CHECK(T::HoldStartAnswerHtml(Msg::HoldStartAnywayResult::Started).find(T::kEmojiStart) == 0 &&
+                  T::HoldStartAnswerHtml(Msg::HoldStartAnywayResult::NotWaiting).find(L"not waiting any more") != npos &&
+                  T::HoldStartAnswerHtml(Msg::HoldStartAnywayResult::Failed).find(L"could not be told to start") != npos,
+              "teams hold: the start's three answers");
+        CHECK(T::EnterKeyHeldHtml().find(std::wstring{ T::kEmojiStart } + L" on the notice") != npos, "teams hold: the raw Enter's refusal at a waiting gate points to the notice's emoji");
+
+        // 3. The automatic restart's plan on the card: the Telegram card's own line, and a key that is the plan's facts.
+        const int64_t now = 1'800'000'000'000LL;
+        SessionInfo errored = MakeSession(a, SessionState::Error);
+        errored.live = true;
+        errored.started = true;
+        CHECK(T::CardRestartPlanKey(errored).empty() && T::CardFactsFromSession(errored, L"", now).restartPlanHtml.empty(), "teams restart: an error with no plan shows no plan");
+        errored.autoRestartDueUnixMs = now + 4 * 60'000;
+        errored.autoRestartTry = 2;
+        errored.autoRestartSeriesEndUnixMs = now + 6 * 3'600'000LL;
+        const T::CardFacts planned = T::CardFactsFromSession(errored, L"", now);
+        CHECK(!planned.restartPlanHtml.empty() && planned.restartPlanHtml == Msg::CardAutoRestartLine(errored, now) && planned.buttons.autoRestartPlanned,
+              "teams restart: the card's line is the Telegram card's line for the same plan");
+        CHECK(T::BuildCardHtml(planned).find(L"</b><br>" + planned.restartPlanHtml + L"<br>") != npos, "teams restart: the plan stands right under the title");
+        CHECK(planned.restartPlanKey == L"restart at " + std::to_wstring((now + 4 * 60'000) / 60'000) + L" try 2 until " + std::to_wstring((now + 6 * 3'600'000LL) / 60'000),
+              "teams restart: the key is what is planned, its minute, its try and the minute the series ends");
+        const std::wstring plannedLegend = T::CardLegendLine(planned.buttons);
+        CHECK(plannedLegend.find(std::wstring{ T::kEmojiRestartNow } + L" restart now") != npos && plannedLegend.find(std::wstring{ T::kEmojiStopRestart } + L" stop the plan") != npos,
+              "teams restart: the card's legend line names the plan's two emoji");
+        const T::CardFacts noPlan = T::CardFactsFromSession(MakeSession(a, SessionState::Error), L"", now);
+        CHECK(T::CardLegendLine(noPlan.buttons).find(T::kEmojiRestartNow) == npos, "teams restart: with no plan they are not named");
+        const uint64_t plannedHash = T::CardFactsHash(planned);
+        // The same plan on another day: the line is drawn with a date, the key and the hash stay.
+        const T::CardFacts otherDay = T::CardFactsFromSession(errored, L"", now - 3 * 86'400'000LL);
+        CHECK(otherDay.restartPlanHtml != planned.restartPlanHtml && otherDay.restartPlanKey == planned.restartPlanKey, "teams restart: the same plan drawn on another day has the same key");
+        SessionInfo nextTry = errored;
+        nextTry.autoRestartTry = 3;
+        nextTry.autoRestartDueUnixMs = now + 8 * 60'000;
+        CHECK(T::CardFactsHash(T::CardFactsFromSession(nextTry, L"", now)) != plannedHash, "teams restart: the next try is a changed fact of the card");
+        SessionInfo inPlace = errored;
+        inPlace.autoRestartInPlace = true;
+        CHECK(T::CardRestartPlanKey(inPlace).rfind(L"continue at ", 0) == 0 && T::CardLegendLine(Msg::CardButtonFactsFor(inPlace)).find(L" continue now") != npos,
+              "teams restart: a try that continues the session in place says so, on the line's key and on the legend line");
+        SessionInfo heldPlan = errored;
+        heldPlan.autoRestartHold = L"you are typing in its input box";
+        CHECK(T::CardRestartPlanKey(heldPlan) == L"hold you are typing in its input box try 2" && T::CardFactsFromSession(heldPlan, L"", now).restartPlanHtml.find(L"waits") != npos,
+              "teams restart: a hold shows its reason, and is a fact of its own");
+        SessionInfo closedError = errored;
+        closedError.live = false;
+        CHECK(T::CardRestartPlanKey(closedError).empty(), "teams restart: a closed session has no plan");
+        T::CardFacts plain;
+        plain.title = L"t";
+        const uint64_t plainHash = T::CardFactsHash(plain);
+        T::CardFacts withPlanKey = plain;
+        withPlanKey.restartPlanKey = L"restart at 1 try 1 until 0";
+        T::CardFacts withPlanLineOnly = plain;
+        withPlanLineOnly.restartPlanHtml = L"drawn differently";
+        CHECK(T::CardFactsHash(withPlanKey) != plainHash && T::CardFactsHash(withPlanLineOnly) == plainHash, "teams restart: the key is the fact; the line alone is how it is drawn");
+        CHECK(T::AutoRestartAnswerHtml(Msg::AutoRestartControlResult::Restarting) == Msg::TgEscapeHtml(std::wstring{ Msg::AutoRestartControlToast(Msg::AutoRestartControlResult::Restarting) }) &&
+                  T::AutoRestartAnswerHtml(Msg::AutoRestartControlResult::NothingPlanned).find(L"Nothing to do") != npos &&
+                  T::AutoRestartAnswerHtml(Msg::AutoRestartControlResult::Stopped) != T::AutoRestartAnswerHtml(Msg::AutoRestartControlResult::Failed),
+              "teams restart: the answers are the window's own words");
+
+        // 4. The session's note on the card.
+        CHECK(T::CardNoteShown(L"").text.empty() && !T::CardNoteShown(L"").cut && T::CardNoteShown(L"one\ntwo").text == L"one\ntwo" && !T::CardNoteShown(L"one\ntwo").cut,
+              "teams note: a short note is shown whole");
+        std::wstring manyLines;
+        for (size_t k = 1; k <= T::kCardNoteShownLines + 2; ++k)
+        {
+            manyLines += (k > 1 ? L"\n" : L"") + std::wstring{ L"line " } + std::to_wstring(k);
+        }
+        const T::CardNotePart firstLines = T::CardNoteShown(manyLines);
+        CHECK(firstLines.cut && firstLines.text.find(L"line " + std::to_wstring(T::kCardNoteShownLines)) != npos && firstLines.text.find(L"line " + std::to_wstring(T::kCardNoteShownLines + 1)) == npos &&
+                  firstLines.text.back() != L'\n',
+              "teams note: a note of many lines shows its first lines");
+        const T::CardNotePart longNote = T::CardNoteShown(std::wstring(T::kCardNoteShownChars + 40, L'x'));
+        CHECK(longNote.cut && longNote.text.size() == T::kCardNoteShownChars, "teams note: a long note shows its start");
+        // A surrogate pair across the cut: the whole pair stays out.
+        const T::CardNotePart pairCut = T::CardNoteShown(std::wstring(T::kCardNoteShownChars - 1, L'x') + L"\U0001F44C" + L"tail");
+        CHECK(pairCut.cut && pairCut.text.size() == T::kCardNoteShownChars - 1, "teams note: the cut never splits a surrogate pair");
+        CHECK(T::TextLinesHtml(L"a<b\r\nc & d") == L"a&lt;b<br>c &amp; d", "teams note: a text of several lines is escaped, and its line breaks are kept as breaks");
+        T::CardFacts noted = plain;
+        noted.note = L"wait for <review>\nthen merge";
+        const std::wstring notedCard = T::BuildCardHtml(noted);
+        CHECK(notedCard.find(L"</b><br>" + std::wstring{ T::kCardNoteLead } + L"<i>wait for &lt;review&gt;<br>then merge</i><br><i>Runner ") != npos,
+              "teams note: the note stands under the title, escaped, with its own line breaks, above the runner line");
+        CHECK(T::BuildCardHtml(plain).find(T::kCardNoteLead) == npos, "teams note: a session with no note shows no note line");
+        T::CardFacts cutNoted = plain;
+        cutNoted.note = std::wstring(T::kCardNoteShownChars + 1, L'y');
+        CHECK(T::BuildCardHtml(cutNoted).find(std::wstring(T::kCardNoteShownChars, L'y') + std::wstring{ T::kCardNoteCut }) != npos, "teams note: a cut note says that /note shows all of it");
+        T::CardFacts otherNote = noted;
+        otherNote.note = L"wait for <review>\nthen merge it";
+        T::CardFacts longTail = cutNoted;
+        longTail.note += L"more that the card does not show";
+        CHECK(T::CardFactsHash(noted) != plainHash && T::CardFactsHash(otherNote) != T::CardFactsHash(noted) && T::CardFactsHash(longTail) == T::CardFactsHash(cutNoted),
+              "teams note: the shown part of the note is a fact of the card; what the card does not show is not");
+        // A first prompt is still found on a card that shows a note - also when the note holds the prompt's lead.
+        T::CardFacts both = plain;
+        both.buttons = Msg::CardButtonFacts{};
+        both.footer = L"Agentmaster \u00B7 pc \u00B7 0a1b2c3d \u00B7 11111111";
+        both.firstPrompt = L"fix the build";
+        both.note = std::wstring{ T::kCardFirstPromptLead } + L"not a prompt";
+        const std::wstring bothText = T::PlainTextFromTeamsHtml(T::BuildCardHtml(both));
+        CHECK(T::CardFirstPromptOf(bothText) == L"fix the build", "teams note: under a note the first prompt is taken from its own line, never from the note");
+        both.firstPrompt.clear();
+        CHECK(T::CardFirstPromptOf(T::PlainTextFromTeamsHtml(T::BuildCardHtml(both))).empty(), "teams note: a note that holds the prompt's lead is no first prompt");
+        both.note.clear();
+        both.firstPrompt = L"fix the build";
+        CHECK(T::CardFirstPromptOf(T::PlainTextFromTeamsHtml(T::BuildCardHtml(both))) == L"fix the build", "teams note: a card with no note gives its first prompt as before");
+
+        // 5. /note's texts.
+        CHECK(T::NoteShowTeamsHtml(L"", 0, now).find(L"No note.") != npos && T::NoteShowTeamsHtml(L"a<b\nc", 0, now).find(L"<b>Note</b><br>a&lt;b<br>c") != npos &&
+                  T::NoteShowTeamsHtml(L"x", now, now).find(L"edited " + Msg::TgClockText(now, now)) != npos,
+              "teams note: /note shows the whole note, escaped, with when it was written - or how to write one");
+        CHECK(T::NoteWrittenTeamsHtml(Msg::NoteCommandKind::Set, false).find(L"Note written") != npos && T::NoteWrittenTeamsHtml(Msg::NoteCommandKind::Append, false).find(L"Line added") != npos &&
+                  T::NoteWrittenTeamsHtml(Msg::NoteCommandKind::Remove, false).find(L"Note removed") != npos &&
+                  T::NoteWrittenTeamsHtml(Msg::NoteCommandKind::Set, true).find(std::to_wstring(kMaxSessionNoteLength)) != npos &&
+                  T::NoteWrittenTeamsHtml(Msg::NoteCommandKind::Set, false).find(std::to_wstring(kMaxSessionNoteLength)) == npos,
+              "teams note: what /note did, and that a note was cut at the cap");
+        CHECK(T::NoteUsageTeamsHtml().find(L"/note +") != npos && T::NoteNothingToRemoveTeamsHtml().find(L"no note") != npos, "teams note: the usage, and nothing to remove");
+
+        // 6. /retitle's texts.
+        CHECK(T::RetitleDoneHtml(L"old <one>", L"new\ntitle").find(L"New title: <b>new title</b> (it was old &lt;one&gt;)") != npos && T::RetitleDoneHtml(L"", L"n").find(L"it was") == npos,
+              "teams retitle: the new title on one line, and the one it replaced");
+        const std::wstring kept = T::RetitleKeptTeamsHtml(L"the model answered the title it already has", L"a <b> title");
+        CHECK(kept.find(L"<b>Title kept:</b> the model answered the title it already has.") != npos && kept.find(L"a &lt;b&gt; title") != npos && kept.find(L"/rename") == npos,
+              "teams retitle: why the title was kept and the AI's answer, with no command a Teams thread does not have");
+        CHECK(T::RetitleKeptTeamsHtml(L"It failed.", L"").find(L"It failed.<br>") != npos && T::RetitleKeptTeamsHtml(L"", L"").find(L"it could not be done.") != npos,
+              "teams retitle: a reason that ends its sentence gets no second period; no reason says so");
+        CHECK(T::RetitleNotClaudeTeamsHtml().find(L"Codex") != npos, "teams retitle: a Codex session is refused");
+
+        // 7. /btw's texts and its confirm.
+        CHECK(T::BtwUsageTeamsHtml(0).find(L"btw thread is empty") != npos && T::BtwUsageTeamsHtml(1).find(L"holds 1 exchange:") != npos && T::BtwUsageTeamsHtml(3).find(L"holds 3 exchanges:") != npos,
+              "teams btw: the usage says how long the session's btw thread is");
+        const std::wstring answer = T::BtwAnswerHtml(L"why did <it> fail?\nsecond line", L"Because **x** broke.", L"", now, 2, L"in the session \u00B7 8 s", false);
+        CHECK(T::SignOf(T::PlainTextFromTeamsHtml(answer)) == T::kSignClaude && answer.find(L"<b>/btw</b> \u00B7 " + Msg::TgClockText(now, now) + L" \u00B7 #2") != npos,
+              "teams btw: the answer is Claude's words under Claude's sign, with its time and its number in the thread");
+        CHECK(answer.find(L"why did &lt;it&gt; fail?") != npos && answer.find(L"second line") == npos && answer.find(L"<b>x</b>") != npos && answer.find(L"<i>in the session \u00B7 8 s</i>") != npos,
+              "teams btw: it quotes the question's first line, draws Claude's Markdown, and ends with how it was answered");
+        const std::wstring first = T::BtwAnswerHtml(L"q", L"a", L"another model answered", 0, 1, L"a headless fork", true);
+        CHECK(first.find(L"#1") == npos && first.find(L"another model answered") != npos && first.find(L"not kept in the btw thread") != npos,
+              "teams btw: the first exchange has no number; a fallback's notice and a placeholder are said");
+        const std::wstring cutAnswer = T::BtwAnswerHtml(L"q", std::wstring(T::kBtwAnswerMaxChars + 10, L'z'), L"", 0, 1, L"f", false);
+        CHECK(cutAnswer.find(L"(cut: the answer was " + std::to_wstring(T::kBtwAnswerMaxChars + 10) + L" characters)") != npos && cutAnswer.find(std::wstring(T::kBtwAnswerMaxChars + 1, L'z')) == npos,
+              "teams btw: a runaway answer is cut, with its full size");
+        CHECK(T::BtwFailedTeamsHtml(L"").find(L"no reason given.") != npos && T::BtwFailedTeamsHtml(L"a <b>").find(L"a &lt;b&gt;.") != npos && T::BtwNotClaudeTeamsHtml().find(L"Codex") != npos &&
+                  !T::BtwNoConversationTeamsHtml().empty() && !T::BtwTooManyTeamsHtml().empty(),
+              "teams btw: the refusals have their words");
+        CHECK(T::BtwColdCacheConfirmHtml(2 * 3'600'000LL, 548'100).find(L"(~548.1k tokens)") != npos && T::BtwColdCacheConfirmHtml(2 * 3'600'000LL, 0).find(L"tokens)") == npos &&
+                  T::BtwColdCacheConfirmHtml(2 * 3'600'000LL, 0).find(std::wstring{ T::kEmojiYes } + L" within 60 s") != npos,
+              "teams btw: the cost question names the conversation's size when it is known, and the emoji that asks anyway");
+        const std::optional<T::BtwConfirm> confirmBack = T::ParseBtwConfirmPayload(T::BtwConfirmPayload(L"1700", L"why\x1F did it fail?\nline two"));
+        CHECK(confirmBack && confirmBack->replyId == L"1700" && confirmBack->question == L"why\x1F did it fail?\nline two", "teams btw: the confirm's payload carries the asking reply and the whole question");
+        CHECK(!T::ParseBtwConfirmPayload(L"restart") && !T::ParseBtwConfirmPayload(L"park") && !T::ParseBtwConfirmPayload(L"btw") && !T::ParseBtwConfirmPayload(L"") &&
+                  !T::ParseBtwConfirmPayload(T::BtwConfirmPayload(L"9", L"")) && T::ConfirmActionFromWord(T::BtwConfirmPayload(L"9", L"q")) == T::Action::None,
+              "teams btw: a confirmed action's word is no side question, and a side question is no confirmed action");
+        const Msg::BtwMessage clearForm = Msg::ParseBtwMessage(L"/clear btw", false);
+        const Msg::BtwMessage wordsForm = Msg::ParseBtwMessage(L"btw why did it fail", false);
+        const Msg::BtwMessage askForm = Msg::ParseBtwMessage(L"/btw why did it fail", false);
+        CHECK(clearForm.verb == Msg::BtwVerb::Clear && wordsForm.verb == Msg::BtwVerb::None && askForm.verb == Msg::BtwVerb::Ask && askForm.question == L"why did it fail",
+              "teams btw: '/clear btw' is the btw thread's, the words 'btw ...' stay a prompt, and /btw asks");
+        const std::wstring help = T::TeamsCommandsHelpHtml();
+        CHECK(help.find(L"/btw &lt;question&gt;") != npos && help.find(L"<code>/note</code>") != npos && help.find(L"/retitle [wish]") != npos, "teams: the commands' help names the three new commands");
+    }
+
     /// <summary>Pins section 22: the conversation pictures' part height, captions, cut notice and usage line.</summary>
     void TestTeamsAllScreen()
     {
@@ -3755,6 +4004,7 @@ void TestTeams()
     TestTeamsWizard();
     TestTeamsNewSessionSteps();
     TestTeamsWaitingReply();
+    TestTeamsHoldRestartNoteBtw();
     TestTeamsAllScreen();
     TestTeamsFork();
     TestTeamsSearch();

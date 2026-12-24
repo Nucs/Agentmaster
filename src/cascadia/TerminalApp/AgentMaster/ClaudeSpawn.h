@@ -407,9 +407,10 @@ namespace Agentmaster
     ///   * waits up to 3 s without a word (a Restart's old claude, or one that is ending, leaves by itself);
     ///   * prints a three-line notice naming that claude (pid, start, folder) and saying how to go on;
     ///   * writes the HELD file and a "[conv-hold] ... held" line into hooks.log;
-    ///   * waits until Enter is pressed in the tab, a GO file names this PowerShell's own process (Telegram's ▶ Start anyway), or
-    ///     the claude has ended (the rows are read again every second); then deletes the HELD file, says why in the tab and in
-    ///     hooks.log, and returns — the launch script's next statement starts claude.
+    ///   * waits until Enter is pressed in the tab, a GO file names this PowerShell's own process (Telegram's ▶ Start anyway, or
+    ///     ▶️ on the hold's notice in Teams: the gate's word for either is "remote"), or the claude has ended (the rows are read
+    ///     again every second); then deletes the HELD file, says why in the tab and in hooks.log, and returns — the launch
+    ///     script's next statement starts claude.
     /// With no live claude on the conversation it returns at once, silent (one presence read). Every step is inside try/catch: a gate
     /// that fails in any way lets the launch go on, as before it existed. It runs in a script block of its own (&amp;{}), so none of
     /// its names reaches the console guard's or the -NoExit prompt's scope.

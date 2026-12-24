@@ -13,8 +13,9 @@
 // While the gate waits it keeps a small HELD file, <profile>\conversation-hold\<conversation>.held, so the rest of Agentmaster can
 // see the hold without asking the tab: the Telegram bot posts one notice per hold with a ▶ Start anyway button
 // (Messaging.Hold.cpp), which answers by writing the GO file, <conversation>.go, naming the waiting gate's process — the gate
-// then starts claude. This header owns both files' names and formats, so the PowerShell writer, the C++ readers and the tests
-// agree byte for byte.
+// then starts claude. The Teams connector does the same in the session's thread (TeamsService.cpp _convHoldStep: one notice
+// per hold, and the owner's ▶️ on it writes the GO file; TEAMS_CHANNEL.md §15.12). This header owns both files' names and
+// formats, so the PowerShell writer, the C++ readers and the tests agree byte for byte.
 
 #pragma once
 

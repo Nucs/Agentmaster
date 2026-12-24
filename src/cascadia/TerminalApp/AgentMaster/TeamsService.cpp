@@ -21,6 +21,7 @@
 #include <set>
 #include <unordered_map> // the window step's facts per tab (Msg::BuildNewThreadWindowPlan)
 
+#include "AiSessionTitle.h" // AiTitle::NormalizeAiRetitleWish, AiTitlesSameName: /retitle's wish, and an AI answer that only repeats the title (§15.12)
 #include "ApiErrorRewind.h" // AssessForkContinuation: whether a fork from Teams asks "interrupted or uninterrupted?" (§8 🔀)
 #include "ClaudeInvisibleChars.h" // NormalizePromptTextForCompare: a prompt from Teams known again in its transcript echo
 #include "ClaudeSpawn.h" // AppendStateLog, LogSwallowedException, ResolveClaudeTranscriptPath, LookupClaudeTranscriptPath, ResolveClaudeDisplayTranscript, NewSessionId
@@ -38,6 +39,9 @@
 #include "TranscriptWatcher.h" // ProcessTranscriptStamp: the live mirror asks a transcript only when the watch saw it change (§15.11)
 #include "Persistence.h" // LoadDirColorIndex, ResolveSessionColorHex
 #include "SessionRegistry.h" // SharedLiveForScan, SharedLiveForCards: the threads' and the board's sessions, shared lean records (§15.11); Ids, HeadlinesOf: a lost store's cards looked up
+#include "SessionStore.h" // GetSessionNoteIn, SetSessionNoteIn, NormalizeSessionNote, SessionNotesEpoch: the session's note on its card, and /note (§15.12)
+#include "SessionTitler.h" // RequestAiRetitle: /retitle's default way to the titler (§15.12)
+#include "SideQuestion.h" // AskSideQuestion, the btw thread's file, SideQuestionCacheLikelyWarm: /btw (§15.12)
 #include "StateBackups.h" // StateBackups::CurrentWriter: this build's writer stamp on the stored document (PERSISTENCE.md §17)
 
 namespace Agentmaster::Teams
@@ -438,6 +442,150 @@ namespace Agentmaster::Teams
             return file && ProcessAlive(file->gatePid);
         }
 
+        /// <summary>The tick looks at the conversation hold's files at most this often (a folder listing; a file read per waiting gate).</summary>
+        constexpr int64_t kConvHoldStepGapMs = 2000;
+
+        /// <summary>
+        /// Reads a gate's HELD file (ConversationHold.h): a few hundred bytes of UTF-8. The gate writes it in one call, which
+        /// a reader may meet half-written for an instant: the parser then misses a field, and the caller reads again later.
+        /// </summary>
+        /// <param name="path">The file.</param>
+        /// <returns>What it says; nothing when it is not there, is empty, is far too large for a HELD file, or names no gate or no holder.</returns>
+        /// <exception cref="std::bad_alloc">If the file's text cannot be allocated.</exception>
+        std::optional<ConversationHoldFile> ReadHeldFile(const std::wstring& path)
+        {
+            const int64_t size = FileSizeOf(path);
+            if (size <= 0 || size > 64 * 1024)
+            {
+                return std::nullopt;
+            }
+            const std::string bytes = ReadFileRange(path, 0, size);
+            if (bytes.empty())
+            {
+                return std::nullopt;
+            }
+            return ParseConversationHoldFile(Utf16FromUtf8(bytes));
+        }
+
+        /// <summary>One gate that waits now (ReadWaitingGates).</summary>
+        struct WaitingGate
+        {
+            /// <summary>The conversation its tab would resume.</summary>
+            std::wstring sessionId;
+            /// <summary>What its HELD file says.</summary>
+            ConversationHoldFile file;
+        };
+
+        /// <summary>
+        /// The gates that wait now (OBSERVER.md §22): every HELD file under the profile whose name is a conversation id,
+        /// that parses, and whose gate process lives. A HELD file whose gate process is GONE is removed here — its tab
+        /// was closed while it waited, so its own clean-up never ran, and nothing waits (the Telegram bot's hold pass
+        /// removes it the same way; whichever comes first does it, and a file that is gone already is no error).
+        /// </summary>
+        /// <param name="profileDir">The active profile.</param>
+        /// <param name="stale">Receives each removed file's conversation and its dead gate's process, for the log.</param>
+        /// <returns>The waiting gates, in the folder's order.</returns>
+        /// <exception cref="std::bad_alloc">If a name or a file's text cannot be allocated.</exception>
+        std::vector<WaitingGate> ReadWaitingGates(const std::wstring& profileDir, std::vector<std::pair<std::wstring, uint32_t>>& stale)
+        {
+            std::vector<WaitingGate> gates;
+            std::wstring folder = profileDir;
+            if (!folder.empty() && folder.back() != L'\\' && folder.back() != L'/')
+            {
+                folder += L'\\';
+            }
+            folder += kConversationHoldFolder;
+            WIN32_FIND_DATAW fd{};
+            const HANDLE find = ::FindFirstFileW((folder + L"\\*.held").c_str(), &fd);
+            if (find == INVALID_HANDLE_VALUE)
+            {
+                return gates; // no folder, or no HELD file: the usual case
+            }
+            // The search handle goes back on every way out (a file's text that cannot be allocated throws).
+            struct FindCloser
+            {
+                HANDLE handle;
+                ~FindCloser()
+                {
+                    ::FindClose(handle);
+                }
+            } closer{ find };
+            constexpr std::wstring_view kSuffix = L".held";
+            do
+            {
+                if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
+                {
+                    continue;
+                }
+                const std::wstring name{ fd.cFileName };
+                if (name.size() <= kSuffix.size())
+                {
+                    continue;
+                }
+                const std::wstring id = name.substr(0, name.size() - kSuffix.size());
+                if (!IsConversationHoldId(id))
+                {
+                    continue; // not a file a gate wrote
+                }
+                const std::wstring path = folder + L"\\" + name;
+                const std::optional<ConversationHoldFile> file = ReadHeldFile(path);
+                if (!file)
+                {
+                    continue; // being written this instant, or torn: the next look reads it again
+                }
+                if (!ProcessAlive(file->gatePid))
+                {
+                    ::DeleteFileW(path.c_str());
+                    stale.emplace_back(id, file->gatePid);
+                    continue;
+                }
+                gates.push_back(WaitingGate{ id, *file });
+            } while (::FindNextFileW(find, &fd));
+            return gates;
+        }
+
+        /// <summary>
+        /// Writes a gate's GO file atomically (a sibling under another name, then a move over the target), so the gate —
+        /// which reads it every quarter second — never meets half a process id (the Telegram bot's own writer, in its
+        /// Messaging.Hold.cpp, does the same; the file's text is ConversationHoldGoFileText's ASCII digits).
+        /// </summary>
+        /// <param name="path">The GO file (ConversationHoldGoPathIn).</param>
+        /// <param name="text">Its text.</param>
+        /// <returns>True when the file is in place; false otherwise (GetLastError says why for the last step that failed).</returns>
+        bool WriteGoFile(const std::wstring& path, const std::wstring& text) noexcept
+        {
+            try
+            {
+                std::string bytes;
+                bytes.reserve(text.size());
+                for (const wchar_t c : text)
+                {
+                    bytes.push_back(static_cast<char>(c & 0x7F)); // ASCII digits only
+                }
+                const std::wstring tmp = path + L".tmp";
+                const HANDLE h = ::CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                if (h == INVALID_HANDLE_VALUE)
+                {
+                    return false;
+                }
+                DWORD written = 0;
+                const BOOL ok = ::WriteFile(h, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr) && written == bytes.size();
+                ::CloseHandle(h);
+                if (!ok)
+                {
+                    ::DeleteFileW(tmp.c_str());
+                    return false;
+                }
+                return ::MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
+            }
+            catch (...)
+            {
+                // Rule #18. Recovery: nothing was written (or only the sibling, which the next write replaces): "not started".
+                LogSwallowedException(L"TeamsService WriteGoFile");
+                return false;
+            }
+        }
+
         /// <summary>A clock word the owner reads ("14:09", local time).</summary>
         /// <param name="unixMs">The time (Unix ms).</param>
         /// <returns>The word ("" when the time cannot be converted).</returns>
@@ -522,6 +670,28 @@ namespace Agentmaster::Teams
         // §15.3: who this install is in a channel — from the computer's name and the profile's folder, which a lost state
         // file does not change.
         _install = InstallIdentityOf(ComputerNameOrEmpty(), _profileDir);
+        // §15.12 (M15): where a session's note lives — the session store of the profile this service was given.
+        _sessionStoreDir = _profileDir + L"\\session-store";
+        // §15.12 (M15): the engine's own entry points behind /retitle and /btw. The harness replaces them (its peer), so a
+        // test never starts a claude and never writes a btw thread into a real profile.
+        _retitleAsk = [](const std::wstring& sessionId, const std::wstring& wish, AiRetitleDone done) { return RequestAiRetitle(sessionId, wish, std::move(done)); };
+        _btw.ask = [](const SideQuestionRequest& request) { return AskSideQuestion(request); };
+        _btw.loadThread = [](const std::wstring& sessionId, bool& readable) { return LoadSideQuestionThread(sessionId, readable); };
+        _btw.saveExchange = [](const std::wstring& sessionId, const SideQuestionExchange& exchange) { return SaveSideQuestionExchange(sessionId, exchange); };
+        _btw.clearThread = [](const std::wstring& sessionId) { return ClearSideQuestionThread(sessionId); };
+        _btw.conversationOf = [](const SessionInfo& s) -> std::wstring {
+            // The session's own transcript, else — a fork with no message of its own yet — its source's (the conversation
+            // is the same one: ResolveClaudeDisplayTranscript's rule, and the Telegram bot's for its /btw).
+            if (!ResolveClaudeTranscriptPath(s.id).empty())
+            {
+                return s.id;
+            }
+            if (!s.forkParentId.empty() && !ResolveClaudeTranscriptPath(s.forkParentId).empty())
+            {
+                return s.forkParentId;
+            }
+            return {};
+        };
     }
 
     TeamsService::~TeamsService()
@@ -785,6 +955,16 @@ namespace Agentmaster::Teams
                 // §15.9: what this run told and checked of the waiting replies.
                 _waitingRefusedMs.clear();
                 _preSendAliveMs.clear();
+                // §15.12: the hold notices this run queued (a stopped run's answers never came: a notice that was posted is
+                // known by its watch), the notes its cards showed (read again at each card's first build), and the side
+                // questions that waited. `_btwRunning` stays: a worker of the stopped run may still wait for its answer,
+                // and takes its own entry out when it ends.
+                _lastConvHoldStepMs = 0;
+                _holdNoticed.clear();
+                _notesShown.clear();
+                _notesEpochSeen = 0;
+                _notesEpochKnown = false;
+                _btwQueue.clear();
                 _searchPosting = false;
                 _searchRetryAtMs = 0;
                 _outbox.clear();
@@ -1211,7 +1391,12 @@ namespace Agentmaster::Teams
         if (works)
         {
             _capabilityStep(nowMs);
+            // §15.12: before the threads' pass — a note that was written since the last look is on its card in this pass.
+            _notesStep();
             _threadsStep(nowMs);
+            // §15.12: the conversation hold's notices, after the threads' pass (a session that just got its thread can be
+            // told in this tick). Never throws.
+            _convHoldStep(nowMs);
             // §15.12: after the threads' pass (a session that just became busy has its thread by now). It runs at every
             // tick, not at the threads' pace: a picture that was drawn wakes the tick, so the notice does not wait for
             // the next pass.
@@ -2819,9 +3004,11 @@ namespace Agentmaster::Teams
                 bool wanted = false;
                 bool cardSettled = false;
                 bool cardWaits = false;
+                uint64_t notesGen = 0; // §15.12: which generation of the shown notes this pass's card is built from
                 {
                     std::lock_guard lk{ _mtx };
                     hasThread = _state.threads.count(s.id) > 0;
+                    notesGen = _notesGen;
                     // §15.11: a card of this session's was found in the channel and is not its thread yet (the registry
                     // learned of the session after the last look): the next pass's look takes it back, so no root is
                     // posted for the session in this one.
@@ -2861,8 +3048,10 @@ namespace Agentmaster::Teams
                         rt.pollState = s.state;
                         rt.pollStateSeen = true;
                         // §15.11: every input of the card is what it was when the card was found settled.
+                        // §15.12: the session's note is an input of the card that is not in its record — the shown notes'
+                        // generation stands for it (a note written anywhere moves it, and every card is looked at once more).
                         cardSettled = rt.cardSettledRecord == shared && rt.cardSettledColor == color && rt.cardSettledDayKey == dayKey &&
-                                      rt.cardSettledCanEdit == canEdit;
+                                      rt.cardSettledCanEdit == canEdit && rt.cardSettledNotesGen == notesGen;
                     }
                 }
                 if (!hasThread)
@@ -2887,6 +3076,9 @@ namespace Agentmaster::Teams
                         rt.cardSettledColor = color;
                         rt.cardSettledDayKey = dayKey;
                         rt.cardSettledCanEdit = canEdit;
+                        // The generation taken BEFORE the card was built: a note that changed while it was built leaves
+                        // this mark behind the shown notes, and the next pass builds the card again.
+                        rt.cardSettledNotesGen = notesGen;
                     }
                 }
                 // The transcript before the approval notice: a question posted in this pass is the moment's one alert.
@@ -3018,6 +3210,8 @@ namespace Agentmaster::Teams
         CardFacts facts = CardFactsFromSession(s, colorHex, (std::max)(nowMs, Msg::CardStateSinceMs(s)));
         // §15.11: the card's last line names this install and the session — by it a store that was lost finds this thread again.
         facts.footer = CardFooterText(_install, s.id);
+        // §15.12: the session's note under the title, from the session's first card on (read from the store here, once).
+        facts.note = _noteForCard(s.id);
         // §15.10: the card's face — what the thread's row records once Graph took the post. A new thread's card has
         // nothing remembered, so its place facts are the session's own.
         CardFace face;
@@ -3161,6 +3355,9 @@ namespace Agentmaster::Teams
         CardFacts facts = CardFactsFromSession(s, colorHex, cardNowMs, firstPrompt);
         ApplyCardPlace(facts, face.place);
         facts.footer = CardFooterText(_install, s.id); // §15.11: the card's last line — the install and the session
+        // §15.12: the session's note, which is no part of its record. ⚠ The settled key knows it by the shown notes'
+        // generation (_notesGen): whatever changes a shown note moves that generation (_notesStep, _noteTeams).
+        facts.note = _noteForCard(s.id);
         face.subject = CardSubject(s.state, colorHex, facts.title);
         const std::wstring html = BuildCardHtml(facts);
         face.hash = CardHash(face.subject, html);
@@ -5566,6 +5763,14 @@ namespace Agentmaster::Teams
         {
             return;
         }
+        // §15.12 (M15): /btw is read BEFORE the command rules. "/clear btw" starts the btw thread over, and must never be
+        // taken for Claude Code's own /clear, which the rules below would queue for the session. Commands only: a reply
+        // that merely starts with the words "btw" stays a prompt (allowWords is false).
+        if (const Msg::BtwMessage btw = Msg::ParseBtwMessage(text, /*allowWords*/ false); btw.verb != Msg::BtwVerb::None)
+        {
+            _btwTeams(sessionId, rootId, m.id, btw);
+            return;
+        }
         const Msg::RemoteCommand cmd = Msg::ParseRemoteCommand(text);
         switch (cmd.kind)
         {
@@ -5619,6 +5824,14 @@ namespace Agentmaster::Teams
         else if (cmd.name == L"newsession")
         {
             _newSessionTeams(sessionId, detail::Trim(cmd.args)); // a new session in this session's folder (Telegram's, in a topic)
+        }
+        else if (cmd.name == L"note")
+        {
+            _noteTeams(sessionId, cmd.args); // §15.12: the session's note — shown, written, a line added, removed
+        }
+        else if (cmd.name == L"retitle")
+        {
+            _retitleTeams(sessionId, cmd.args); // §15.12: a new title written by AI; the words after it are the wish
         }
         else if (cmd.name == L"help" || cmd.name == L"start")
         {
@@ -6586,6 +6799,12 @@ namespace Agentmaster::Teams
         case Action::Fork:
             _forkTeams(sessionId, L""); // the settings' model (/forksession names another)
             break;
+        case Action::RestartNow:
+            _autoRestartTeams(sessionId, true); // §15.12: the planned automatic restart, now (no question: the plan's own answer)
+            break;
+        case Action::StopRestart:
+            _autoRestartTeams(sessionId, false); // §15.12: this error is the owner's — no automatic restart
+            break;
         default:
             break; // an action no card takes (ActionForReaction names none for a card): nothing more than the removal
         }
@@ -6822,6 +7041,34 @@ namespace Agentmaster::Teams
                     }
                     continue;
                 }
+                if (w.kind == MessageKind::Hold)
+                {
+                    // §15.12: ▶️ on a conversation hold's notice starts the tab anyway. Its watch is the hold's: it ends when
+                    // the tab was started or no longer waits, and a start that could not be written KEEPS it, so the owner
+                    // can set the emoji again (_watchedAction would end the watch before it acted).
+                    try
+                    {
+                        const int64_t graphNow = _graphNowMs();
+                        if (react.atMs > 0 && ClassifyAge(react.atMs, graphNow) != AgeVerdict::Act)
+                        {
+                            // §15.9: this watch has no end of its own, so its emoji can be read long after it was set (the PC
+                            // slept, the reading sign-in was lost). An emoji of an old moment starts nothing: it is removed,
+                            // and the notice is free for a press now. Both times are Graph's (§15.5).
+                            _react(w.rootId, w.messageId, react.emoji, false);
+                            _answer(w.sessionId, L"<i>An emoji added " + Msg::TgEscapeHtml(SpanWord(graphNow - react.atMs)) + L" ago was not acted on: add it again.</i>");
+                        }
+                        else
+                        {
+                            _startHeldTeams(w, react.emoji);
+                        }
+                    }
+                    catch (...)
+                    {
+                        // Rule #18; recovery: nothing was started (its emoji may stay on the notice); the owner sets it again.
+                        LogSwallowedException(L"TeamsService::_watchedStep (a hold notice's emoji)");
+                    }
+                    break; // one start per read: a second emoji of the same read would only ask again
+                }
                 try
                 {
                     _watchedAction(w, ra.action, react.emoji);
@@ -6879,6 +7126,20 @@ namespace Agentmaster::Teams
             }
             break;
         case MessageKind::Confirm:
+            if (const std::optional<BtwConfirm> sideQuestion = ParseBtwConfirmPayload(w.payload))
+            {
+                // §15.12: the confirm of a side question whose session's prompt cache most likely expired — ✅ asks anyway
+                // (the last gate for its words is in _askBtwTeams), anything else asks nothing.
+                if (a == Action::Yes)
+                {
+                    _askBtwTeams(w.sessionId, w.rootId, sideQuestion->replyId, sideQuestion->question, true);
+                }
+                else
+                {
+                    _answer(w.sessionId, L"<i>Not asked.</i>");
+                }
+                break;
+            }
             if (a == Action::Yes)
             {
                 const Action confirmed = ConfirmActionFromWord(w.payload);
@@ -8432,6 +8693,796 @@ namespace Agentmaster::Teams
         }
         _answer(sessionId, QueueListHtml(*s));
         LogNav(L"remote teams /queue " + ShortId(sessionId) + L" -> listed");
+    }
+
+    // ===== the conversation hold (§15.12; OBSERVER.md §22) ===================================================================
+    //
+    // The gate and the connector meet only through the gate's two files (ConversationHold.h): the tick READS the HELD files
+    // and posts one notice per waiting gate; the owner's ▶️ WRITES the GO file that names the waiting gate. No window is
+    // asked, so the notice and the start work whichever window hosts the tab, and while that window's UI thread is busy.
+
+    void TeamsService::_convHoldStep(int64_t nowMs) noexcept
+    {
+        try
+        {
+            {
+                std::lock_guard lk{ _mtx };
+                if (nowMs - _lastConvHoldStepMs < kConvHoldStepGapMs)
+                {
+                    return;
+                }
+                _lastConvHoldStepMs = nowMs;
+            }
+            // 1. The gates that wait now. File reads: outside the lock.
+            std::vector<std::pair<std::wstring, uint32_t>> stale;
+            const std::vector<WaitingGate> gates = ReadWaitingGates(_profileDir, stale);
+            for (const auto& gone : stale)
+            {
+                _log(L"[teams] " + ShortId(gone.first) + L" conversation hold: a stale HELD file removed (its gate process " + std::to_wstring(gone.second) + L" ended)");
+            }
+            std::map<std::wstring, uint32_t> waiting;
+            for (const WaitingGate& gate : gates)
+            {
+                waiting[gate.sessionId] = gate.file.gatePid;
+            }
+            // 2. What is due (PlanHoldNotices), and the run's memory brought up to date — under the lock.
+            HoldNoticePlan plan;
+            {
+                std::lock_guard lk{ _mtx };
+                const bool anyWatch = std::any_of(_state.watched.begin(), _state.watched.end(), [](const Watched& w) { return w.kind == MessageKind::Hold; });
+                if (waiting.empty() && _holdNoticed.empty() && !anyWatch)
+                {
+                    return; // the usual pass: nothing waits, and nothing was told
+                }
+                std::set<std::wstring> withThread;
+                for (const auto& entry : waiting)
+                {
+                    const auto thread = _state.threads.find(entry.first);
+                    if (thread != _state.threads.end() && !thread->second.rootId.empty())
+                    {
+                        withThread.insert(entry.first);
+                    }
+                }
+                plan = PlanHoldNotices(waiting, _state.watched, _holdNoticed, withThread, nowMs);
+                // A hold that ended is forgotten first: a NEW hold of the same conversation (another gate) is in `post` too.
+                for (const std::wstring& sessionId : plan.forget)
+                {
+                    _holdNoticed.erase(sessionId);
+                }
+                if (!plan.endWatches.empty())
+                {
+                    _state.watched.erase(std::remove_if(_state.watched.begin(), _state.watched.end(),
+                                                        [&plan](const Watched& w) {
+                                                            return w.kind == MessageKind::Hold &&
+                                                                   std::find(plan.endWatches.begin(), plan.endWatches.end(), w.messageId) != plan.endWatches.end();
+                                                        }),
+                                         _state.watched.end());
+                    _stateDirty = true;
+                }
+                // Remembered BEFORE the post is queued: the next pass must not queue the same notice while its answer is
+                // on its way.
+                for (const std::wstring& sessionId : plan.post)
+                {
+                    _holdNoticed[sessionId] = HoldNoticed{ waiting[sessionId], 0 };
+                }
+            }
+            for (const std::wstring& ended : plan.endWatches)
+            {
+                _log(L"[teams] conversation hold: the notice " + ended + L" is watched no longer (its hold ended)");
+            }
+            // 3. The notices. Silent, in the session's lane (in order with the mirror's posts of the same thread).
+            for (const std::wstring& sessionId : plan.post)
+            {
+                const auto gate = std::find_if(gates.begin(), gates.end(), [&sessionId](const WaitingGate& g) { return g.sessionId == sessionId; });
+                if (gate == gates.end())
+                {
+                    continue;
+                }
+                const uint32_t gatePid = gate->file.gatePid;
+                _postReply(sessionId, HoldNoticeHtml(gate->file), AlertKind::None, OutboxPriority::Mirror, 0,
+                           [this, sessionId, gatePid](const GraphResult& r) { _onHoldNoticePosted(r, sessionId, gatePid); });
+                _log(L"[teams] " + ShortId(sessionId) + L" conversation hold: notice queued (its tab waits; a live claude, pid " + std::to_wstring(gate->file.holderPid) +
+                     L", runs the conversation; gate process " + std::to_wstring(gatePid) + L")");
+            }
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: no notice in this pass; the next one reads the folder again. A notice that was queued is
+            // never repeated: _holdNoticed keeps what it recorded before the throw.
+            LogSwallowedException(L"TeamsService::_convHoldStep");
+        }
+    }
+
+    void TeamsService::_onHoldNoticePosted(const GraphResult& r, const std::wstring& sessionId, uint32_t gatePid) noexcept
+    {
+        try
+        {
+            const std::wstring id = r.Ok() ? r.body.StrAt(L"id") : std::wstring{};
+            std::lock_guard lk{ _mtx };
+            if (id.empty())
+            {
+                // Not posted. Asked again after a minute, and only while this gate still waits: a refusal that would come
+                // again (a thread that is gone) must not be asked at every pass.
+                const auto told = _holdNoticed.find(sessionId);
+                if (told != _holdNoticed.end() && told->second.gatePid == gatePid)
+                {
+                    told->second.retryAtMs = TeamsNowMs() + kHoldNoticeRetryMs;
+                }
+                return;
+            }
+            const auto thread = _state.threads.find(sessionId);
+            if (thread == _state.threads.end())
+            {
+                return;
+            }
+            // Watched from here on, with no end of its own: the hold's step ends the watch when the hold ends.
+            Watched w;
+            w.messageId = id;
+            w.rootId = thread->second.rootId;
+            w.kind = MessageKind::Hold;
+            w.sessionId = sessionId;
+            w.payload = HoldWatchPayload(gatePid);
+            w.expiresMs = 0;
+            _state.watched.push_back(std::move(w));
+            _stateDirty = true;
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the notice is posted but not watched, so its emoji does nothing; the tab starts by itself
+            // when the other claude ends, or at the PC.
+            LogSwallowedException(L"TeamsService::_onHoldNoticePosted");
+        }
+    }
+
+    void TeamsService::_startHeldTeams(const Watched& w, const std::wstring& emoji)
+    {
+        Msg::HoldStartAnywayResult result = Msg::HoldStartAnywayResult::NotWaiting;
+        uint32_t startedGate = 0;
+        if (IsConversationHoldId(w.sessionId))
+        {
+            // The HELD file is read AT the press: a gate that started already, or whose tab was closed, must not be
+            // "started" again — a GO file names ONE gate process, and only the live gate this notice was made for gets one.
+            const std::optional<ConversationHoldFile> file = ReadHeldFile(ConversationHoldHeldPathIn(_profileDir, w.sessionId));
+            if (file && file->gatePid == HoldGatePidFromPayload(w.payload) && ProcessAlive(file->gatePid))
+            {
+                if (WriteGoFile(ConversationHoldGoPathIn(_profileDir, w.sessionId), ConversationHoldGoFileText(file->gatePid)))
+                {
+                    result = Msg::HoldStartAnywayResult::Started;
+                    startedGate = file->gatePid;
+                }
+                else
+                {
+                    const DWORD lastError = ::GetLastError();
+                    result = Msg::HoldStartAnywayResult::Failed;
+                    _log(L"[teams] " + ShortId(w.sessionId) + L" conversation hold: the start could not write the GO file (Windows error " + std::to_wstring(lastError) + L")");
+                }
+            }
+        }
+        _react(w.rootId, w.messageId, emoji, false); // consumed, whatever came of it
+        if (result != Msg::HoldStartAnywayResult::Failed)
+        {
+            // Started, or nothing waits for this notice any more: it has nothing left to start. A failed write keeps the
+            // watch — the owner sets the emoji again.
+            std::lock_guard lk{ _mtx };
+            _state.watched.erase(std::remove_if(_state.watched.begin(), _state.watched.end(), [&w](const Watched& x) { return x.messageId == w.messageId; }),
+                                 _state.watched.end());
+            _stateDirty = true;
+            if (startedGate != 0)
+            {
+                // The gate reads the GO file within a quarter second, then starts claude and removes its HELD file. Until
+                // then the file still says "waiting", and this notice's watch is gone: the gate is remembered as told, so
+                // the tick's look in between posts no second notice for it (the look forgets it when the file is gone).
+                _holdNoticed[w.sessionId] = HoldNoticed{ startedGate, 0 };
+            }
+        }
+        LogNav(L"remote teams start-anyway " + ShortId(w.sessionId) + L" -> " +
+               (result == Msg::HoldStartAnywayResult::Started ? L"started (gate process " + std::to_wstring(startedGate) + L")" :
+                result == Msg::HoldStartAnywayResult::NotWaiting ? std::wstring{ L"not waiting" } :
+                                                                   std::wstring{ L"failed" }));
+        _answer(w.sessionId, HoldStartAnswerHtml(result));
+    }
+
+    // ===== the automatic restart's two emoji (§15.12; HOOKS.md "the automatic restart") ======================================
+
+    void TeamsService::_autoRestartTeams(const std::wstring& sessionId, bool now)
+    {
+        // A static literal: the lambdas below capture the pointer, never a view into a temporary.
+        const wchar_t* const verbWord = now ? L"auto-restart-now" : L"auto-restart-stop";
+        const auto s = _registry->GetWithoutQueue(sessionId); // the lean read: nothing here needs the queue
+        if (!s || !s->live)
+        {
+            LogNav(L"remote teams " + std::wstring{ verbWord } + L" " + ShortId(sessionId) + L" -> closed");
+            _answer(sessionId, L"This session is closed.");
+            return;
+        }
+        // A card that is a moment behind (the restart ran, healed or was stopped since it was drawn): the record has no plan
+        // any more, so the answer is given here — the window would say the same, after a round trip.
+        if (!Msg::SessionHasAutoRestartPlan(*s))
+        {
+            LogNav(L"remote teams " + std::wstring{ verbWord } + L" " + ShortId(sessionId) + L" -> nothing-planned (the record has no plan)");
+            _answer(sessionId, AutoRestartAnswerHtml(Msg::AutoRestartControlResult::NothingPlanned));
+            return;
+        }
+        if (!_hooks.sessionAction)
+        {
+            _answer(sessionId, L"Not available here."); // a host without the window round trip (the m5 harness): the plan lives in a window
+            return;
+        }
+        const std::weak_ptr<TeamsService> self = weak_from_this();
+        // No window answered (none hosts the tab): the owner is told, and nothing is claimed.
+        const auto once = std::make_shared<AnswerOnce>([self, sessionId, verbWord]() {
+            if (const auto me = self.lock())
+            {
+                me->_answer(sessionId, AutoRestartAnswerHtml(Msg::AutoRestartControlResult::Failed));
+                LogNav(L"remote teams " + std::wstring{ verbWord } + L" " + ShortId(sessionId) + L" -> no-answer (no window hosts its tab)");
+            }
+        });
+        LogNav(L"remote teams " + std::wstring{ verbWord } + L" " + ShortId(sessionId) + L" -> asked the hosting window");
+        _hooks.sessionAction(sessionId, std::wstring{ now ? Msg::kAutoRestartNowAction : Msg::kAutoRestartStopAction }, std::wstring{},
+                             [self, sessionId, once, verbWord](std::wstring word) {
+                                 // The hosting window's UI thread: the claim first, so the guard stays silent once a window answered.
+                                 if (!once->Claim())
+                                 {
+                                     return;
+                                 }
+                                 if (const auto me = self.lock())
+                                 {
+                                     // The window's own word (an unknown one reads as Failed: nothing is claimed). The card
+                                     // loses its plan line by itself once the window cleared the plan.
+                                     const Msg::AutoRestartControlResult result = Msg::ParseAutoRestartControlResult(word);
+                                     me->_answer(sessionId, AutoRestartAnswerHtml(result));
+                                     LogNav(L"remote teams " + std::wstring{ verbWord } + L" " + ShortId(sessionId) + L" -> " +
+                                            std::wstring{ Msg::AutoRestartControlResultWord(result) });
+                                 }
+                             });
+    }
+
+    // ===== /retitle (§15.12; AI_TITLES.md §12) ===============================================================================
+
+    void TeamsService::_retitleTeams(const std::wstring& sessionId, const std::wstring& args)
+    {
+        const auto nav = [&sessionId](const std::wstring& outcome) { LogNav(L"remote teams /retitle " + ShortId(sessionId) + L" -> " + outcome); };
+        const auto s = _registry->GetWithoutQueue(sessionId);
+        if (!s)
+        {
+            _answer(sessionId, L"This session is not known any more.");
+            nav(L"refused:unknown");
+            return;
+        }
+        if (s->kind != AgentKind::Claude)
+        {
+            // Refused here, not by the titler's worker: it is a fact of the record, and the owner hears it at once.
+            _answer(sessionId, RetitleNotClaudeTeamsHtml());
+            nav(L"refused:not-claude");
+            return;
+        }
+        if (!_retitleAsk)
+        {
+            _answer(sessionId, TeamsHtmlFromTelegramHtml(Msg::RetitleNotTakenHtml(false)));
+            nav(L"refused:unavailable");
+            return;
+        }
+        const std::wstring wish = AiTitle::NormalizeAiRetitleWish(args);
+        // The outcome comes on the titler's worker thread. The service is held WEAKLY: an app quit may end it while the
+        // model writes, and a callback that kept it alive would answer into a service that stopped.
+        const std::weak_ptr<TeamsService> self = weak_from_this();
+        const AiRetitleStart start = _retitleAsk(sessionId, wish, [self, sessionId](const AiRetitleOutcome& outcome) {
+            if (const auto me = self.lock())
+            {
+                me->_retitleAnswered(sessionId, outcome);
+            }
+        });
+        switch (start)
+        {
+        case AiRetitleStart::Queued:
+            nav(wish.empty() ? std::wstring{ L"queued" } : L"queued with a wish (" + std::to_wstring(wish.size()) + L" chars)");
+            return; // no answer now: the outcome says what the title is
+        case AiRetitleStart::AlreadyRunning:
+            _answer(sessionId, TeamsHtmlFromTelegramHtml(Msg::RetitleBusyHtml()));
+            nav(L"refused:already-running");
+            return;
+        case AiRetitleStart::QueueFull:
+            _answer(sessionId, TeamsHtmlFromTelegramHtml(Msg::RetitleNotTakenHtml(true)));
+            nav(L"refused:queue-full");
+            return;
+        case AiRetitleStart::Unavailable:
+        default:
+            _answer(sessionId, TeamsHtmlFromTelegramHtml(Msg::RetitleNotTakenHtml(false)));
+            nav(L"refused:unavailable");
+            return;
+        }
+    }
+
+    void TeamsService::_retitleAnswered(const std::wstring& sessionId, const AiRetitleOutcome& outcome) noexcept
+    {
+        try
+        {
+            if (outcome.renamed)
+            {
+                // The registry carries the new title: the card and the thread's name follow by the card's own step (the
+                // title is a fact of the card). The answer names both titles where the owner asked.
+                _answer(sessionId, RetitleDoneHtml(outcome.from, outcome.to));
+                _log(L"[teams] " + ShortId(sessionId) + L" retitled from Teams in " + std::to_wstring(outcome.tookMs) + L" ms");
+                LogNav(L"remote teams /retitle " + ShortId(sessionId) + L" -> renamed");
+                return;
+            }
+            // The AI's refused answer is shown unless it only repeats the title the session has (the reason says that already).
+            const bool showAnswer = !outcome.to.empty() && !AiTitle::AiTitlesSameName(outcome.to, outcome.from);
+            _answer(sessionId, RetitleKeptTeamsHtml(outcome.why, showAnswer ? std::wstring_view{ outcome.to } : std::wstring_view{}));
+            _log(L"[teams] " + ShortId(sessionId) + L" retitle from Teams kept the title: " + outcome.why);
+            LogNav(L"remote teams /retitle " + ShortId(sessionId) + L" -> kept");
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the owner gets no answer line; a rename that happened stands, and the card shows it.
+            LogSwallowedException(L"TeamsService::_retitleAnswered");
+        }
+    }
+
+    // ===== the session's note (§15.12; SESSION_NOTES.md) =====================================================================
+
+    std::wstring TeamsService::_noteForCard(const std::wstring& sessionId) noexcept
+    {
+        try
+        {
+            {
+                std::lock_guard lk{ _mtx };
+                if (const auto shown = _notesShown.find(sessionId); shown != _notesShown.end())
+                {
+                    return shown->second;
+                }
+            }
+            // First sight: one record read, OUTSIDE the lock (the store takes its own cache lock and may read the file).
+            std::wstring stored = GetSessionNoteIn(_sessionStoreDir, sessionId).text;
+            std::lock_guard lk{ _mtx };
+            // A write of this connector's (_noteTeams) may have filled it meanwhile: that value is the newer one, and stays.
+            return _notesShown.try_emplace(sessionId, std::move(stored)).first->second;
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: this card is built without a note, and nothing is remembered — the next card asks again.
+            LogSwallowedException(L"TeamsService::_noteForCard");
+            return {};
+        }
+    }
+
+    void TeamsService::_notesStep() noexcept
+    {
+        try
+        {
+            // The epoch is read BEFORE the look and recorded only AFTER it (SessionNotesEpoch's reader contract): a write
+            // during the look moves the epoch past the recorded value, so the next tick looks again.
+            const uint64_t epoch = SessionNotesEpoch();
+            std::vector<std::wstring> sessions;
+            {
+                std::lock_guard lk{ _mtx };
+                if (_notesEpochKnown && epoch == _notesEpochSeen)
+                {
+                    return; // no note was written in this process since the last look: nothing is read
+                }
+                sessions.reserve(_notesShown.size());
+                for (const auto& entry : _notesShown)
+                {
+                    sessions.push_back(entry.first);
+                }
+            }
+            for (const std::wstring& sessionId : sessions)
+            {
+                const std::wstring stored = GetSessionNoteIn(_sessionStoreDir, sessionId).text; // outside the lock
+                std::lock_guard lk{ _mtx };
+                const auto shown = _notesShown.find(sessionId);
+                if (shown == _notesShown.end() || shown->second == stored)
+                {
+                    continue;
+                }
+                shown->second = stored;
+                // §15.11: an input of the cards changed that is in no session's record — no card counts as settled until it
+                // was looked at once more (the settled key holds this generation).
+                ++_notesGen;
+            }
+            std::lock_guard lk{ _mtx };
+            _notesEpochSeen = epoch;
+            _notesEpochKnown = true;
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: this look stops here. The epoch was not recorded, so the next tick looks again; a session
+            // already brought up to date reads "the same" then.
+            LogSwallowedException(L"TeamsService::_notesStep");
+        }
+    }
+
+    void TeamsService::_noteTeams(const std::wstring& sessionId, const std::wstring& args)
+    {
+        const auto nav = [&sessionId](const std::wstring& outcome) { LogNav(L"remote teams /note " + ShortId(sessionId) + L" -> " + outcome); };
+        const Msg::NoteCommand command = Msg::ParseNoteCommandArgs(args);
+        if (command.kind == Msg::NoteCommandKind::Usage)
+        {
+            _answer(sessionId, NoteUsageTeamsHtml());
+            nav(L"usage");
+            return;
+        }
+        bool written = false;
+        bool cut = false;
+        std::wstring normalized;
+        try
+        {
+            // The note as the store holds it NOW, never the cards' copy: an edit made at the PC a moment ago counts.
+            const StoredSessionNote stored = GetSessionNoteIn(_sessionStoreDir, sessionId);
+            if (command.kind == Msg::NoteCommandKind::Show)
+            {
+                _answer(sessionId, NoteShowTeamsHtml(stored.text, stored.atUnixMs, TeamsNowMs()));
+                nav(L"shown");
+                return;
+            }
+            if (command.kind == Msg::NoteCommandKind::Remove && stored.text.empty())
+            {
+                _answer(sessionId, NoteNothingToRemoveTeamsHtml());
+                nav(L"nothing to remove");
+                return;
+            }
+            std::wstring raw; // Remove: it stays empty, and the store removes the note
+            if (command.kind == Msg::NoteCommandKind::Set)
+            {
+                raw = command.text;
+            }
+            else if (command.kind == Msg::NoteCommandKind::Append)
+            {
+                raw = Msg::ComposeWindowNote(Msg::NoteWriteMode::Append, stored.text, command.text); // on a line of its own
+            }
+            normalized = NormalizeSessionNote(raw, &cut);
+            written = SetSessionNoteIn(_sessionStoreDir, sessionId, normalized, TeamsNowMs());
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: read as a refused write (below) — nothing is claimed written.
+            LogSwallowedException(L"TeamsService::_noteTeams");
+            written = false;
+        }
+        if (!written)
+        {
+            // Nothing was written: a record that cannot be read is never replaced (Rule #16). The words are still in the
+            // owner's reply.
+            _answer(sessionId, Msg::TgEscapeHtml(std::wstring{ Msg::kNoteWriteFailedText }));
+            _log(L"[teams] " + ShortId(sessionId) + L" note not written (/note): the session store refused it");
+            nav(L"refused:store");
+            return;
+        }
+        {
+            // The card shows the new note at its next pass: the shown note is set here, and the shown notes' generation
+            // moves, so the card's step runs again although the session's record did not change (the note is no part of it).
+            std::lock_guard lk{ _mtx };
+            _notesShown[sessionId] = normalized;
+            ++_notesGen;
+        }
+        // Words that the store's rule leaves nothing of (control characters alone) removed the note: said as it is.
+        _answer(sessionId, NoteWrittenTeamsHtml(normalized.empty() ? Msg::NoteCommandKind::Remove : command.kind, cut));
+        // The size, never the text: a note is the owner's own words, and hooks.log is a diagnostic log.
+        _log(L"[teams] " + ShortId(sessionId) + L" note " +
+             (normalized.empty() ? std::wstring{ L"removed" } : L"written, " + std::to_wstring(normalized.size()) + L" chars" + (cut ? L", cut at the cap" : L"")) + L" (/note)");
+        nav(command.kind == Msg::NoteCommandKind::Remove ? L"removed" : command.kind == Msg::NoteCommandKind::Append ? L"line added" : L"written");
+    }
+
+    // ===== /btw: a side question about the session (§15.12; MESSAGING.md §21.56) =============================================
+    //
+    // Nothing is typed into the session and nothing is written to its transcript: the question is asked in the session's own
+    // claude through its link when that is live, else by a hidden fork (SideQuestion.h). The btw thread — the earlier
+    // exchanges each new question carries — is one file per session under the profile, shared with the Telegram bot.
+
+    void TeamsService::_btwTeams(const std::wstring& sessionId, const std::wstring& rootId, const std::wstring& replyId, const Msg::BtwMessage& m)
+    {
+        switch (m.verb)
+        {
+        case Msg::BtwVerb::Usage:
+        {
+            bool readable = true;
+            const SideQuestionThread thread = _btw.loadThread ? _btw.loadThread(sessionId, readable) : SideQuestionThread{};
+            _answer(sessionId, BtwUsageTeamsHtml(thread.exchanges.size()));
+            LogNav(L"remote teams /btw " + ShortId(sessionId) + L" -> usage (" + std::to_wstring(thread.exchanges.size()) + L" in the thread)");
+            return;
+        }
+        case Msg::BtwVerb::Clear:
+        {
+            const int forgotten = _btw.clearThread ? _btw.clearThread(sessionId) : -1;
+            _answer(sessionId, TeamsHtmlFromTelegramHtml(Msg::BtwClearedHtml(forgotten)));
+            _log(L"[teams] " + ShortId(sessionId) + L" btw thread cleared from Teams (" +
+                 (forgotten < 0 ? std::wstring{ L"failed" } : std::to_wstring(forgotten) + L" exchange(s)") + L")");
+            LogNav(L"remote teams /btw clear " + ShortId(sessionId) + L" -> " + (forgotten < 0 ? std::wstring{ L"failed" } : L"cleared " + std::to_wstring(forgotten)));
+            return;
+        }
+        case Msg::BtwVerb::Ask:
+            _askBtwTeams(sessionId, rootId, replyId, m.question, false);
+            return;
+        case Msg::BtwVerb::None:
+        default:
+            return;
+        }
+    }
+
+    void TeamsService::_askBtwTeams(const std::wstring& sessionId, const std::wstring& rootId, const std::wstring& replyId, const std::wstring& question, bool confirmed)
+    {
+        const auto nav = [&sessionId, &question](const std::wstring& outcome) {
+            LogNav(L"remote teams /btw " + ShortId(sessionId) + L" chars=" + std::to_wstring(question.size()) + L" -> " + outcome);
+        };
+        // §15.6: the last gate before these words of the owner's leave the connector. A confirm's ✅ comes here too, so a
+        // mode that was switched to "actions" while the confirm waited holds the question it carries.
+        bool wordsAllowed = false;
+        {
+            std::lock_guard lk{ _mtx };
+            wordsAllowed = _config.inbound == InboundMode::All;
+        }
+        if (!wordsAllowed)
+        {
+            _answer(sessionId, InboundOffReplyHtml());
+            nav(L"refused:teamsInbound");
+            return;
+        }
+        const auto s = _registry->GetWithoutQueue(sessionId); // the lean read: the state, the kind and the activity stamps
+        if (!s)
+        {
+            _answer(sessionId, L"This session is not known any more.");
+            nav(L"refused:unknown");
+            return;
+        }
+        if (s->kind != AgentKind::Claude)
+        {
+            _answer(sessionId, BtwNotClaudeTeamsHtml());
+            nav(L"refused:not-claude");
+            return;
+        }
+        const int64_t now = TeamsNowMs();
+        if (!confirmed && !SideQuestionCacheLikelyWarm(*s, now))
+        {
+            // The cache most likely lapsed: the fork would pay for the whole conversation again. The owner is asked first;
+            // the confirm's watch carries the question, so the ✅ needs no second read of the owner's reply.
+            const int64_t last = (std::max)(s->convApiActivityUnixMs, s->lastTurnUnixMs);
+            const std::wstring payload = BtwConfirmPayload(replyId, question);
+            _postReply(sessionId, BtwColdCacheConfirmHtml(now - last, s->contextTokens), AlertKind::None, OutboxPriority::Answer, 0,
+                       [this, sessionId, payload](const GraphResult& r) {
+                           try
+                           {
+                               if (!r.Ok())
+                               {
+                                   return;
+                               }
+                               const std::wstring id = r.body.StrAt(L"id");
+                               if (id.empty())
+                               {
+                                   return;
+                               }
+                               std::lock_guard lk{ _mtx };
+                               const auto thread = _state.threads.find(sessionId);
+                               if (thread == _state.threads.end())
+                               {
+                                   return;
+                               }
+                               Watched w;
+                               w.messageId = id;
+                               w.rootId = thread->second.rootId;
+                               w.kind = MessageKind::Confirm;
+                               w.sessionId = sessionId;
+                               w.payload = payload;
+                               w.expiresMs = TeamsNowMs() + kConfirmWindowMs;
+                               _state.watched.push_back(std::move(w));
+                               _stateDirty = true;
+                           }
+                           catch (...)
+                           {
+                               // Rule #18. Recovery: the question is posted but not watched: its ✅ does nothing; the owner asks again.
+                               LogSwallowedException(L"TeamsService::_askBtwTeams (watch)");
+                           }
+                       });
+            nav(L"asked:cold-cache");
+            return;
+        }
+        bool full = false;
+        {
+            std::lock_guard lk{ _mtx };
+            full = _btwQueue.size() >= kBtwMaxWaiting;
+            if (!full)
+            {
+                BtwJob job;
+                job.sessionId = sessionId;
+                job.rootId = rootId;
+                job.replyId = replyId;
+                job.question = question;
+                job.askedAtMs = now;
+                _btwQueue.push_back(std::move(job));
+            }
+        }
+        if (full)
+        {
+            _answer(sessionId, BtwTooManyTeamsHtml());
+            nav(L"refused:too-many");
+            return;
+        }
+        if (!replyId.empty())
+        {
+            _react(rootId, replyId, kEmojiSeen, true); // taken: the answer follows (the worker takes the emoji off again)
+        }
+        nav(confirmed ? L"queued (asked anyway)" : L"queued");
+        _pumpBtw();
+    }
+
+    void TeamsService::_pumpBtw() noexcept
+    {
+        try
+        {
+            // The engine's claude.exe, read here (the hook is the service's own; the worker gets a copy).
+            const std::wstring claudeExe = _hooks.claudeExe ? _hooks.claudeExe() : std::wstring{};
+            for (;;)
+            {
+                BtwJob job;
+                bool onCaller = false;
+                {
+                    std::lock_guard lk{ _mtx };
+                    if (_btwRunning.size() >= kBtwMaxRunning)
+                    {
+                        return;
+                    }
+                    // The oldest question whose session runs none now (one per session keeps its btw thread in order).
+                    const auto next = std::find_if(_btwQueue.begin(), _btwQueue.end(), [this](const BtwJob& waiting) { return _btwRunning.count(waiting.sessionId) == 0; });
+                    if (next == _btwQueue.end())
+                    {
+                        return;
+                    }
+                    job = std::move(*next);
+                    _btwQueue.erase(next);
+                    _btwRunning.insert(job.sessionId);
+                    onCaller = _btwOnCaller;
+                }
+                if (onCaller)
+                {
+                    // The harness: its stand-in answers at once, and a test has no thread to wait for.
+                    _runBtw(job, claudeExe);
+                    std::lock_guard lk{ _mtx };
+                    _btwRunning.erase(job.sessionId);
+                    continue;
+                }
+                try
+                {
+                    std::thread([self = weak_from_this(), job, claudeExe]() noexcept {
+                        const auto me = self.lock();
+                        if (!me)
+                        {
+                            return; // the service is gone (an app quit): nothing to answer to
+                        }
+                        me->_runBtw(job, claudeExe);
+                        try
+                        {
+                            std::lock_guard lk{ me->_mtx };
+                            me->_btwRunning.erase(job.sessionId);
+                        }
+                        catch (...)
+                        {
+                            // Rule #18. Recovery: the session's slot stays taken; its next /btw waits until a restart of the connector.
+                            LogSwallowedException(L"TeamsService::_pumpBtw (the worker's slot)");
+                        }
+                        me->_pumpBtw();
+                    }).detach();
+                }
+                catch (...)
+                {
+                    // The worker could not start (std::system_error): the question is answered with the failure, its slot freed.
+                    LogSwallowedException(L"TeamsService::_pumpBtw (worker)");
+                    {
+                        std::lock_guard lk{ _mtx };
+                        _btwRunning.erase(job.sessionId);
+                    }
+                    if (!job.replyId.empty())
+                    {
+                        _react(job.rootId, job.replyId, kEmojiSeen, false);
+                    }
+                    _answer(job.sessionId, BtwFailedTeamsHtml(L"its worker could not start (hooks.log says why)"));
+                }
+            }
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the questions still waiting go at the next pump (the next question asked, or another one's end).
+            LogSwallowedException(L"TeamsService::_pumpBtw");
+        }
+    }
+
+    void TeamsService::_runBtw(const BtwJob& job, const std::wstring& claudeExe) noexcept
+    {
+        // The owner's reply loses its "seen" emoji on every way out: the answer, or why there is none, follows it.
+        const auto seenOff = [this, &job]() {
+            if (!job.replyId.empty())
+            {
+                _react(job.rootId, job.replyId, kEmojiSeen, false);
+            }
+        };
+        try
+        {
+            const auto s = _registry->Get(job.sessionId);
+            if (!s)
+            {
+                seenOff();
+                _answer(job.sessionId, BtwFailedTeamsHtml(L"the session is gone"));
+                return;
+            }
+            // The conversation to fork: the session's own, or a message-less fork's source; none = nothing to ask about.
+            const std::wstring resumeId = _btw.conversationOf ? _btw.conversationOf(*s) : std::wstring{};
+            if (resumeId.empty())
+            {
+                seenOff();
+                _answer(job.sessionId, BtwNoConversationTeamsHtml());
+                LogNav(L"remote teams /btw " + ShortId(job.sessionId) + L" -> refused:no-conversation");
+                return;
+            }
+            if (!_btw.ask)
+            {
+                seenOff();
+                _answer(job.sessionId, BtwFailedTeamsHtml(L"side questions are not available here"));
+                return;
+            }
+            bool readable = true;
+            SideQuestionRequest request;
+            request.sessionId = job.sessionId;
+            request.resumeSessionId = resumeId == job.sessionId ? std::wstring{} : resumeId;
+            request.workDir = s->workingDir.empty() ? s->liveCwd : s->workingDir;
+            request.claudeExe = claudeExe;
+            request.question = job.question;
+            if (_btw.loadThread)
+            {
+                request.thread = _btw.loadThread(job.sessionId, readable);
+            }
+            const SideQuestionAnswer answer = _btw.ask(request); // BLOCKS: minutes at most
+            const int64_t answeredAtMs = TeamsNowMs();
+            seenOff();
+            if (!answer.ok)
+            {
+                _answer(job.sessionId, BtwFailedTeamsHtml(answer.error));
+                _log(L"[teams] " + ShortId(job.sessionId) + L" btw from Teams: no answer via " + SideQuestionViaWord(answer.via) + L" in " + std::to_wstring(answer.tookMs) +
+                     L" ms: " + answer.error);
+                LogNav(L"remote teams /btw " + ShortId(job.sessionId) + L" -> failed");
+                return;
+            }
+            // The thread keeps real answers only (Claude Code's own rule: a placeholder is shown, never sent back as context).
+            const size_t number = request.thread.exchanges.size() + 1;
+            if (!answer.synthetic)
+            {
+                SideQuestionExchange exchange;
+                exchange.question = job.question;
+                exchange.response = answer.text;
+                exchange.fallbackNotice = answer.fallbackNotice;
+                exchange.askedAtMs = job.askedAtMs;
+                exchange.answeredAtMs = answeredAtMs;
+                exchange.via = answer.via;
+                exchange.cacheReadTokens = answer.usageKnown ? answer.cacheReadTokens : -1;
+                exchange.cacheWriteTokens = answer.usageKnown ? answer.cacheWriteTokens : -1;
+                if (!readable || !_btw.saveExchange || !_btw.saveExchange(job.sessionId, exchange))
+                {
+                    _log(L"[teams] " + ShortId(job.sessionId) + L" btw answer not kept in the btw thread (its file could not be read or written)");
+                }
+            }
+            const bool viaLink = answer.via == SideQuestionVia::Link;
+            const std::wstring footer = Msg::BtwFooterText(viaLink, answer.usageKnown, answer.cacheReadTokens, answer.cacheWriteTokens, answer.inputTokens, answer.tookMs,
+                                                           viaLink ? std::wstring{} : answer.linkSkipped);
+            // Claude's words, so Claude's sign (BtwAnswerHtml writes it); an alert: the owner asked, and the answer took a while.
+            _postReply(job.sessionId, BtwAnswerHtml(job.question, answer.text, answer.fallbackNotice, answeredAtMs, number, footer, answer.synthetic), AlertKind::TurnEnd,
+                       OutboxPriority::Alert, 0);
+            _log(L"[teams] " + ShortId(job.sessionId) + L" btw from Teams answered via " + SideQuestionViaWord(answer.via) + L" in " + std::to_wstring(answer.tookMs) + L" ms (" +
+                 std::to_wstring(answer.text.size()) + L" chars, #" + std::to_wstring(number) +
+                 (answer.usageKnown ? L"; cache read " + std::to_wstring(answer.cacheReadTokens) + L", written " + std::to_wstring(answer.cacheWriteTokens) : std::wstring{}) + L")");
+            LogNav(L"remote teams /btw " + ShortId(job.sessionId) + L" -> answered:" + SideQuestionViaWord(answer.via));
+        }
+        catch (...)
+        {
+            // Rule #18: an exception that left the worker's thread would end the process. Recovery: one line in the thread.
+            LogSwallowedException(L"TeamsService::_runBtw");
+            try
+            {
+                seenOff();
+                _answer(job.sessionId, BtwFailedTeamsHtml(L"it failed (hooks.log says why)"));
+            }
+            catch (...)
+            {
+                // std::bad_alloc while the line is queued: the answer is lost; the log above says why.
+                LogSwallowedException(L"TeamsService::_runBtw (reply)");
+            }
+        }
     }
 
     // ===== the whole conversation as pictures (§8 📜) =========================================================================

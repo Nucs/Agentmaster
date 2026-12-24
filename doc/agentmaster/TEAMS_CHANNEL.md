@@ -323,7 +323,9 @@ action in Teams, or the connector's start:
   (📊's report), `/screen` (🖼️'s picture), `/allscreen [level] [diffs] [last]` (📜's pictures; Telegram's parser and
   its words, `ParseAllScreenArgs`; other words get the usage line, `AllScreenUsageHtml`), `/forksession [model]` (🔀's
   fork, with a per-launch model), `/newsession [model]` (a new session in this session's folder, Telegram's in a topic:
-  no first prompt; its own thread comes up, `_newSessionTeams`), `/help`. A refused Claude Code
+  no first prompt; its own thread comes up, `_newSessionTeams`), `/help`; and since M15 `/queue` (what waits, §15.9), `/note` (the session's note),
+  `/retitle [wish]` (a new title written by AI) and `/btw <question>` (a side question, answered here while the session
+  works) — §15.12. A refused Claude Code
   command says why (`RefusedCommandHtml`); the rest come later and say so. Every window action's answer
   is the hosting window's own words; with no window hosting the tab, the owner is told so (`AnswerOnce`).
 - While a question dialog of the session is open in the thread, a reply that is no command is the owner's ANSWER
@@ -332,8 +334,10 @@ action in Teams, or the connector's start:
 
 ## 8. Emoji actions
 
-- **The legend** is TEAMS.md §15.4's table: on a card 🖼️ 📊 🛑 ↩️ 📜 🔀 🌙 ☀️ 🔄; on a question 1️⃣–🔟, ✅, ❌; ✅ on a
-  confirm; ❌ on a queued prompt; ➕ on the legend.
+- **The legend** is TEAMS.md §15.4's table: on a card 🖼️ 📊 🛑 ↩️ 📜 🔀 🌙 ☀️ 🔄, and 🔁 ✋ while the card shows a
+  planned automatic restart (§15.12); on a question 1️⃣–🔟, ✅, ❌; ✅ on a confirm; ❌ ⚡ ⏫ on a queued prompt (§15.9);
+  ▶️ on a notice that a tab waits (§15.12); a number on a step under a new post and on a search answer; ➕ on the
+  legend.
 - **Matching:** emoji compared without U+FE0F (`NormalizeEmoji`); only an emoji of the owner, newer than the last read,
   on a message whose kind allows it (`ActionForReaction`, pure).
 - **Acting** goes through the same `ServiceHooks` as Telegram: 🖼️ → `sessionAction "screen"`, drawn by `ScreenImage`,
@@ -1018,12 +1022,76 @@ moment where that is too much. The last gates are the functions that hand words 
     reason, before any step is asked and again at the launch; a launch that no window took, or that the window
     refused, is answered there too.
 - **The 🔎 Search thread:** a pick by a number emoji on the newest answer, beside the typed number (§9.3).
-- **The conversation hold** (MESSAGING.md §21.60; M15): one notice per hold in the thread, "⚙️ ⏸️ Waiting: this
-  conversation already runs in another claude (…)"; ▶️ on it starts the tab anyway.
-- **The automatic restart's plan** (MESSAGING.md §21.62; M15): the card's line "🔁 Restarts by itself at 07:00 · try 2 ·
-  until 12:54", and on the card 🔁 restarts now, ✋ stops the plan.
-- **`/retitle [wish]`, `/note`, `/btw`** (M15) call the engine's own entry points (`RequestAiRetitle`,
-  `SetSessionNote`, `AskSideQuestion`); the card shows the session's note under its title.
+- **The conversation hold** (OBSERVER.md §22; MESSAGING.md §21.60; M15). A managed tab's resume waits in its tab while
+  another live claude runs its conversation, and its gate keeps a HELD file while it waits
+  (`<profile>\conversation-hold\<session>.held`). An owner who sent a prompt to such a session from Teams would see
+  nothing happen, so the thread says why:
+  - **The notice:** the tick looks at the HELD files every 2 s (`_convHoldStep`; `PlanHoldNotices`, pure) and posts ONE
+    notice per waiting gate into the session's thread: "⚙️ ⏸️ Waiting: this conversation already runs in another claude",
+    with that claude's process, its start and its folder. It is silent (no alert) and goes in the session's lane.
+  - **One per gate:** a gate whose notice is watched has it; a notice on its way, or one refused less than a minute ago,
+    is not posted again; a gate of a session with no thread is told when its thread exists; another gate of the same
+    conversation is a new hold and is told again. A HELD file whose gate process is gone (its tab was closed while it
+    waited) is removed, as the Telegram bot's own pass removes it.
+  - **The watch:** `MessageKind::Hold`, the gate's process in its payload, with no end of its own. The look ends it when
+    the hold ended, so a restart of the connector posts no second notice for a hold that still stands.
+  - **▶️ on the notice** starts the tab anyway (`_startHeldTeams`): the HELD file is read at that moment, and only while
+    the gate the notice was made for still waits is the GO file written that names it (a sibling file moved over the
+    target: the gate reads it every quarter second). The emoji is consumed and answered. A GO file that could not be
+    written keeps the watch, so the owner can set the emoji again. An emoji older than 10 minutes starts nothing
+    (§15.9: this watch never ends on its own, so its emoji can be read long after it was set).
+  - **In the tab** the gate says "Starting it here anyway (asked from Telegram or Teams)." and logs `tab start released:
+    remote`; a gate cannot tell which connector wrote its GO file.
+  - No window is asked: the connector and the gate meet through the two files alone, so the notice and the start work
+    whichever window hosts the tab.
+- **The automatic restart's plan** (HOOKS.md *the automatic restart*; MESSAGING.md §21.62; M15). While the hosting window
+  plans an automatic restart of a session in Error, the card shows the plan right under its title — the Telegram card's
+  own line (`Msg::CardAutoRestartLine`: "🔁 Restarts by itself at 07:00 · try 2 · until 12:54", "🔁 Continues by itself
+  at …" when the try continues the session in place, "⏸ The automatic restart waits: …" while something holds it; a
+  clock time, never a countdown) — and its legend line names 🔁 and ✋.
+  - **A fact of the card** by its key (`CardRestartPlanKey`: what is planned, its minute, its try, the minute the series
+    ends): each try is one edit, and the same plan drawn on another day is none.
+  - **🔁** asks the hosting window to run the plan now (`auto-restart-now`: "uninterrupted", with no question — the
+    plan's own answer), **✋** to stop it (`auto-restart-stop`: the error is the owner's). The window's word is the answer
+    (`AutoRestartAnswerHtml`); a record with no plan is answered at once, with no window asked; with no window that
+    hosts the tab the owner is told so.
+- **The session's note** (SESSION_NOTES.md; MESSAGING.md §21.59; M15). The card shows the note under its title, with its
+  own line breaks: its first 8 lines and 600 UTF-16 units (`CardNoteShown`), then "… (/note shows all of it)".
+  - **`/note`** shows the whole note with when it was written; `/note <text>` writes it, `/note + <text>` adds a line,
+    `/note -` removes it (`Msg::ParseNoteCommandArgs`, the Telegram bot's own reading). It is the session store's note:
+    the PC's editor, the Telegram card and this card show one value.
+  - **Where the card gets it:** read from the store at a session's first card (`_noteForCard`), then again only when a
+    note was written somewhere in this process (`_notesStep` on `SessionNotesEpoch`). The shown part of the note is a
+    fact of the card (one edit when it changes); what the card does not show is none.
+  - **The settled card:** the note is an input of the card that is not in the session's record. Whatever changes a
+    shown note moves `_notesGen`, which is part of the card's settled key (§15.11).
+  - **A first prompt under a note:** the note is the owner's own words and stands above the runner line. A card found
+    in the channel gives its first prompt only from the line right after the runner line when a note is shown
+    (`CardFirstPromptOf`), so a note that holds the prompt's lead is never read as a first prompt.
+- **`/retitle [wish]`** (AI_TITLES.md §12; MESSAGING.md §21.63; M15) asks the AI titler for a new title from the
+  conversation (`RequestAiRetitle`, through the service's `_retitleAsk`); the words after the command steer it. Nothing
+  is answered until the outcome: a rename is told with both titles ("✍️ New title: … (it was …)"), and the card and the
+  thread's name follow by the card's own step; a kept title says why, with the AI's answer when that is another title. A
+  job that is not taken (one runs already, too many wait, no titler) says why; a Codex session is refused.
+- **`/btw <question>`** (MESSAGING.md §21.56; M15): a side question about the session, answered in its thread while it
+  works. It is asked in the session's own claude through its link, else by a hidden fork (`AskSideQuestion`, through the
+  service's `SideQuestionSeams`); nothing is typed into the session and nothing is written to its transcript.
+  - **A command only:** `/btw <question>`, a bare `/btw` (what it does, and how long the session's btw thread is),
+    `/btw clear`, `/btw_clear`, `/clear_btw` and `/clear btw` (the thread starts over). A reply that merely starts with
+    the words "btw" stays a prompt. `/btw` is read BEFORE the command rules (`Msg::ParseBtwMessage`): `/clear btw` must
+    never be queued as Claude Code's own `/clear`.
+  - **The cost:** a session whose prompt cache most likely expired (its last request is older than the cache's hour)
+    would pay for its whole conversation again. The owner is asked first, with the size; ✅ within 60 s asks anyway
+    (a `MessageKind::Confirm` watch that carries the question, `BtwConfirmPayload`), ❌ asks nothing.
+  - **The answer:** Claude's words under 🤖, with an alert: "🤖 ☁️ /btw · 14:02 · #2", the question's first line, the
+    answer (Claude's Markdown), and a last line that says how it was answered and what it cost the cache. The exchange
+    is kept in the session's btw thread (`<profile>\btw\<session>.json`, shared with the Telegram bot), so the next
+    question sees it; a placeholder of Claude Code's is shown and never kept.
+  - **The work:** one question per session at a time, two at once (`kBtwMaxRunning`), sixteen waiting at most; each
+    runs on a worker thread, where the ask blocks for up to minutes. The owner's reply carries 👀 from the moment the
+    question is taken until its answer, or the reason there is none, comes.
+  - **The last gate** for a side question's words is `_askBtwTeams` (`teamsInbound`, §15.6): a confirm's ✅ comes
+    through it too, so a mode switched to "actions" meanwhile hands nothing on.
 - **Not in v2:** voice (a channel has no voice message), a merge of two queued prompts, files to the owner (📤) and
   files or pictures from the owner.
 
@@ -1037,7 +1105,7 @@ moment where that is too much. The last gates are the functions that hand words 
 | M12 | The row store, a closed session's 30 days, threads adopted by their footers (§15.11) | yes (§15.15; not compiled: D-C11) | the harness; a lost profile, live |
 | M13 | Questions; the raw ↩️; the approval alert with the screen (§15.12, §15.9) | yes (§15.15; not compiled: D-C11) | the harness; a live question |
 | M14 | A new session's three steps, the defaults, `/defaults`, the refusals; Search picks by emoji (§15.12) | yes (§15.15; not compiled: D-C11) | the harness; a live post |
-| M15 | The hold, the restart plan, `/retitle`, `/note`, `/btw`, `/queue`, ⚡ and ⏫, an edited or deleted waiting reply (§15.12, §15.9) | part 1 (§15.15; not compiled: D-C11): `/queue`, ⚡ and ⏫, an edited or deleted waiting reply, the check before a send. Not yet: the hold, the restart plan, `/retitle`, `/note`, `/btw` | the harness; O11, O17 |
+| M15 | The hold, the restart plan, `/retitle`, `/note`, `/btw`, `/queue`, ⚡ and ⏫, an edited or deleted waiting reply (§15.12, §15.9) | yes, in two parts (§15.15; not compiled: D-C11): the waiting reply, the queue's emoji and the check before a send; the hold, the restart plan, the note, `/retitle`, `/btw` | the harness; O11, O17, O18 |
 | M16 | The cog: the channel list, the holder and Take over, the new settings (the check box of `teamsSoleMemberConfirmed` among them); the PC's notification of a lost reader (§15.10); this document rewritten as built; SETTINGS.md, LOGGING.md, CLAUDE.md | no | the owner's eyes |
 
 ### 15.14 Measured on 2026-12-23
@@ -1494,3 +1562,58 @@ moment where that is too much. The last gates are the functions that hand words 
   mark on a reply; the five new emoji as reactions).
 - **What the owner sees differently:** a reply that still waits can be changed in Teams: an edit changes the prompt's
   words, deleting it takes the prompt out, ⚡ sends it now, ⏫ moves it first, and `/queue` shows what waits.
+
+**M15, part 2: the conversation hold, the automatic restart, the note, `/retitle`, `/btw` (2026-12-24; not compiled, D-C11).**
+
+- **The rules are pure** (`TeamsModels.h`, section 28): `HoldNoticeHtml`, `HoldWatchPayload` /
+  `HoldGatePidFromPayload`, `HoldNoticed`, `PlanHoldNotices` (what to post, which watches to end, what to forget),
+  `HoldStartAnswerHtml`; `CardRestartPlanKey`, `AutoRestartAnswerHtml`; `CardNoteShown`, `TextLinesHtml`, the note's
+  texts; `/retitle`'s and `/btw`'s texts, `BtwAnswerHtml`, `BtwConfirmPayload` / `ParseBtwConfirmPayload`. `CardFacts`
+  gained `note`, `restartPlanHtml` and `restartPlanKey`; `BuildCardHtml` writes the plan and the note under the title;
+  `CardFactsHash` adds each only when the card has one, so a card with neither keeps its hash; `CardLegendLine` names
+  🔁 and ✋ while a plan stands. The reading of `/btw` and of `/note`, the restart's line and words, and the titler's
+  refusals are the Telegram bot's own functions, called, not copied.
+- **The service** (`TeamsService.cpp`):
+  - `_convHoldStep` (the tick, after the threads' pass), `_onHoldNoticePosted`, `_startHeldTeams`; the hold's emoji is
+    handled in `_watchedStep` itself, because `_watchedAction` ends a watch before it acts and a start that could not
+    be written must keep it.
+  - `_autoRestartTeams` for the card's 🔁 and ✋ (`_cardAction`).
+  - `_noteForCard`, `_notesStep` (the tick, before the threads' pass), `_noteTeams`; `_notesGen` in the settled key.
+  - `_retitleTeams`, `_retitleAnswered` (the titler's worker thread).
+  - `_btwTeams`, `_askBtwTeams`, `_pumpBtw`, `_runBtw` (a worker thread per question); the confirm's ✅ in
+    `_watchedAction`.
+  - `/btw` is read before `ParseRemoteCommand` in `_handleOwnerReply`; `/note` and `/retitle` are two more names in its
+    command list.
+  - Two seams, set by the constructor and replaced by the harness: `_retitleAsk` (`RequestAiRetitle`) and
+    `SideQuestionSeams` (`AskSideQuestion`, the btw thread's load, save and clear, and which conversation a question
+    forks). The session store's folder is the service's own profile's (`_sessionStoreDir`).
+- **The gate's words** (`ClaudeSpawn.cpp`, the hold's PowerShell): a start by its GO file is `remote` in hooks.log and
+  "asked from Telegram or Teams" in the tab. The script was parsed with PowerShell 7.6 and Windows PowerShell 5.1 (no
+  error), and the line that makes the tab's words was evaluated for each reason. `tools/conversation-hold-probe` follows
+  (its `go` scenario expects the new words); it was not run on this PC (it needs `pywinpty`).
+- **Found on the way:**
+  - `/clear btw`, typed in a thread, was a Claude Code command to the rules: it would have been queued, and Claude Code
+    would have cleared the session. `/btw` is read first.
+  - The gate said "asked from Telegram" for every start by a GO file. A start from Teams would have said so in the tab.
+  - The hold's watch has no end of its own, so an emoji set hours ago (the PC slept, the reading sign-in was lost)
+    would have started a tab at the moment it was read. The age rule of §15.9 now covers it.
+  - After ▶️ the gate's HELD file stays for a moment (the gate reads the GO file every quarter second). The tick's look
+    in between would have posted a second notice right after "Starting its tab anyway". The gate that was started is
+    remembered as told.
+  - The card's settled key (§15.11) did not know the note. A note written by `/note` on the poll thread, between the
+    tick's build of a card and its settled mark, would have stayed off the card until the session changed. The shown
+    notes' generation is part of the key.
+  - A note is the owner's own words on the card. One that held the first prompt's lead would have been read as the
+    card's first prompt by a run whose store was lost. Under a note the first prompt is taken only from its own line.
+  - The raw Enter's refusal at a waiting gate said "Start the tab at the PC". It points to the notice's ▶️ now.
+- **The harness.** The peer runs the two looks by hand (`ConvHoldStep`, `NotesStep`) and replaces the two seams
+  (`SetRetitler`, `SetSideQuestion`, which also makes a question run on the caller's thread). The rig takes a profile
+  folder, so the hold's files and the session store are a scratch folder's. `tests_teams.cpp`:
+  `TestTeamsHoldRestartNoteBtw`. `tests_teams_service.cpp`: scenarios 45 to 49 (the hold with a live gate that is the
+  test's own process and a dead one; the plan and its two emoji with a stand-in window; the note, also on the tick's
+  settled-card path; the titler's stand-in; the side question's stand-ins).
+- **Not measured** (TEAMS.md §15.2): O18 (a real hold, a real planned restart, a real side question, a real retitle).
+- **What the owner sees differently:** a tab that waits because another claude runs its conversation says so in its
+  thread, and ▶️ on that notice starts it. A session whose turn died on an API error shows on its card when it restarts
+  by itself; 🔁 restarts it now, ✋ stops that. The card shows the session's note, and `/note` reads and writes it.
+  `/retitle` asks AI for a new title. `/btw <question>` asks a side question while the session works.

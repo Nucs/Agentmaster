@@ -25,6 +25,10 @@
 // M15 (§15.9) added: a message EDITED in the Teams client (UserEdits: Graph's lastEditedDateTime; an edit through the
 // connector sets it too), and the scheduler's check before a send run by hand (PreSendCheck).
 //
+// M15, part 2 (§15.12) added: the tick's look at the conversation hold's files and at the notes run by hand
+// (ConvHoldStep, NotesStep), and the two seams to the engine a test must replace — the AI titler (SetRetitler) and the
+// side question (SetSideQuestion, which also makes a question run on the caller's thread): the real ones start a claude.
+//
 // A header of its own (as messaging_test_peer.h): one program may define a class only once, and the service's tests may
 // be split over files later.
 //
@@ -1368,6 +1372,15 @@ namespace Agentmaster::Teams
             // M15: which refused edits were told, and which waiting replies the check before a send found as they were queued.
             s._waitingRefusedMs.clear();
             s._preSendAliveMs.clear();
+            // M15, part 2: the hold notices this run queued, the notes its cards showed, and the side questions that waited
+            // (a test's side question runs on the caller, so none is in flight here).
+            s._lastConvHoldStepMs = 0;
+            s._holdNoticed.clear();
+            s._notesShown.clear();
+            s._notesEpochSeen = 0;
+            s._notesEpochKnown = false;
+            s._btwQueue.clear();
+            s._btwRunning.clear();
         }
 
         /// <summary>
@@ -1896,6 +1909,86 @@ namespace Agentmaster::Teams
         {
             std::lock_guard lk{ s._mtx };
             return s._searchRows.size();
+        }
+
+        // ----- M15, part 2: the conversation hold, the automatic restart, /retitle, /note, /btw (TEAMS_CHANNEL.md §15.12) -----
+
+        /// <summary>The side question's seams, by a name a test can write (the service's own type is private).</summary>
+        using SideQuestionSeams = TeamsService::SideQuestionSeams;
+
+        /// <summary>
+        /// One look at the conversation hold's files, as the tick makes it for an install that works: the notices that are
+        /// due are queued, the watches of holds that ended go. It keeps a 2-s gap by `nowMs`.
+        /// </summary>
+        /// <param name="s">The service (its profile folder is where the HELD files are looked for).</param>
+        /// <param name="nowMs">The tick's clock (Unix ms).</param>
+        static void ConvHoldStep(TeamsService& s, int64_t nowMs)
+        {
+            s._convHoldStep(nowMs);
+        }
+
+        /// <summary>How many hold notices this run remembers (queued, posted, or refused and waiting for their retry).</summary>
+        /// <param name="s">The service.</param>
+        /// <returns>The count.</returns>
+        static size_t HoldNotices(TeamsService& s)
+        {
+            std::lock_guard lk{ s._mtx };
+            return s._holdNoticed.size();
+        }
+
+        /// <summary>Makes a refused hold notice due again now, as when its kHoldNoticeRetryMs have passed.</summary>
+        /// <param name="s">The service.</param>
+        static void MakeHoldRetriesDue(TeamsService& s)
+        {
+            std::lock_guard lk{ s._mtx };
+            for (auto& entry : s._holdNoticed)
+            {
+                if (entry.second.retryAtMs != 0)
+                {
+                    entry.second.retryAtMs = 1; // long ago
+                }
+            }
+        }
+
+        /// <summary>One look at the notes, as the tick makes it before the threads' pass (only when a note was written since the last look).</summary>
+        /// <param name="s">The service.</param>
+        static void NotesStep(TeamsService& s)
+        {
+            s._notesStep();
+        }
+
+        /// <summary>
+        /// Replaces `/retitle`'s way to the titler with a test's stand-in (the real one would start a hidden claude). ⚠ Before
+        /// any use: the member is read without a lock.
+        /// </summary>
+        /// <param name="s">The service.</param>
+        /// <param name="ask">The stand-in: it says whether the job was taken, and may call the outcome at once or keep it for later.</param>
+        static void SetRetitler(TeamsService& s, std::function<AiRetitleStart(const std::wstring&, const std::wstring&, AiRetitleDone)> ask)
+        {
+            s._retitleAsk = std::move(ask);
+        }
+
+        /// <summary>
+        /// Replaces `/btw`'s way to the engine's side question with a test's stand-ins, and makes a question run on the
+        /// CALLING thread (the app answers it on a worker, where the ask blocks for up to minutes). ⚠ Before any use: the
+        /// seams are read without a lock.
+        /// </summary>
+        /// <param name="s">The service.</param>
+        /// <param name="seams">The stand-ins (every member set: a test's thread store must not be the active profile's).</param>
+        static void SetSideQuestion(TeamsService& s, SideQuestionSeams seams)
+        {
+            s._btw = std::move(seams);
+            std::lock_guard lk{ s._mtx };
+            s._btwOnCaller = true;
+        }
+
+        /// <summary>How many side questions wait for their turn or are being answered.</summary>
+        /// <param name="s">The service.</param>
+        /// <returns>The count.</returns>
+        static size_t SideQuestionsOpen(TeamsService& s)
+        {
+            std::lock_guard lk{ s._mtx };
+            return s._btwQueue.size() + s._btwRunning.size();
         }
     };
 }

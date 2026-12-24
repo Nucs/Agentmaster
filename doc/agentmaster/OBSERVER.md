@@ -1220,7 +1220,7 @@ The pure rules are `AgentMaster/BackgroundSessions.h`; the survey's half is `Pro
 - **The user's pick** (2026-11-23, "Hold the tab (every start)", with "This feature is needed because it happens
   sometimes. Also make sure telegram supports this"): the bulk starts skip such a conversation and log why; a tab that
   starts anyway shows a notice in its terminal and waits. Enter starts it anyway, and it starts by itself once the
-  other claude ends. Telegram: MESSAGING.md §21.60.
+  other claude ends. Telegram: MESSAGING.md §21.60. Teams: TEAMS_CHANNEL.md §15.12.
 
 ### 22b. Who holds a conversation
 
@@ -1275,10 +1275,11 @@ The pure rules are `AgentMaster/BackgroundSessions.h`; the survey's half is `Pro
      `holderStart`, `holderCwd`, `sinceUnixMs`; ConversationHold.h owns the names and the format) and one
      `[conv-hold]` line in hooks.log.
   4. **The wait.** Enter (any other key is read and dropped) and a GO file naming its own process (`<id>.go`, written by
-     Telegram's ▶ Start anyway) are read every quarter second; the holder's end is looked for every second. A GO file
+     Telegram's ▶ Start anyway or by ▶️ on the hold's notice in Teams) are read every quarter second; the holder's end is looked for every second. A GO file
      naming another process is ignored, so a stale one never starts a later gate.
   5. **The release.** One line says why it goes on: "Starting it here anyway.", "Starting it here anyway (asked from
-     Telegram).", or "That claude has ended: starting the conversation here.". The HELD file is deleted in a `finally`,
+     Telegram or Teams).", or "That claude has ended: starting the conversation here.". A gate cannot tell which
+     connector wrote its GO file. The HELD file is deleted in a `finally`,
      so Ctrl+C removes it too, and the launch goes on exactly as it would have.
 - **It fails open.** A try/catch wraps everything: any failure inside lets the launch go on as before the hold existed.
   A conversation id not in claude's form (`IsConversationHoldId`), or an empty path, builds no gate.
@@ -1307,7 +1308,7 @@ The pure rules are `AgentMaster/BackgroundSessions.h`; the survey's half is `Pro
   remembered on the record.
 - **The record and its card still follow the conversation's transcript**: the scanner tails the file the holder
   writes, so the card shows the holder's turns.
-- **Start anyway** (Enter, or Telegram's button) starts claude exactly as the tab would have, beside the holder. With
+- **Start anyway** (Enter, Telegram's button, or ▶️ on the notice in Teams) starts claude exactly as the tab would have, beside the holder. With
   `CLAUDE_CODE_RESUME_INTERRUPTED_TURN` on and the holder mid-turn, both claudes continue that turn: the notice's
   "two agents work in one conversation". It is meant for a holder you know is stuck or gone, such as a claude left in
   a dead console (§13a). The gate cannot switch the continuation off for that one start: a settings file that sets the
@@ -1316,14 +1317,18 @@ The pure rules are `AgentMaster/BackgroundSessions.h`; the survey's half is `Pro
 ### 22f. Logs (hooks.log)
 
 - `[conv-hold] <id8> tab start held: a live claude (pid N, started HH:MM:SS, in <cwd>) runs this conversation; the tab
-  waits for Enter, Telegram's Start anyway, or that claude's end` (written by the gate itself, in the tab's PowerShell).
-- `[conv-hold] <id8> tab start released: enter | telegram | ended`.
+  waits for Enter, a Start anyway from Telegram or Teams, or that claude's end` (written by the gate itself, in the
+  tab's PowerShell).
+- `[conv-hold] <id8> tab start released: enter | remote | ended` (`remote`: a GO file, from either connector).
 - `[conv-hold] <id8> not woken by the restore wake: a live claude (…) already runs this conversation (its tab stays
   dormant…)`; the wake's own line lists such a tab as skipped, `<id8>(held: a live claude (…))`.
 - `[conv-hold] <id8> not woken by Activate All: a live claude (…) already runs this conversation…`.
 - Telegram (MESSAGING.md §21.60): `[msg] <id8> conversation hold: notice posted …`, `… a stale HELD file removed (its
   gate process N ended)`, `[nav] remote telegram start-anyway <id8> -> started (gate process N) | not waiting |
   failed`.
+- Teams (TEAMS_CHANNEL.md §15.12): `[teams] <id8> conversation hold: notice queued …`, `… a stale HELD file removed (its
+  gate process N ended)`, `[teams] conversation hold: the notice <message id> is watched no longer (its hold ended)`,
+  `[nav] remote teams start-anyway <id8> -> started (gate process N) | not waiting | failed`.
 
 ### 22g. Tests
 
@@ -1349,3 +1354,4 @@ The pure rules are `AgentMaster/BackgroundSessions.h`; the survey's half is `Pro
   3. A restart with a busy tab whose conversation another claude runs: the `[conv-hold] … not woken by the restore wake`
      line.
   4. Telegram: the notice in the topic; ▶ Start anyway starts the tab within a second.
+  5. Teams: the notice in the session's thread; ▶️ on it starts the tab within a poll.

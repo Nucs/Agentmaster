@@ -46,6 +46,14 @@
 // connector, and the mirror's answer line says where it was given. Also since M13: the card's ↩️ is the RAW Enter key
 // (§15.9), and the approval notice carries the screen as a picture when the hosting window gives it in time.
 //
+// M15 (TEAMS_CHANNEL.md §15.9, §15.12): a reply that WAITS in the queue follows its owner — an edit, a delete, ⚡, ⏫ —
+// and the scheduler asks this connector about its own prompts right before a send. The tick posts ONE notice per
+// conversation hold (a tab that waits while another claude runs its conversation; ▶️ on the notice starts it anyway,
+// through the gate's own files), the card shows the automatic restart its window plans (🔁 runs it now, ✋ stops it) and
+// the session's note under its title, and three more commands call the engine's own entry points: /retitle (the AI
+// titler), /note (the session store's note) and /btw (a side question, answered on a worker thread while the session
+// works). The titler and the side question are reached through seams, so the harness never starts a claude.
+//
 // Every entry point is no-throw (a failure is logged and the status line says it); every catch logs (Rule #18). Nothing runs
 // on a UI thread: Apply and Stop join the threads, which never wait long (an HTTP call in flight is aborted, and the Azure
 // CLI's run is detached).
@@ -71,6 +79,7 @@
 #include "Messaging.h" // Msg::ServiceHooks: the window-hosted seams, the same ones the Telegram connector uses
 #include "MessagingStateDb.h" // Msg::StateDb: the state's row store (TEAMS_CHANNEL.md §15.11; the Telegram bot's store, used as it is)
 #include "Persistence.h" // DirColorIndex: the folder colors the cards and the board read
+#include "SideQuestion.h" // SideQuestionRequest, SideQuestionAnswer, SideQuestionThread: /btw's seam to the engine's side question (TEAMS_CHANNEL.md §15.12)
 #include "StateCompat.h" // StateCompat::ResidueNode: what the stored document holds that this build does not understand (PERSISTENCE.md §17)
 #include "TeamsAuth.h"
 #include "TeamsModels.h"
@@ -405,6 +414,12 @@ namespace Agentmaster::Teams
             /// <summary>Whether a source could edit when the card settled: an editor that comes or goes changes what the step does.</summary>
             bool cardSettledCanEdit{ false };
             /// <summary>
+            /// The shown notes' generation the settled card was built from (TeamsService::_notesGen, §15.12): the session's
+            /// note is on its card and is no part of its record, so a note written anywhere makes every card be looked at
+            /// once more.
+            /// </summary>
+            uint64_t cardSettledNotesGen{ 0 };
+            /// <summary>
             /// The live mirror's last read reached the transcript's end (§15.11): while the transcript watch says that
             /// nothing was written since (the same epoch and sequence), the pass asks the file system nothing
             /// (MirrorReadCanBeSkipped).
@@ -435,6 +450,45 @@ namespace Agentmaster::Teams
             std::wstring shown;
             /// <summary>When the follow began (Unix ms; it ends after kPromptTrackMaxMs at most).</summary>
             int64_t sinceMs{ 0 };
+        };
+
+        /// <summary>
+        /// The side question's outside world (TEAMS_CHANNEL.md §15.12, `/btw`): the engine's own entry points by default
+        /// (SideQuestion.h — the session's own claude through its link, else a headless fork; the btw thread's file under
+        /// the ACTIVE profile), and a harness's stand-ins in a test, which must never start a claude or write a real
+        /// profile. Set once (the constructor, or the test peer before any use), read without a lock.
+        /// </summary>
+        struct SideQuestionSeams
+        {
+            /// <summary>Asks one side question and WAITS for its answer, minutes at most (AskSideQuestion): called on a worker thread.</summary>
+            std::function<SideQuestionAnswer(const SideQuestionRequest&)> ask;
+            /// <summary>A session's btw thread (LoadSideQuestionThread; the bool receives false for a file that could not be read).</summary>
+            std::function<SideQuestionThread(const std::wstring&, bool&)> loadThread;
+            /// <summary>Adds one exchange to a session's btw thread (SaveSideQuestionExchange); true when the file holds it.</summary>
+            std::function<bool(const std::wstring&, const SideQuestionExchange&)> saveExchange;
+            /// <summary>Starts a session's btw thread over (ClearSideQuestionThread): the exchanges forgotten, or -1.</summary>
+            std::function<int(const std::wstring&)> clearThread;
+            /// <summary>
+            /// The conversation a side question about a session forks: the session's own id when it has a transcript, its
+            /// fork parent's when only that one has (a fork with no message of its own yet), "" when there is nothing to
+            /// ask about.
+            /// </summary>
+            std::function<std::wstring(const SessionInfo&)> conversationOf;
+        };
+
+        /// <summary>A side question that waits for its turn, or is being answered (§15.12).</summary>
+        struct BtwJob
+        {
+            /// <summary>The session asked about.</summary>
+            std::wstring sessionId;
+            /// <summary>Its thread's root (the owner's reply is under it).</summary>
+            std::wstring rootId;
+            /// <summary>The owner's reply that asked ("" = not known): it carries 👀 from the moment the question is taken until its answer is posted.</summary>
+            std::wstring replyId;
+            /// <summary>The question.</summary>
+            std::wstring question;
+            /// <summary>When it was taken (Unix ms): the exchange's own time in the btw thread.</summary>
+            int64_t askedAtMs{ 0 };
         };
 
         /// <summary>
@@ -1815,6 +1869,132 @@ namespace Agentmaster::Teams
         /// <param name="sessionId">The session.</param>
         /// <exception cref="std::bad_alloc">If the answer cannot be built.</exception>
         void _queueTeams(const std::wstring& sessionId);
+
+        // ===== M15, part 2 (TEAMS_CHANNEL.md §15.12): the conversation hold, the automatic restart, /retitle, /note, /btw =====
+
+        /// <summary>
+        /// The tick's look at the CONVERSATION HOLD (OBSERVER.md §22): the HELD files of the gates that wait in a tab while
+        /// another live claude runs their conversation (&lt;profile&gt;\conversation-hold\*.held). ONE notice per waiting gate
+        /// goes into its session's thread, silent, and is watched as MessageKind::Hold (the gate's process in its payload);
+        /// a watched notice whose hold ended is watched no longer; a HELD file whose gate process is gone (its tab closed
+        /// while it waited) is removed, as the Telegram bot's own pass removes it (PlanHoldNotices decides the rest). It runs
+        /// at most every 2 s, only for an install that works, and asks no window: the gate and the connector meet through
+        /// the files alone. Tick thread.
+        /// </summary>
+        /// <param name="nowMs">The tick's clock (Unix ms).</param>
+        void _convHoldStep(int64_t nowMs) noexcept;
+        /// <summary>
+        /// The answer of a hold notice's post (the send thread): posted, the notice is watched from here on (the watch needs
+        /// its id); refused, it is tried again after kHoldNoticeRetryMs.
+        /// </summary>
+        /// <param name="r">Graph's answer.</param>
+        /// <param name="sessionId">The session whose tab waits.</param>
+        /// <param name="gatePid">The waiting gate the notice was made for.</param>
+        void _onHoldNoticePosted(const GraphResult& r, const std::wstring& sessionId, uint32_t gatePid) noexcept;
+        /// <summary>
+        /// ▶️ on a hold's notice (§15.12): the HELD file is read AT the press, and only while the gate the notice was made
+        /// for still waits is the GO file written that starts its tab (atomically: the gate reads it every quarter second).
+        /// The emoji is consumed. The watch ends when the tab was started or no longer waits; a GO file that could not be
+        /// written keeps it, so the owner can set the emoji again. Poll thread.
+        /// </summary>
+        /// <param name="w">The notice's watch (its payload is the gate's process).</param>
+        /// <param name="emoji">The owner's emoji (removed again).</param>
+        /// <exception cref="std::bad_alloc">If the answer cannot be built.</exception>
+        void _startHeldTeams(const Watched& w, const std::wstring& emoji);
+        /// <summary>
+        /// 🔁 and ✋ on a card (§15.12; HOOKS.md "the automatic restart"): the hosting window is asked to run the session's
+        /// planned automatic restart now (Msg::kAutoRestartNowAction — "uninterrupted", with no question: the plan's own
+        /// answer) or to stop it (Msg::kAutoRestartStopAction: this error is the owner's). A record with no plan is answered
+        /// at once, with no window asked; the window's word is the answer (AutoRestartAnswerHtml), and the card loses its
+        /// plan line by itself when the window clears the plan.
+        /// </summary>
+        /// <param name="sessionId">The session.</param>
+        /// <param name="now">True = run it now; false = stop it.</param>
+        /// <exception cref="std::bad_alloc">If the request or an answer cannot be built.</exception>
+        void _autoRestartTeams(const std::wstring& sessionId, bool now);
+        /// <summary>
+        /// `/retitle [wish]` (§15.12; AI_TITLES.md §12): asks the titler for a new title of the session from its
+        /// conversation, the words after the command steering it. A Codex session is refused at once; a job that was not
+        /// taken (one runs already, the queue is full, no titler) says why. The outcome comes on the titler's worker thread
+        /// (_retitleAnswered).
+        /// </summary>
+        /// <param name="sessionId">The session.</param>
+        /// <param name="args">The words after the command (the wish; "" = none).</param>
+        /// <exception cref="std::bad_alloc">If the request or an answer cannot be built.</exception>
+        void _retitleTeams(const std::wstring& sessionId, const std::wstring& args);
+        /// <summary>
+        /// A `/retitle` ended (the titler's worker thread, once): the new title is told in the thread — the card and the
+        /// thread's name follow by the card's own step, the title being a fact of the card —, or why the title was kept.
+        /// </summary>
+        /// <param name="sessionId">The session.</param>
+        /// <param name="outcome">How it ended.</param>
+        void _retitleAnswered(const std::wstring& sessionId, const AiRetitleOutcome& outcome) noexcept;
+        /// <summary>
+        /// The session's note as its card shows it (§15.12): from the notes this run shows, or — at a session's first card —
+        /// read from the session store once, OUTSIDE the lock (one stat once the record was read). The tick's note step
+        /// keeps the shown notes true (_notesStep). A store that cannot be read gives "" and is asked again at the next card.
+        /// </summary>
+        /// <param name="sessionId">The session.</param>
+        /// <returns>The note ("" = none).</returns>
+        std::wstring _noteForCard(const std::wstring& sessionId) noexcept;
+        /// <summary>
+        /// The tick's look at the notes (§15.12): only when a note was written somewhere in this process since the last look
+        /// (SessionNotesEpoch — the PC's editor, the Telegram bot, this connector), each session whose note a card shows is
+        /// read again; a note that changed is shown from then on, and the shown notes' generation moves (_notesGen), so the
+        /// cards are looked at once more although no session's record changed (the note is an input of the card that is
+        /// not in the record). A quiet tick reads nothing. Tick thread.
+        /// </summary>
+        void _notesStep() noexcept;
+        /// <summary>
+        /// `/note` (§15.12; SESSION_NOTES.md): bare, it shows the whole note; with words it writes them, `+ words` adds a
+        /// line, `-` removes the note (Msg::ParseNoteCommandArgs — the Telegram bot's own reading). The note is read and
+        /// written in the session store, the one value the PC's editor and the Telegram card share; the card shows the new
+        /// note from its next edit. A record that cannot be written is said so, and nothing is claimed written.
+        /// </summary>
+        /// <param name="sessionId">The session.</param>
+        /// <param name="args">The words after the command (line breaks kept).</param>
+        /// <exception cref="std::bad_alloc">If an answer cannot be built.</exception>
+        void _noteTeams(const std::wstring& sessionId, const std::wstring& args);
+        /// <summary>
+        /// `/btw` in its three forms (§15.12; Msg::ParseBtwMessage, read BEFORE the command rules so that "/clear btw" never
+        /// reaches the rule for Claude Code's own /clear): bare, what it does and how long the session's btw thread is;
+        /// `clear`, the thread starts over; a question, it is asked (_askBtwTeams).
+        /// </summary>
+        /// <param name="sessionId">The session.</param>
+        /// <param name="rootId">Its thread's root.</param>
+        /// <param name="replyId">The owner's reply.</param>
+        /// <param name="m">The reply's reading (its verb is not None).</param>
+        /// <exception cref="std::bad_alloc">If an answer cannot be built.</exception>
+        void _btwTeams(const std::wstring& sessionId, const std::wstring& rootId, const std::wstring& replyId, const Msg::BtwMessage& m);
+        /// <summary>
+        /// Takes one side question (§15.12): the LAST GATE for these words of the owner's (`teamsInbound`, §15.6), then the
+        /// session's kind (Claude Code only), then the cost — a session whose prompt cache most likely expired would pay for
+        /// its whole conversation again, so the owner is asked first (a MessageKind::Confirm watch that carries the
+        /// question; ✅ within 60 s comes back here with `confirmed`). A taken question waits its turn (one per session, a
+        /// few at once), and the owner's reply shows 👀 until its answer is posted.
+        /// </summary>
+        /// <param name="sessionId">The session.</param>
+        /// <param name="rootId">Its thread's root.</param>
+        /// <param name="replyId">The owner's reply that asked ("" = not known: no status emoji).</param>
+        /// <param name="question">The question.</param>
+        /// <param name="confirmed">The owner said "ask anyway": the cost is not asked about again.</param>
+        /// <exception cref="std::bad_alloc">If the question cannot be queued or an answer built.</exception>
+        void _askBtwTeams(const std::wstring& sessionId, const std::wstring& rootId, const std::wstring& replyId, const std::wstring& question, bool confirmed);
+        /// <summary>
+        /// Starts a worker for every waiting side question that may run now: its session runs none (one per session keeps
+        /// its btw thread in order), and fewer than kBtwMaxRunning run. Any thread; never throws. In the harness
+        /// (_btwOnCaller) the question runs on the calling thread.
+        /// </summary>
+        void _pumpBtw() noexcept;
+        /// <summary>
+        /// Answers one side question (a worker thread; it BLOCKS for as long as the answer takes, minutes at most): the
+        /// conversation to fork, the session's btw thread, the ask (SideQuestionSeams::ask), the exchange kept in the
+        /// thread (a real answer only: a placeholder of Claude Code's is shown, never kept), and the answer as a reply
+        /// signed 🤖 that alerts the owner. Every way out takes the 👀 off the owner's reply and says something.
+        /// </summary>
+        /// <param name="job">The question.</param>
+        /// <param name="claudeExe">The engine's claude.exe for the headless way ("" = Claude Code not found: no headless way).</param>
+        void _runBtw(const BtwJob& job, const std::wstring& claudeExe) noexcept;
         /// <summary>
         /// The mirror's question for one prompt it is about to post: did the owner write it in the thread? A match is consumed (a
         /// prompt typed again at the PC with the same words is posted).
@@ -2280,6 +2460,55 @@ namespace Agentmaster::Teams
         /// within kPreSendCheckReuseMs the reply is not read again. Under _mtx.
         /// </summary>
         std::map<std::wstring, int64_t> _preSendAliveMs;
+        /// <summary>§15.12: when the tick last looked at the conversation hold's files (Unix ms; the look keeps a 2-s gap). Under _mtx.</summary>
+        int64_t _lastConvHoldStepMs{ 0 };
+        /// <summary>
+        /// §15.12: the hold notices of this run, by session — the gate each was made for, and when a refused one may be
+        /// tried again (HoldNoticed). Run memory: a posted notice is known across a restart by its watch. Under _mtx.
+        /// </summary>
+        std::map<std::wstring, HoldNoticed> _holdNoticed;
+        /// <summary>
+        /// §15.12: the session store's folder (&lt;profile&gt;\session-store), where a session's note is read and written.
+        /// Set once by the constructor from the profile the service was given — the active one in the app, a scratch
+        /// folder in a test —, so no note is ever read from another profile.
+        /// </summary>
+        std::wstring _sessionStoreDir;
+        /// <summary>
+        /// §15.12: the notes the cards show, by session ("" = that session has none). A session comes in at its first card
+        /// (_noteForCard) and is read again when a note was written somewhere (_notesStep). Under _mtx.
+        /// </summary>
+        std::map<std::wstring, std::wstring> _notesShown;
+        /// <summary>
+        /// §15.12: the generation of `_notesShown` — it moves whenever a shown note CHANGES (the tick's look found another
+        /// note in the store, or /note wrote one). A card's settled mark holds the generation its card was built from
+        /// (ThreadRuntime::cardSettledNotesGen), so no card stays settled on a note that is no longer the shown one. A
+        /// session's first note read does not move it: that read is made by the card's own build. Under _mtx.
+        /// </summary>
+        uint64_t _notesGen{ 0 };
+        /// <summary>§15.12: the notes' epoch at the tick's last look (SessionNotesEpoch); meaningless until _notesEpochKnown. Under _mtx.</summary>
+        uint64_t _notesEpochSeen{ 0 };
+        /// <summary>§15.12: the tick looked at the notes at least once in this run. Under _mtx.</summary>
+        bool _notesEpochKnown{ false };
+        /// <summary>
+        /// §15.12: `/retitle`'s way to the titler — RequestAiRetitle by default; a harness's stand-in in a test (the real
+        /// titler would start a hidden claude). Set once (the constructor, or the test peer before any use).
+        /// </summary>
+        std::function<AiRetitleStart(const std::wstring&, const std::wstring&, AiRetitleDone)> _retitleAsk;
+        /// <summary>§15.12: `/btw`'s way to the engine's side question (SideQuestionSeams).</summary>
+        SideQuestionSeams _btw;
+        /// <summary>
+        /// §15.12: a side question is answered on the CALLING thread (false = on a worker of its own, as in the app, where
+        /// the ask blocks for up to minutes). Only the test harness sets it. Under _mtx.
+        /// </summary>
+        bool _btwOnCaller{ false };
+        /// <summary>§15.12: the side questions that wait for their turn, oldest first (at most kBtwMaxWaiting). Under _mtx.</summary>
+        std::vector<BtwJob> _btwQueue;
+        /// <summary>
+        /// §15.12: the sessions whose side question is being answered now (at most kBtwMaxRunning). A worker takes its own
+        /// entry out when it ends, so the set is NOT cleared by a new run: a worker of a stopped run may still wait for its
+        /// answer. Under _mtx.
+        /// </summary>
+        std::set<std::wstring> _btwRunning;
         /// <summary>
         /// The question registry (SetAskRegistry; null = none: nothing is answered from Teams). Shared with the engine and the
         /// Telegram bot. Under _mtx — copied under it, and CALLED outside it (see the questions' block above).

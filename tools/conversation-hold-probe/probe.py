@@ -2,7 +2,7 @@
 
 The gate (ClaudeSpawn.h BuildConversationHoldGateScript) is PowerShell inside every managed resume's launch script: while a
 live interactive claude runs the conversation, the tab shows a notice and waits; Enter, a GO file naming the gate's process
-(Telegram's Start anyway) or that claude's end lets the launch go on. The m5 harness pins the script's TEXT; this probe RUNS
+(a Start anyway from Telegram or Teams) or that claude's end lets the launch go on. The m5 harness pins the script's TEXT; this probe RUNS
 it, the way a managed tab does: `<shell> -NoLogo -NoProfile -NoExit -EncodedCommand <guard prefix + gate + agent + guard
 suffix>`, with the gate's template and the console guard both read out of ClaudeSpawn.cpp (never a hand copy). The only
 additions are the probe's own markers around it: GATE-BEGIN printed right before the gate (so a test knows the gate runs) and
@@ -23,7 +23,7 @@ Scenarios (each prints PASS / FAIL, with the tab's output when it fails):
   ended        a holder that stays: the notice, the HELD file, the [conv-hold] held line; the holder ends -> the agent starts,
                "That claude has ended", the HELD file gone, the released line
   enter        Enter in the tab -> "Starting it here anyway." and the agent
-  go           a GO file naming another process is ignored; one naming the gate -> "(asked from Telegram)", the agent, and
+  go           a GO file naming another process is ignored; one naming the gate -> "(asked from Telegram or Teams)", the agent, and
                the GO file consumed
 
 ALWAYS redirect stdin from /dev/null (or NUL): with stdout redirected, pywinpty can hand the shell the parent's stdin (under
@@ -422,10 +422,10 @@ def run(shell_name: str) -> int:
     check("go: a GO file naming another process is ignored (and left alone)", AGENT_MARK not in tab.screen() and os.path.exists(go), tab)
     with open(go, "w", encoding="ascii") as f:
         f.write(str(tab.shell_pid()))  # ConversationHoldGoFileText: the decimal pid alone
-    check("go: a GO file naming this gate starts the agent", tab.wait_for(AGENT_MARK, 10) and "(asked from Telegram)" in tab.screen(), tab)
+    check("go: a GO file naming this gate starts the agent", tab.wait_for(AGENT_MARK, 10) and "(asked from Telegram or Teams)" in tab.screen(), tab)
     time.sleep(0.5)
     check("go: the gate consumed its GO file and removed its HELD file", not os.path.exists(go) and not os.path.exists(held), tab)
-    check("go: the released line", f"[conv-hold] {CONVERSATION[:8]} tab start released: telegram" in read(log), tab)
+    check("go: the released line", f"[conv-hold] {CONVERSATION[:8]} tab start released: remote" in read(log), tab)
     tab.close()
     holder.end()
     clean_rows()

@@ -42,6 +42,8 @@
 //  27. Claude's questions answered from Teams (section 15.12): a question as a reply with its legend, the answers step,
 //      a typed reply read ("2: words", "1,3"), a pick and a reply applied, the decision for the question hook, the
 //      watches' payload, and where an answer came from.
+//  28. The conversation hold, the automatic restart, /retitle, /note and /btw (section 15.12): the hold's notice and
+//      which notices are due, the answers to the card's restart emoji, and each command's texts.
 
 #pragma once
 
@@ -57,11 +59,15 @@
 #include <vector>
 
 #include "AskQuestion.h" // Claude Code's question dialog: its questions, the answers composed as the PC composes them, the hook's decision lines (section 27; the Telegram bot's pure core, called, not copied)
+#include "ConversationHold.h" // ConversationHoldFile: what a waiting gate's HELD file says, for the hold's notice (section 28)
 #include "InterruptedTurns.h" // ForkTurnChoice: what a fork question's answers launch (section 23)
 #include "Json.h"
+#include "MessagingBtw.h" // ParseBtwMessage, BtwTokenCount: /btw's reading and the answer's footer (section 28; the Telegram bot's own rules, called, not copied)
 #include "MessagingCardEdits.h" // DecideCardEdit, CardContextWorthAnEdit: which card edits are worth a call (section 17; the Telegram bot's own rules, called, not copied)
-#include "MessagingModels.h" // StateGlyph, StateLabel, TopicDisplayName, TgTitleColorSquare, TgEscapeHtml, CardButtonFacts
+#include "MessagingHold.h" // Msg::HoldStartAnywayResult: what a start of a held tab came to (section 28)
+#include "MessagingModels.h" // StateGlyph, StateLabel, TopicDisplayName, TgTitleColorSquare, TgEscapeHtml, CardButtonFacts, CardAutoRestartLine
 #include "MessagingNewThreadWizard.h" // the model step's list, the window step's plan, a typed model id (section 21; the Telegram wizard's own rules, called, not copied)
+#include "MessagingNote.h" // ParseNoteCommandArgs, ComposeWindowNote: /note's reading and "add a line" (section 28; the Telegram bot's own rules, called, not copied)
 #include "MessagingQueueTickets.h" // DecideQueuedEdit: an edit of a waiting reply is read like a typed reply (section 18; the Telegram bot's own rule, called, not copied)
 #include "SessionModels.h"
 #include "Sha256.h" // Sha256Hex: an install's id in the channel (section 25)
@@ -1354,6 +1360,80 @@ namespace Agentmaster::Teams
     /// post has a size limit, so a long pasted prompt is cut on the card (the session has all of it).
     /// </summary>
     inline constexpr size_t kCardFirstPromptMaxChars = 4000;
+    /// <summary>
+    /// The most of the session's NOTE a card shows (TEAMS_CHANNEL.md §15.12), in UTF-16 units: a note may hold 5,000
+    /// (kMaxSessionNoteLength) and every card edit carries the card's whole body, so the card shows the note's start and
+    /// `/note` answers with all of it.
+    /// </summary>
+    inline constexpr size_t kCardNoteShownChars = 600;
+    /// <summary>The most LINES of the note a card shows: a list of many short lines must not make the card a page.</summary>
+    inline constexpr size_t kCardNoteShownLines = 8;
+
+    /// <summary>
+    /// A text of several lines as Teams HTML: escaped, with each line break (LF) written as a &lt;br&gt; — Teams collapses
+    /// a line break in the text itself. For the owner's own multi-line words where their lines matter (a session's note).
+    /// </summary>
+    /// <param name="text">The plain text (LF line breaks; a CR is dropped).</param>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the HTML cannot be allocated.</exception>
+    inline std::wstring TextLinesHtml(std::wstring_view text)
+    {
+        std::wstring h;
+        for (const wchar_t c : Msg::TgEscapeHtml(text))
+        {
+            if (c == L'\n')
+            {
+                h += L"<br>";
+            }
+            else if (c != L'\r')
+            {
+                h.push_back(c);
+            }
+        }
+        return h;
+    }
+
+    /// <summary>The part of a session's note that its card shows (CardNoteShown).</summary>
+    struct CardNotePart
+    {
+        /// <summary>The shown text, with the note's own line breaks (LF, as the session store keeps them).</summary>
+        std::wstring text;
+        /// <summary>The note holds more than the card shows.</summary>
+        bool cut{ false };
+    };
+
+    /// <summary>
+    /// The part of a note the card shows (§15.12): its first kCardNoteShownLines lines, and of those at most
+    /// kCardNoteShownChars UTF-16 units — never cut inside a surrogate pair (Graph refuses a text that is not valid UTF-16).
+    /// </summary>
+    /// <param name="note">The note as the session store keeps it (NormalizeSessionNote's form; "" = none).</param>
+    /// <returns>The shown part, and whether the note holds more.</returns>
+    /// <exception cref="std::bad_alloc">If the part cannot be allocated.</exception>
+    inline CardNotePart CardNoteShown(std::wstring_view note)
+    {
+        // The lines first: the line break after the last shown line ends the part.
+        size_t end = note.size();
+        size_t lines = 1;
+        for (size_t i = 0; i < note.size(); ++i)
+        {
+            if (note[i] != L'\n')
+            {
+                continue;
+            }
+            if (lines == kCardNoteShownLines)
+            {
+                end = i;
+                break;
+            }
+            ++lines;
+        }
+        // Then the size.
+        const std::wstring_view shown = Msg::detail::TgPrefixUnits(note.substr(0, end), kCardNoteShownChars);
+        CardNotePart part;
+        part.text = std::wstring{ shown };
+        part.cut = shown.size() < note.size();
+        return part;
+    }
 
     /// <summary>What the session card shows (§2, §5); the caller formats the times in the owner's local clock.</summary>
     struct CardFacts
@@ -1402,6 +1482,23 @@ namespace Agentmaster::Teams
         /// it is no fact of the card (CardFactsHash leaves it out). "" = no footer (a card built with no install in hand).
         /// </summary>
         std::wstring footer;
+        /// <summary>
+        /// The session's NOTE, whole (SESSION_NOTES.md; TEAMS_CHANNEL.md §15.12: the card shows it under its title, cut by
+        /// CardNoteShown). "" = no note. A session's record does not hold its note (it is in the session store), so
+        /// CardFactsFromSession leaves this empty and the service sets it from the notes it shows.
+        /// </summary>
+        std::wstring note;
+        /// <summary>
+        /// The automatic restart's plan as the card's line (§15.12; Msg::CardAutoRestartLine: "🔁 Restarts by itself at
+        /// 07:00 · try 2 · until 12:54", or why it waits), ALREADY escaped HTML. "" = none is planned.
+        /// </summary>
+        std::wstring restartPlanHtml;
+        /// <summary>
+        /// The FACT behind that line (CardRestartPlanKey): what is planned, for which minute, which try. CardFactsHash
+        /// reads this, never the line — the line writes its times differently on another day ("07:00", "24 Dec 07:00"),
+        /// and how the same plan is drawn is no reason for an edit of its own (§15.10). "" = none is planned.
+        /// </summary>
+        std::wstring restartPlanKey;
     };
 
     /// <summary>
@@ -1409,6 +1506,14 @@ namespace Agentmaster::Teams
     /// CardSaysClosed reads it back from a card found in the channel, TEAMS_CHANNEL.md §15.11).
     /// </summary>
     inline constexpr std::wstring_view kCardClosedMark = L" · closed";
+    /// <summary>
+    /// What stands before the session's note on a card (§15.12; BuildCardHtml writes it at the start of a line of its own,
+    /// CardFirstPromptOf knows a card with a note by it). Its emoji is U+1F5D2 with the variation selector; a reader
+    /// compares the emoji alone, because Teams may store it with or without the selector.
+    /// </summary>
+    inline constexpr std::wstring_view kCardNoteLead = L"\U0001F5D2\uFE0F ";
+    /// <summary>What the card says after a note that it shows only the start of (BuildCardHtml; not the owner's words).</summary>
+    inline constexpr std::wstring_view kCardNoteCut = L"… (/note shows all of it)";
     /// <summary>
     /// What stands before the owner's first prompt on a card (§9.1; BuildCardHtml writes it, CardFirstPromptOf finds the
     /// prompt by it on a card found in the channel).
@@ -1435,7 +1540,9 @@ namespace Agentmaster::Teams
     /// The card's own legend line (§2): the emoji that do something on THIS session now. 🖼️ and ↩️ need a tab with a
     /// screen (a started tab Agentmaster launched, or a claude that reads keys); 🛑 needs a running turn too; 🌙 a tab
     /// that can be parked; ☀️ a parked, errored or exited session; 🔄 a session with a tab or one that ended; 📊, 📜 and
-    /// 🔀 always (they read the transcript).
+    /// 🔀 always (they read the transcript). While the hosting window plans an automatic restart of the session
+    /// (§15.12), 🔁 and ✋ are named too: run the plan now (it CONTINUES the session in place when its background work
+    /// must keep running), or stop it.
     /// </summary>
     /// <param name="f">The session's action facts (CardButtonFactsFor).</param>
     /// <returns>Plain text ("🖼️ screen · 📊 status · …").</returns>
@@ -1467,6 +1574,12 @@ namespace Agentmaster::Teams
         {
             items.push_back(std::wstring{ kEmojiWake } + L" wake");
         }
+        if (f.autoRestartPlanned)
+        {
+            // §15.12: the plan's own two emoji, before the plain restart (which still works, and still asks first).
+            items.push_back(std::wstring{ kEmojiRestartNow } + (f.autoRestartInPlace ? L" continue now" : L" restart now"));
+            items.push_back(std::wstring{ kEmojiStopRestart } + L" stop the plan");
+        }
         if (hasScreen || f.error || f.done)
         {
             items.push_back(std::wstring{ kEmojiRestart } + L" restart");
@@ -1484,11 +1597,17 @@ namespace Agentmaster::Teams
     }
 
     /// <summary>
-    /// The card's body (§2): the state line, the title line, the facts line, the runner line, the kept first prompt, the
-    /// legend line, and the footer (§15.11: the install and the session, on a line of its own at the very end — the reader
-    /// of a card found in the channel takes the LAST such line, ParseCardFooter). Every value is escaped; an empty fact is
-    /// left out of its line.
+    /// The card's body (§2): the state line, the title line, the automatic restart's plan while one is planned and the
+    /// session's note when it has one (§15.12), the facts line, the runner line, the kept first prompt, the legend line,
+    /// and the footer (§15.11: the install and the session, on a line of its own at the very end — the reader of a card
+    /// found in the channel takes the LAST such line, ParseCardFooter). Every value is escaped; an empty fact is left out
+    /// of its line.
     /// </summary>
+    /// <remarks>
+    /// ⚠ The note stands ABOVE the runner line, and the first prompt right below it: a card found in the channel gives its
+    /// first prompt back as what stands between the prompt's lead and the legend line (CardFirstPromptOf), so a line that
+    /// is the owner's own words must never come between those two.
+    /// </remarks>
     /// <param name="f">What the card shows.</param>
     /// <returns>Teams HTML.</returns>
     /// <exception cref="std::bad_alloc">If the body cannot be allocated.</exception>
@@ -1515,6 +1634,28 @@ namespace Agentmaster::Teams
         }
         h += Msg::TgEscapeHtml(Msg::TgOneLineTitle(f.title.empty() ? std::wstring_view{ L"session" } : std::wstring_view{ f.title }));
         h += L"</b>";
+        if (!f.restartPlanHtml.empty())
+        {
+            // §15.12: what happens to the error by itself, and when — right under the state and the title. Escaped by its
+            // builder (Msg::CardAutoRestartLine), so it is added as it is.
+            h += L"<br>";
+            h += f.restartPlanHtml;
+        }
+        if (!f.note.empty())
+        {
+            // §15.12: the session's note under its title, with the note's own line breaks. Only its start (CardNoteShown):
+            // every edit of the card carries the whole body.
+            const CardNotePart note = CardNoteShown(f.note);
+            h += L"<br>";
+            h += kCardNoteLead;
+            h += L"<i>";
+            h += TextLinesHtml(note.text);
+            if (note.cut)
+            {
+                h += kCardNoteCut;
+            }
+            h += L"</i>";
+        }
         std::wstring facts;
         for (const std::wstring* part : { &f.folder, &f.branch, &f.model, &f.effort, &f.contextWord })
         {
@@ -1599,7 +1740,8 @@ namespace Agentmaster::Teams
     /// The hash of a card's FACTS (TEAMS_CHANNEL.md §15.10; the Telegram bot's CardExtras::factsOnly): what must differ
     /// before a card whose text changed is worth an edit of its own. In it, each as the card SHOWS it: the state, open or
     /// closed, the moment "since" names (its minute, not its word), the title, the color square, the folder, the branch,
-    /// the runner with its waiting prompts, and the kept first prompt.
+    /// the runner with its waiting prompts, the kept first prompt, the planned automatic restart (its key: what is
+    /// planned, for which minute, which try — CardRestartPlanKey) and the shown part of the session's note (§15.12).
     /// </summary>
     /// <remarks>
     /// Left out, because each has a rule of its own (DecideCardStep): the model, the effort and the context size (a
@@ -1629,6 +1771,21 @@ namespace Agentmaster::Teams
         add(f.runnerAuto ? L"auto" : L"paused");
         add(std::to_wstring(f.queued));
         add(Msg::detail::TgPrefixUnits(f.firstPrompt, kCardFirstPromptMaxChars));
+        // §15.12 (M15): the planned automatic restart and the shown part of the note are facts too. Each is added ONLY
+        // when the card has one, under a word of its own: a card with neither keeps the hash it had before these two
+        // existed (a hash that changed for every card would read as a changed fact on every card at one start).
+        if (!f.restartPlanKey.empty())
+        {
+            add(L"restart-plan");
+            add(f.restartPlanKey);
+        }
+        if (!f.note.empty())
+        {
+            const CardNotePart note = CardNoteShown(f.note);
+            add(L"note");
+            add(note.text);
+            add(note.cut ? L"cut" : L"whole");
+        }
         const uint64_t h = Fnv1a64(t);
         return h == 0 ? 1 : h;
     }
@@ -4861,10 +5018,37 @@ namespace Agentmaster::Teams
     }
 
     /// <summary>
+    /// The FACT behind the card's line for a planned automatic restart (TEAMS_CHANNEL.md §15.12; the line itself is
+    /// Msg::CardAutoRestartLine): what waits — a restart, a continuation in place, or a hold with its reason —, the
+    /// minute it is due, its number in the series, and the minute the series gives up. Exactly what the line shows, and
+    /// nothing of how it writes a time: the card's hash reads this key (CardFactsHash), so the same plan drawn on another
+    /// day ("07:00" becomes "24 Dec 07:00") is no changed fact.
+    /// </summary>
+    /// <param name="s">The session (a lean record is enough).</param>
+    /// <returns>The key; "" when no automatic restart is planned (Msg::SessionHasAutoRestartPlan).</returns>
+    /// <exception cref="std::bad_alloc">If the key cannot be allocated.</exception>
+    inline std::wstring CardRestartPlanKey(const SessionInfo& s)
+    {
+        if (!Msg::SessionHasAutoRestartPlan(s))
+        {
+            return {};
+        }
+        const std::wstring tryWord = std::to_wstring(s.autoRestartTry > 0 ? s.autoRestartTry : 1);
+        if (!s.autoRestartHold.empty())
+        {
+            // A hold shows its reason and the try: no time (the line names none while something holds the restart).
+            return L"hold " + Msg::TgFirstLine(s.autoRestartHold, 120) + L" try " + tryWord;
+        }
+        return std::wstring{ s.autoRestartInPlace ? L"continue" : L"restart" } + L" at " + std::to_wstring(s.autoRestartDueUnixMs / 60'000) + L" try " + tryWord +
+               L" until " + std::to_wstring(s.autoRestartSeriesEndUnixMs > 0 ? s.autoRestartSeriesEndUnixMs / 60'000 : 0);
+    }
+
+    /// <summary>
     /// The card's facts from a session (§2, §5), read as Telegram's card reads them (Msg::BuildCardText): the state and since
     /// when (a clock word from persisted stamps, so a restart changes nothing), the title, the effective folder's last two
     /// segments, the branch, the model's short label, the effort, the context size, the runner and its pending prompts,
-    /// open or closed, and the actions the session offers now.
+    /// open or closed, the actions the session offers now, and the automatic restart its window plans (§15.12). The
+    /// session's note is not in its record: the caller sets CardFacts::note.
     /// </summary>
     /// <param name="s">The session (a record whose queue holds at least its open prompts: SnapshotLiveForScan, Get).</param>
     /// <param name="colorHex">The tab's color ("" = none).</param>
@@ -4907,6 +5091,10 @@ namespace Agentmaster::Teams
         f.live = s.live;
         f.firstPrompt = std::wstring{ firstPrompt };
         f.buttons = Msg::CardButtonFactsFor(s);
+        // §15.12: the automatic restart the hosting window plans for a session in Error — the line the Telegram card shows
+        // (a clock time, never a countdown), and the fact behind it for the card's hash. Both are empty with no plan.
+        f.restartPlanHtml = Msg::CardAutoRestartLine(s, nowMs);
+        f.restartPlanKey = CardRestartPlanKey(s);
         return f;
     }
 
@@ -6126,6 +6314,11 @@ namespace Agentmaster::Teams
                L"<code>/allscreen [level] [diffs] [last]</code>: the whole conversation as pictures (drawn from the transcript)<br>"
                L"<code>/forksession [model]</code>: fork the session into a new tab (it may ask interrupted or uninterrupted first)<br>"
                L"<code>/newsession [model]</code>: a new session in this session's folder (its own thread comes up)<br>"
+               L"<code>/btw &lt;question&gt;</code>: a side question about the session, answered here while it works (no tools, nothing added to "
+               L"the conversation); <code>/btw clear</code> starts the side thread over<br>"
+               L"<code>/note</code>: the session's note (<code>/note &lt;text&gt;</code> writes it, <code>/note + &lt;text&gt;</code> adds a line, "
+               L"<code>/note -</code> removes it); the card shows it under the title<br>"
+               L"<code>/retitle [wish]</code>: a new title written by AI from the conversation (words after it steer the title)<br>"
                L"<code>/cc /command</code>: send a Claude Code command whose name is also Agentmaster's<br>"
                L"The card's emoji do the same (the legend post lists them).<br>"
                L"<b>In the channel</b>: a NEW post opens a session in a folder you pick; its words are the first prompt.";
@@ -6573,15 +6766,16 @@ namespace Agentmaster::Teams
 
     /// <summary>
     /// The answer to the card's ↩️ (the raw Enter key, §15.9) for a tab that waits at the conversation hold's gate
-    /// (OBSERVER.md §22): nothing was pressed, and why. The Telegram bot's text for this points to its hold notice's
-    /// button, which a Teams thread does not have.
+    /// (OBSERVER.md §22): nothing was pressed, and why. It points to the hold's own notice in the thread, whose ▶️ is the
+    /// way to start the tab anyway (§15.12, HoldNoticeHtml).
     /// </summary>
     /// <returns>Teams HTML.</returns>
     /// <exception cref="std::bad_alloc">If the answer cannot be allocated.</exception>
     inline std::wstring EnterKeyHeldHtml()
     {
         return L"<i>Nothing was pressed: its tab waits while another claude runs this conversation, and an Enter there would "
-               L"start a second claude on it. Start the tab at the PC if you want that.</i>";
+               L"start a second claude on it. React " +
+               std::wstring{ kEmojiStart } + L" on the notice that its tab waits if you want that.</i>";
     }
 
     /// <summary>The answer to a second ↩️ within Msg::kRemoteEnterKeyGapMs of the last one (§15.9): a double press stays ONE key.</summary>
@@ -8826,6 +9020,9 @@ namespace Agentmaster::Teams
     /// Taken only from a card whose shape is beyond doubt: its second-to-last line must be the legend line (it always
     /// names 📊 status). A card that Teams stored with another line structure gives "" — its first prompt is then left
     /// off the card at the next edit, which loses a line of the card and can never write a wrong line into it.
+    /// A card that shows the session's note (§15.12: the owner's own words, above the runner line) gives its first prompt
+    /// only from the place the card writes it, the line right after the runner line: a note that holds the prompt's lead
+    /// is never read as a first prompt.
     /// </remarks>
     /// <param name="plainText">The root's plain text.</param>
     /// <returns>The words; "" for a card with no first prompt, or one whose shape is not the expected one.</returns>
@@ -8834,10 +9031,24 @@ namespace Agentmaster::Teams
     {
         std::wstring t{ plainText };
         std::replace(t.begin(), t.end(), L'\x00A0', L' ');
-        const size_t lead = t.find(kCardFirstPromptLead);
+        size_t lead = t.find(kCardFirstPromptLead);
         if (lead == std::wstring::npos)
         {
             return {};
+        }
+        // §15.12: a card may show the session's NOTE above (a line of its own that starts with the note's emoji) — the
+        // owner's own words, which could hold the prompt's lead. Under a note the lead is taken only where the card writes
+        // it: at the start of the line right after the runner line ("… queued"). The emoji is compared without its
+        // selector (Teams may store it either way). A card with no note is read as before.
+        if (const size_t noteAt = t.find(L"\n\U0001F5D2"); noteAt != std::wstring::npos && noteAt < lead)
+        {
+            const std::wstring afterRunner = L" queued\n" + std::wstring{ kCardFirstPromptLead };
+            const size_t at = t.find(afterRunner, noteAt);
+            if (at == std::wstring::npos)
+            {
+                return {}; // no first prompt on this card: what looked like its lead is part of the note
+            }
+            lead = at + afterRunner.size() - kCardFirstPromptLead.size();
         }
         // The card's last two lines are its own: the footer (last) and the legend (before it).
         const size_t footerBreak = t.rfind(L'\n');
@@ -9726,5 +9937,514 @@ namespace Agentmaster::Teams
     inline std::wstring QuestionCancelledHtml()
     {
         return std::wstring{ kEmojiNo } + L" <i>Cancelled: Claude stops this turn and waits for you, as after Esc at the PC.</i>";
+    }
+
+    // ===== 28. The conversation hold, the automatic restart, /retitle, /note and /btw (TEAMS_CHANNEL.md §15.12; M15) ======
+
+    // ----- The conversation hold (OBSERVER.md §22; the Telegram bot's MESSAGING.md §21.60) -----
+    //
+    // A managed tab's resume WAITS in its tab while another live claude runs its conversation, and the gate keeps a HELD
+    // file while it waits (ConversationHold.h). An owner who sent a prompt to such a session from Teams would see nothing
+    // happen. So the connector posts ONE notice per waiting gate into the session's thread, and the owner's ▶️ on the
+    // notice writes the GO file that starts the tab anyway. The connector and the gate meet only through the two files:
+    // nothing here asks a window.
+
+    /// <summary>A hold's notice that could not be posted is tried again after this long (a refusal must not be asked every pass).</summary>
+    inline constexpr int64_t kHoldNoticeRetryMs = 60'000;
+
+    /// <summary>
+    /// The notice of a conversation hold (§15.12), one per waiting gate: which claude runs the conversation (its process,
+    /// when it started, its folder — as the gate found it), what the tab does by itself, and the emoji that starts it
+    /// anyway. Silent (no alert): it explains why nothing runs, and asks nothing of the owner.
+    /// </summary>
+    /// <param name="file">What the gate's HELD file says.</param>
+    /// <returns>Teams HTML (every value of the file escaped).</returns>
+    /// <exception cref="std::bad_alloc">If the notice cannot be allocated.</exception>
+    inline std::wstring HoldNoticeHtml(const ConversationHoldFile& file)
+    {
+        std::wstring h = L"⏸\uFE0F <b>Waiting: this conversation already runs in another claude</b><br>pid " + std::to_wstring(file.holderPid);
+        if (!file.holderStart.empty())
+        {
+            h += L", started " + Msg::TgEscapeHtml(file.holderStart);
+        }
+        if (!file.holderCwd.empty())
+        {
+            h += L", in <code>" + Msg::TgEscapeHtml(file.holderCwd) + L"</code>";
+        }
+        h += L". Two agents in one conversation would repeat each other's work, so its tab waits, and starts by itself when that "
+             L"claude ends. A prompt sent now waits in the queue until then.<br>React ";
+        h += kEmojiStart;
+        h += L" on this message to start the tab anyway.";
+        return h;
+    }
+
+    /// <summary>What a hold notice's watch carries (Watched::payload): the waiting gate's process, in digits.</summary>
+    /// <param name="gatePid">The gate's process (ConversationHoldFile::gatePid).</param>
+    /// <returns>The payload.</returns>
+    /// <exception cref="std::bad_alloc">If the payload cannot be allocated.</exception>
+    inline std::wstring HoldWatchPayload(uint32_t gatePid)
+    {
+        return std::to_wstring(gatePid);
+    }
+
+    /// <summary>HoldWatchPayload's inverse: digits only, and within a process id's range.</summary>
+    /// <param name="payload">A hold watch's payload.</param>
+    /// <returns>The gate's process; 0 for anything that is not such a number (0 is no process: it matches no gate).</returns>
+    inline uint32_t HoldGatePidFromPayload(std::wstring_view payload) noexcept
+    {
+        if (payload.empty())
+        {
+            return 0;
+        }
+        uint64_t value = 0;
+        for (const wchar_t c : payload)
+        {
+            if (c < L'0' || c > L'9')
+            {
+                return 0;
+            }
+            value = value * 10 + static_cast<uint64_t>(c - L'0');
+            if (value > UINT32_MAX)
+            {
+                return 0;
+            }
+        }
+        return static_cast<uint32_t>(value);
+    }
+
+    /// <summary>
+    /// What a run remembers about the notice of one session's hold (PlanHoldNotices): which gate it was for, and — when
+    /// the post was refused — when it may be tried again. Run memory only: a notice that was posted is known across a
+    /// restart by its watch.
+    /// </summary>
+    struct HoldNoticed
+    {
+        /// <summary>The waiting gate the notice was made for.</summary>
+        uint32_t gatePid{ 0 };
+        /// <summary>0 = the notice is queued or posted. Else: its post was refused, and it is not posted again before this time (Unix ms).</summary>
+        int64_t retryAtMs{ 0 };
+    };
+
+    /// <summary>What one look at the waiting gates asks of the service (PlanHoldNotices).</summary>
+    struct HoldNoticePlan
+    {
+        /// <summary>The sessions whose waiting gate gets its notice now.</summary>
+        std::vector<std::wstring> post;
+        /// <summary>The notices (message ids) whose hold ended, or whose gate is another one now: watched no longer.</summary>
+        std::vector<std::wstring> endWatches;
+        /// <summary>The sessions whose remembered notice belongs to a hold that ended: forgotten, so that a NEW hold of the same conversation is told again.</summary>
+        std::vector<std::wstring> forget;
+    };
+
+    /// <summary>
+    /// Decides the hold notices of one pass (§15.12). ONE notice per waiting gate: a gate whose notice is watched has it;
+    /// a gate whose notice this run queued, or was refused a moment ago, is not told a second time; a gate of a session
+    /// without a thread is looked at again later (an idle session has no thread, and may get one). A watched notice
+    /// whose gate no longer waits — it started, its tab closed, the app restarted — ends its watch: its ▶️ would start
+    /// nothing.
+    /// </summary>
+    /// <param name="waiting">The gates that wait now: session id -> the gate's process (never 0).</param>
+    /// <param name="watched">Every watched message (only the MessageKind::Hold ones are read).</param>
+    /// <param name="noticed">What this run remembers of its notices, by session (HoldNoticed).</param>
+    /// <param name="withThread">The waiting sessions that have a thread.</param>
+    /// <param name="nowMs">The clock (Unix ms): a refused notice is tried again once its retry time has come.</param>
+    /// <returns>What to post, which watches to end, what to forget. `forget` is applied before `post`: a session may be in both.</returns>
+    /// <exception cref="std::bad_alloc">If the plan cannot be allocated.</exception>
+    inline HoldNoticePlan PlanHoldNotices(const std::map<std::wstring, uint32_t>& waiting, const std::vector<Watched>& watched,
+                                          const std::map<std::wstring, HoldNoticed>& noticed, const std::set<std::wstring>& withThread, int64_t nowMs)
+    {
+        HoldNoticePlan plan;
+        std::set<std::wstring> shown; // the sessions whose waiting gate has its watched notice
+        for (const Watched& w : watched)
+        {
+            if (w.kind != MessageKind::Hold)
+            {
+                continue;
+            }
+            const auto gate = waiting.find(w.sessionId);
+            if (gate != waiting.end() && gate->second == HoldGatePidFromPayload(w.payload))
+            {
+                shown.insert(w.sessionId);
+            }
+            else
+            {
+                plan.endWatches.push_back(w.messageId);
+            }
+        }
+        for (const auto& entry : waiting)
+        {
+            if (shown.count(entry.first) > 0 || withThread.count(entry.first) == 0)
+            {
+                continue;
+            }
+            const auto told = noticed.find(entry.first);
+            if (told != noticed.end() && told->second.gatePid == entry.second && (told->second.retryAtMs == 0 || nowMs < told->second.retryAtMs))
+            {
+                continue; // this gate's notice is on its way (or posted with no watch yet), or was refused a moment ago
+            }
+            plan.post.push_back(entry.first);
+        }
+        for (const auto& entry : noticed)
+        {
+            const auto gate = waiting.find(entry.first);
+            if (gate == waiting.end() || gate->second != entry.second.gatePid)
+            {
+                plan.forget.push_back(entry.first);
+            }
+        }
+        return plan;
+    }
+
+    /// <summary>The answer to ▶️ on a hold's notice (§15.12): what the start came to.</summary>
+    /// <param name="result">Started (the GO file names the waiting gate), NotWaiting (no gate waits any more) or Failed (the file could not be written).</param>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the answer cannot be allocated.</exception>
+    inline std::wstring HoldStartAnswerHtml(Msg::HoldStartAnywayResult result)
+    {
+        switch (result)
+        {
+        case Msg::HoldStartAnywayResult::Started:
+            return std::wstring{ kEmojiStart } + L" Starting its tab anyway: two claudes work in this conversation until one of them ends.";
+        case Msg::HoldStartAnywayResult::NotWaiting:
+            return L"<i>Its tab is not waiting any more: it started, or it was closed.</i>";
+        case Msg::HoldStartAnywayResult::Failed:
+        default:
+            return L"<i>The tab could not be told to start (hooks.log says why). React " + std::wstring{ kEmojiStart } + L" on the notice again to try once more.</i>";
+        }
+    }
+
+    // ----- The automatic restart's two emoji on the card (HOOKS.md "the automatic restart"; MESSAGING.md §21.62) -----
+
+    /// <summary>
+    /// The answer to 🔁 (run the planned automatic restart now) and ✋ (stop it) on a card (§15.12): the hosting window's
+    /// word, said as the Telegram card's toast says it (Msg::AutoRestartControlToast) — restarting, continuing in place,
+    /// held, stopped, nothing planned, or no answer.
+    /// </summary>
+    /// <param name="result">The window's answer (Msg::ParseAutoRestartControlResult), or the service's own early verdict.</param>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the answer cannot be allocated.</exception>
+    inline std::wstring AutoRestartAnswerHtml(Msg::AutoRestartControlResult result)
+    {
+        return Msg::TgEscapeHtml(std::wstring{ Msg::AutoRestartControlToast(result) });
+    }
+
+    // ----- /retitle (AI_TITLES.md §12; MESSAGING.md §21.63) -----
+    //
+    // Teams' own texts where the Telegram bot's name `/rename`, a command a Teams thread does not have. The rest
+    // (Msg::RetitleBusyHtml, Msg::RetitleNotTakenHtml) is said as the bot says it.
+
+    /// <summary>The answer to a `/retitle` that renamed the session: the new title, and the one it replaced. The card and the thread's name follow by themselves.</summary>
+    /// <param name="from">The title the session had ("" = not known).</param>
+    /// <param name="to">The new title.</param>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the answer cannot be allocated.</exception>
+    inline std::wstring RetitleDoneHtml(std::wstring_view from, std::wstring_view to)
+    {
+        std::wstring h = L"✍\uFE0F New title: <b>" + Msg::TgEscapeHtml(Msg::TgOneLineTitle(to)) + L"</b>";
+        if (!from.empty())
+        {
+            h += L" (it was " + Msg::TgEscapeHtml(Msg::TgOneLineTitle(from)) + L")";
+        }
+        return h;
+    }
+
+    /// <summary>
+    /// The answer to a `/retitle` that KEPT the title: why, as the titler put it (a plain sentence), the AI's refused answer
+    /// when it had one, and how to go on.
+    /// </summary>
+    /// <param name="why">AiRetitleOutcome::why (plain text; "" reads as "it could not be done").</param>
+    /// <param name="answer">The AI's refused answer (plain text; "" = none, or it only repeats the title the session has).</param>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the answer cannot be allocated.</exception>
+    inline std::wstring RetitleKeptTeamsHtml(std::wstring_view why, std::wstring_view answer)
+    {
+        const std::wstring_view reason = why.empty() ? std::wstring_view{ L"it could not be done" } : why;
+        // A reason that ends its sentence already (Claude Code's own error text often does) gets no second period.
+        const bool ended = reason.back() == L'.' || reason.back() == L'!' || reason.back() == L'?' || reason.back() == L'\x2026';
+        std::wstring h = L"✍\uFE0F <b>Title kept:</b> " + Msg::TgEscapeHtml(reason) + (ended ? L"" : L".");
+        if (!answer.empty())
+        {
+            h += L"<br>The AI's answer: «" + Msg::TgEscapeHtml(answer) + L"»";
+        }
+        h += L"<br>Send <code>/retitle</code> again (words after it steer the title: <code>/retitle shorter</code>), or rename the tab at the PC.";
+        return h;
+    }
+
+    /// <summary>The refusal of `/retitle` for a session that runs Codex: the titler reads a Claude Code conversation.</summary>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the answer cannot be allocated.</exception>
+    inline std::wstring RetitleNotClaudeTeamsHtml()
+    {
+        return L"<code>/retitle</code> reads a Claude Code conversation; this session runs Codex.";
+    }
+
+    // ----- /note (SESSION_NOTES.md; MESSAGING.md §21.59) -----
+    //
+    // The note is the session store's (one value for the PC's editor, the Telegram card and this card). Teams' own texts:
+    // the Telegram bot's carry its title-row marker and name its card's buttons.
+
+    /// <summary>The answer to a bare `/note`: the whole note with when it was written, or how to write one.</summary>
+    /// <param name="note">The note as stored ("" = none).</param>
+    /// <param name="atMs">When it was last saved (Unix ms; 0 = not known: no time is named).</param>
+    /// <param name="nowMs">The clock (a time of today is written without its date).</param>
+    /// <returns>Teams HTML (the note escaped, its line breaks kept).</returns>
+    /// <exception cref="std::bad_alloc">If the answer cannot be allocated.</exception>
+    inline std::wstring NoteShowTeamsHtml(std::wstring_view note, int64_t atMs, int64_t nowMs)
+    {
+        if (note.empty())
+        {
+            return std::wstring{ kCardNoteLead } + L"<b>No note.</b> <code>/note &lt;text&gt;</code> writes one.";
+        }
+        std::wstring h = std::wstring{ kCardNoteLead } + L"<b>Note</b>";
+        if (atMs > 0)
+        {
+            h += L" · edited " + Msg::TgEscapeHtml(Msg::TgClockText(atMs, nowMs));
+        }
+        h += L"<br>" + TextLinesHtml(note);
+        return h;
+    }
+
+    /// <summary>The usage line of `/note` (a `/note +` with nothing after it).</summary>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the answer cannot be allocated.</exception>
+    inline std::wstring NoteUsageTeamsHtml()
+    {
+        return L"<code>/note</code> shows the note · <code>/note &lt;text&gt;</code> writes it · <code>/note + &lt;text&gt;</code> adds a line · "
+               L"<code>/note -</code> removes it.";
+    }
+
+    /// <summary>
+    /// The answer to a `/note` that changed the note: written, a line added, or removed — and, for a note that lost its tail
+    /// to the cap (kMaxSessionNoteLength), that it was cut. The card shows the note from its next edit on.
+    /// </summary>
+    /// <param name="kind">What the command asked (Set, Append or Remove).</param>
+    /// <param name="cut">The cap cut the text.</param>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the answer cannot be allocated.</exception>
+    inline std::wstring NoteWrittenTeamsHtml(Msg::NoteCommandKind kind, bool cut)
+    {
+        std::wstring h{ kCardNoteLead };
+        if (kind == Msg::NoteCommandKind::Remove)
+        {
+            return h + L"<i>Note removed.</i>";
+        }
+        h += kind == Msg::NoteCommandKind::Append ? L"<i>Line added to the note (the card shows it)." : L"<i>Note written (the card shows it).";
+        if (cut)
+        {
+            h += L" It was cut: a note keeps its first " + std::to_wstring(kMaxSessionNoteLength) + L" characters.";
+        }
+        h += L"</i>";
+        return h;
+    }
+
+    /// <summary>The answer to `/note -` for a session that has no note.</summary>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the answer cannot be allocated.</exception>
+    inline std::wstring NoteNothingToRemoveTeamsHtml()
+    {
+        return std::wstring{ kCardNoteLead } + L"<i>This session has no note.</i>";
+    }
+
+    // ----- /btw (MESSAGING.md §21.56): a side question about the session, answered in its thread while it works -----
+    //
+    // In a Teams thread /btw is a COMMAND only: a reply that merely starts with the words "btw" or "by the way" stays a
+    // prompt for Claude (the thread's replies are prompts; the Telegram bot reads those words as a side question, which
+    // its owner asked for there). The forms are the bot's (Msg::ParseBtwMessage): /btw <question>, /btw, /btw clear,
+    // /btw_clear, /clear_btw and "/clear btw" — the last one read BEFORE the command rules, where a bare /clear would be
+    // Claude Code's own.
+
+    /// <summary>The longest answer posted, in characters of Claude's Markdown: a runaway answer is cut with a note, never a flood (the Telegram bot's cap).</summary>
+    inline constexpr size_t kBtwAnswerMaxChars = 30'000;
+    /// <summary>The most of the question the answer's second line quotes (its first line, cut).</summary>
+    inline constexpr size_t kBtwQuestionShownChars = 200;
+    /// <summary>The most side questions answered at one time (each may load a whole conversation); one per session keeps its thread in order.</summary>
+    inline constexpr size_t kBtwMaxRunning = 2;
+    /// <summary>The most side questions that wait for their turn; one more is refused (something is stuck).</summary>
+    inline constexpr size_t kBtwMaxWaiting = 16;
+
+    /// <summary>The answer to a bare `/btw`: what it does, how to start over, and how many exchanges the session's btw thread holds.</summary>
+    /// <param name="exchanges">The thread's exchanges now.</param>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the answer cannot be allocated.</exception>
+    inline std::wstring BtwUsageTeamsHtml(size_t exchanges)
+    {
+        std::wstring h = L"☁\uFE0F <b>/btw &lt;question&gt;</b> asks a side question about this session, the way Claude Code's own /btw does: "
+                         L"Claude answers from what the conversation already holds (no tools, nothing added to the session) while the "
+                         L"session keeps working.<br><code>/btw clear</code> starts the btw thread over.<br>";
+        h += exchanges == 0 ? std::wstring{ L"This session's btw thread is empty." } :
+                              L"This session's btw thread holds " + std::to_wstring(exchanges) + (exchanges == 1 ? L" exchange" : L" exchanges") +
+                                  L": each new /btw sees them.";
+        return h;
+    }
+
+    /// <summary>
+    /// A side question's answer as a reply in the thread: Claude's sign (the words are Claude's, §15.2), the header
+    /// ("☁️ /btw · 14:02 · #2"), the question it answers (a thread's reply quotes nothing by itself, and several
+    /// questions may wait), the answer — Claude's Markdown as Teams HTML —, and a last line that says how it was answered
+    /// and what it cost the prompt cache.
+    /// </summary>
+    /// <param name="question">The owner's question (its first line is quoted, cut at kBtwQuestionShownChars).</param>
+    /// <param name="answerMarkdown">The answer (cut here at kBtwAnswerMaxChars, with a note of its full size).</param>
+    /// <param name="fallbackNotice">A refusal fallback's notice (another model answered); "" = none.</param>
+    /// <param name="answeredAtMs">When the answer came (Unix ms; 0 = no clock in the header).</param>
+    /// <param name="number">The exchange's number in the btw thread (1 = the first; shown from 2 on).</param>
+    /// <param name="footer">The last line's words (Msg::BtwFooterText; plain text, escaped here).</param>
+    /// <param name="synthetic">The answer is Claude Code's placeholder, not the model's words: shown, never kept in the thread.</param>
+    /// <returns>Teams HTML, signed.</returns>
+    /// <exception cref="std::bad_alloc">If the reply cannot be allocated.</exception>
+    inline std::wstring BtwAnswerHtml(std::wstring_view question, std::wstring_view answerMarkdown, std::wstring_view fallbackNotice, int64_t answeredAtMs,
+                                      size_t number, std::wstring_view footer, bool synthetic)
+    {
+        std::wstring h = std::wstring{ kSignClaude } + L" ☁\uFE0F <b>/btw</b>";
+        if (answeredAtMs > 0)
+        {
+            // The answer's own time as "now": the clock is "HH:MM" (the reply is posted as it is answered).
+            h += L" · " + Msg::TgEscapeHtml(Msg::TgClockText(answeredAtMs, answeredAtMs));
+        }
+        if (number > 1)
+        {
+            h += L" · #" + std::to_wstring(number);
+        }
+        if (const std::wstring asked = Msg::TgFirstLine(question, kBtwQuestionShownChars); !asked.empty())
+        {
+            h += L"<br><i>“" + Msg::TgEscapeHtml(asked) + L"”</i>";
+        }
+        if (!fallbackNotice.empty())
+        {
+            h += L"<br>⚠\uFE0F " + Msg::TgEscapeHtml(fallbackNotice);
+        }
+        std::wstring body{ answerMarkdown };
+        if (body.size() > kBtwAnswerMaxChars)
+        {
+            // Never inside a surrogate pair (Graph refuses a text that is not valid UTF-16).
+            body = std::wstring{ Msg::detail::TgPrefixUnits(answerMarkdown, kBtwAnswerMaxChars) } + L"\n\n… (cut: the answer was " +
+                   std::to_wstring(answerMarkdown.size()) + L" characters)";
+        }
+        h += L"<br>" + TeamsHtmlFromTelegramHtml(Msg::TgMarkdownToHtml(body));
+        h += L"<br><i>" + Msg::TgEscapeHtml(footer);
+        if (synthetic)
+        {
+            h += L" · Claude Code's placeholder, not kept in the btw thread";
+        }
+        h += L"</i>";
+        return h;
+    }
+
+    /// <summary>The reply when a side question got no answer.</summary>
+    /// <param name="error">Why (plain text; "" reads as "no reason given").</param>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the reply cannot be allocated.</exception>
+    inline std::wstring BtwFailedTeamsHtml(std::wstring_view error)
+    {
+        return L"⚠\uFE0F <code>/btw</code> got no answer: " + Msg::TgEscapeHtml(error.empty() ? std::wstring_view{ L"no reason given" } : error) + L".";
+    }
+
+    /// <summary>The refusal of `/btw` for a session that runs Codex (Claude Code's side question is Claude's alone).</summary>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the reply cannot be allocated.</exception>
+    inline std::wstring BtwNotClaudeTeamsHtml()
+    {
+        return L"☁\uFE0F <code>/btw</code> asks Claude Code about its conversation; this session runs Codex.";
+    }
+
+    /// <summary>The reply to `/btw` for a session that has no conversation yet (nothing to ask about).</summary>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the reply cannot be allocated.</exception>
+    inline std::wstring BtwNoConversationTeamsHtml()
+    {
+        return L"☁\uFE0F There is nothing to ask about yet: this session has no conversation. Send it a message first.";
+    }
+
+    /// <summary>The refusal of one more `/btw` while kBtwMaxWaiting already wait.</summary>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the reply cannot be allocated.</exception>
+    inline std::wstring BtwTooManyTeamsHtml()
+    {
+        return L"☁\uFE0F Too many side questions wait for their answer right now: send <code>/btw</code> again in a minute.";
+    }
+
+    /// <summary>
+    /// The question asked BEFORE a side question that would pay for the whole conversation again (§15.12; the Telegram
+    /// bot's "Ask anyway?"): the session's prompt cache most likely expired. The owner's ✅ on it within 60 s asks anyway
+    /// (a MessageKind::Confirm watch whose payload is BtwConfirmPayload).
+    /// </summary>
+    /// <param name="idleMs">How long ago the session's last request was.</param>
+    /// <param name="contextTokens">The conversation's size in tokens (0 = not known).</param>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the question cannot be allocated.</exception>
+    inline std::wstring BtwColdCacheConfirmHtml(int64_t idleMs, int64_t contextTokens)
+    {
+        std::wstring h = L"☁\uFE0F This session's prompt cache has most likely expired: its last request was " + Msg::TgEscapeHtml(Msg::TgShortSpan(idleMs)) +
+                         L" ago, and Claude Code keeps it an hour. This <code>/btw</code> would pay for the whole conversation again";
+        if (contextTokens > 0)
+        {
+            h += L" (~" + Msg::BtwTokenCount(contextTokens) + L" tokens)";
+        }
+        h += L". React ";
+        h += kEmojiYes;
+        h += L" within 60 s to ask anyway.";
+        return h;
+    }
+
+    /// <summary>The word a side question's confirm carries first in its watch's payload (BtwConfirmPayload): no confirmed ACTION has this word (ConfirmWord).</summary>
+    inline constexpr std::wstring_view kBtwConfirmWord = L"btw";
+
+    /// <summary>A side question that waits for the owner's ✅ (ParseBtwConfirmPayload).</summary>
+    struct BtwConfirm
+    {
+        /// <summary>The owner's reply that asked ("" = not known): its status emoji is set when the question is taken.</summary>
+        std::wstring replyId;
+        /// <summary>The question.</summary>
+        std::wstring question;
+    };
+
+    /// <summary>
+    /// The payload of a cold-cache confirm's watch (Watched::payload): the word "btw", the asking reply's id and the
+    /// question, each after a unit separator (U+001F: no id holds one, and it is dropped from the question).
+    /// </summary>
+    /// <param name="replyId">The owner's reply that asked.</param>
+    /// <param name="question">The question.</param>
+    /// <returns>The payload.</returns>
+    /// <exception cref="std::bad_alloc">If the payload cannot be allocated.</exception>
+    inline std::wstring BtwConfirmPayload(std::wstring_view replyId, std::wstring_view question)
+    {
+        std::wstring p{ kBtwConfirmWord };
+        p.push_back(L'\x1F');
+        for (const wchar_t c : replyId)
+        {
+            if (c != L'\x1F')
+            {
+                p.push_back(c);
+            }
+        }
+        p.push_back(L'\x1F');
+        p.append(question); // the last field: a separator inside it is part of it
+        return p;
+    }
+
+    /// <summary>BtwConfirmPayload's inverse.</summary>
+    /// <param name="payload">A confirm watch's payload.</param>
+    /// <returns>The waiting question; nothing for any other payload (a confirmed action's word, a damaged one, an empty question).</returns>
+    /// <exception cref="std::bad_alloc">If the parts cannot be allocated.</exception>
+    inline std::optional<BtwConfirm> ParseBtwConfirmPayload(std::wstring_view payload)
+    {
+        if (payload.size() <= kBtwConfirmWord.size() || payload.substr(0, kBtwConfirmWord.size()) != kBtwConfirmWord || payload[kBtwConfirmWord.size()] != L'\x1F')
+        {
+            return std::nullopt;
+        }
+        const size_t idFrom = kBtwConfirmWord.size() + 1;
+        const size_t idEnd = payload.find(L'\x1F', idFrom);
+        if (idEnd == std::wstring_view::npos)
+        {
+            return std::nullopt;
+        }
+        BtwConfirm c;
+        c.replyId = std::wstring{ payload.substr(idFrom, idEnd - idFrom) };
+        c.question = std::wstring{ payload.substr(idEnd + 1) };
+        if (c.question.empty())
+        {
+            return std::nullopt;
+        }
+        return c;
     }
 }
