@@ -446,9 +446,10 @@ Favorite / Unfavorite, New Session Here ▸ and Fork session ▸ (Default, `Spec
 presets; a shell tab's Fork session is Windows Terminal's duplicate tab), Restart session, Deactivate ▸ (a mouse
 or pen click on the line itself parks this tab, the same as its Deactivate Tab, unless the tab is already parked;
 resting on it opens the submenu — `AgentWireSubmenuHeaderClick`, AGENT_MANAGER.md *Deactivating sessions*)
-and Close ▸ (Close tabs to the left / right, Other tabs, Of Same Folder, Other of Same Folder, All tabs,
-★ Favorite & Close All Tabs). Their behavior: [AGENT_MANAGER.md](AGENT_MANAGER.md) (*Closing sessions*,
-*Deactivating sessions*). In the Remove-colors mode Change tab color and `openTabColorPicker` are
+and Close ▸ (a click on the line itself closes this tab, the same as Close tab right below it, with the same
+question first — 2026-12-24, NOT BUILT; AGENT_MANAGER.md *Closing sessions* —; resting on it: Close tabs to the
+left / right, Other tabs, Of Same Folder, Other of Same Folder, All tabs, ★ Favorite & Close All Tabs). Their
+behavior: [AGENT_MANAGER.md](AGENT_MANAGER.md) (*Closing sessions*, *Deactivating sessions*). In the Remove-colors mode Change tab color and `openTabColorPicker` are
 disabled on every tab; the color flyout opens with its Custom and Advanced sections expanded
 (`tabColorPickerCustomOpen`, `tabColorPickerAdvancedOpen`). The close button and middle-click close
 follow `showTabCloseButton` and `closeTabOnMiddleClick`.

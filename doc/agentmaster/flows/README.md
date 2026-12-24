@@ -258,7 +258,8 @@ folder with its subfolders, and a tab's right-click menu has the same Filter ›
 side panel's cards on screen (SP-17 phases 10–11, TCM-10; SIDE_PANEL.md §2l; no test written yet) · the session menu
 (a side panel card, a board card, a tree row) reads in the tab menu's order and gains Mark Unread, Open In Explorer and
 Favorite, and a click on Deactivate itself — there and in the tab menu — parks that one tab (SP-02 phases 9–10, TCM-11;
-AGENT_MANAGER.md *The session menu*, *Deactivating sessions*; no test written yet) · a side-panel card's Rename opens a
+AGENT_MANAGER.md *The session menu*, *Deactivating sessions*) · a click on Close itself, in the same menus, closes that
+one tab with Close tab's own question first (SP-02 phase 11, TCM-13; AGENT_MANAGER.md *Closing sessions*) · a side-panel card's Rename opens a
 floating rename card under the card — Enter renames, Esc cancels, a click outside renames — whose rename reaches the tab,
 every window and the Telegram topic; it did nothing visible before (SP-18, SP-K4; SIDE_PANEL.md §2o; no test written yet) ·
 **Rename Automatically** stands right below every menu's Rename (a tab, a side-panel card, a board card, a tree row, a Sessions
@@ -445,6 +446,8 @@ stalled the app's UI thread) — reruns `pqr6`–`pqr8`.
 | TCM-07 | phases 1–4, E1 | `…::test_fork_session_branches_the_conversation`, `…::test_new_session_here_starts_a_fresh_session`, `…::test_fork_on_a_model_and_on_a_specified_model` |
 | TCM-08 | phases 1–2 | `…::test_restart_session_resumes_the_same_conversation` |
 | TCM-09 | phases 1–5 | `…::test_close_tab_asks_and_keeps_the_session`, `…::test_close_other_tabs_asks_once`, `…::test_triage_item_follows_the_state` |
+| TCM-11 | phases 1, 2, 4 (`needs_fix` TCM-F1: a build since 2026-11-14; written 2026-12-24, never run) | `…::test_click_on_deactivate_parks_this_tab` |
+| TCM-13 | phases 1–3, E1; SP-02 phase 11 (`needs_fix` TCM-F2: a build with Close's own click; written 2026-12-24, never run) | `…::test_click_on_close_closes_this_tab`, `test_side_panel.py::test_card_menu_close_line_closes_the_cards_tab` |
 | TAB-01 | phases 1–4, E4, E7, E8 (E8 in the scopes test; phase 4's Shift+Click on the tab: `needs_fix`, a build with TAB-K4's fix) | `test_tab_lifecycle.py::test_deactivate_parks_the_session_and_a_click_wakes_it`, `…::test_a_parked_tab_starts_in_place_and_survives_a_restart`, `…::test_shift_click_on_a_parked_tab_starts_it_in_place` |
 | TAB-02 | phases 1–6, E1, E3; phases 7–8 and E1's idle gate (`needs_fix` TAB-F1: 0.8.1 holds it); phases 9–10 and E1's Waiting-for-you gate (`needs_fix` TAB-F2, NOT BUILT: no build has run them) | `test_tab_lifecycle.py::test_deactivate_scopes`, `…::test_deactivate_all_idle_tabs`, `…::test_deactivate_idle_tabs_asks_which_windows`, `…::test_deactivate_all_waiting_tabs`, `…::test_deactivate_waiting_tabs_asks_which_windows` |
 | TAB-03 | phases 3–5, E1, E5 (phases 1–2: TCM-09's tests) | `test_tab_lifecycle.py::test_unfavorite_and_close`, `…::test_close_of_same_folder_across_windows` |

@@ -187,7 +187,7 @@ restart: `am.claude.seed(settings={...})` before `am.launch(...)` — each claud
 | Object | Reads | Does |
 |---|---|---|
 | `window.tabs` | `titles()`, `items()` (title, selected, index), `selected()`, `find(title)`, `rename_box()` | `select(tab)`, `context_menu(tab)` → Menu, `rename(tab, new)`, `close(tab, answer)`, `deactivate(tab, scope)` (Deactivate ▸ …), `activate(tab)` (Activate Tab), `move_to_new_window(tab)` → MainWindow, `wait_tab / wait_gone / wait_selected`; a tab is a title or a `Tab` from `items()` |
-| `Menu` (`amdriver.ui.menus`) | `names()`, `items()` (name, enabled, is_sub, expanded), `has`, `enabled` | `choose(name)`, `submenu(name)` → Menu, `choose_path("Close", "Close other tabs")`, `close()`; `Menu.open_menus(app)`, `Menu.dismiss_all(app)` |
+| `Menu` (`amdriver.ui.menus`) | `names()`, `items()` (name, enabled, is_sub, expanded), `has`, `enabled` | `choose(name)`, `submenu(name)` → Menu (it rests on the ▸ line), `click_line(name)` (clicks the ▸ line itself: Deactivate parks the tab, Close closes it), `choose_path("Close", "Close other tabs")`, `close()`; `Menu.open_menus(app)`, `Menu.dismiss_all(app)` |
 | `window.manager` | `showing()`, `home_name()`, `columns()` / `cards()` / `card(title)`, `tree_rows()` / `tree_row(label)`, `board_scope()`, `tree_scope()`, `right_pane_texts()` | `open()`, `click_home(count)`, `launch(folder)`, `type_folder`, `clear()`, `show_all()`, `toggle_board_scope()`, `show_tab("Prompt Queue")`, `queue_prompt(text)` (the compose row's Add to queue, confirmed by the engine's `[nav] queue` line — click the session's card first), `activate_all(scope)` (Activate All Tabs (N); `dormant_count()`); a Card: `click`, `double_click`, `right_click` |
 | `window.side_panel` | `cards()` / `card(title)` (title, state word), `titles()`, `count_line()`, `scope()`, `sum_on()`, `dock_side()`, `collapsed()`, `summary_title()` / `summary_texts()`, `filter_chips()` (the chips row's words), `filter_paused()` / `paused_chips()` (the row, or which chips, are switched off), `strip_hidden()` (the collapsed strip hides itself: True while hidden, None while the panel is expanded) | `button(name).click()` ('Sum', 'LOCAL', '⌖', '⇄', '«'), `toggle_scope()`, `set_sum(on)`, `open_launcher()` → LauncherCard (`box`, `folder_list`, `type_folder`, `launch`), `funnel().click()`, `pause_link().click()` (Pause filter / Resume filter), `chip_toggle(kind).click()` (one chip off / on), `collapse()` / `expand()` (the strip's chevron, by its real click), `wait_strip(hidden)` |
 | `window.terminal` | `text()`, `lines()`, `input_box()` (Claude's box and its draft) | `focus()`, `type(text)`, `submit(prompt)`, `wait_input_box()`, `wait_text(regex)` |
@@ -224,7 +224,11 @@ since=mark)`), then the UI.
   `test_tab_lifecycle.py::test_deactivate_all_idle_tabs` + `::test_deactivate_idle_tabs_asks_which_windows`; flows/07
   TAB-02 phases 7–8; 0.8.1 holds it); TAB-F2 = Deactivate ▸ "Deactivate All Waiting-for-you" and its question
   (2026-11-04, `::test_deactivate_all_waiting_tabs` + `::test_deactivate_waiting_tabs_asks_which_windows`; flows/07
-  TAB-02 phases 9–10). An existing test whose exact list the feature extends accepts every form meanwhile
+  TAB-02 phases 9–10); TCM-F1 = a click on the Deactivate ▸ line itself parks the tab (2026-11-14,
+  `test_tab_menu.py::test_click_on_deactivate_parks_this_tab`; flows/23 TCM-11); TCM-F2 = a click on the Close ▸ line
+  itself closes it (2026-12-24, `::test_click_on_close_closes_this_tab` +
+  `test_side_panel.py::test_card_menu_close_line_closes_the_cards_tab`; flows/23 TCM-13, flows/02 SP-02 phase 11; all
+  three written, not run yet). An existing test whose exact list the feature extends accepts every form meanwhile
   (`test_tab_menu.py::test_menu_fits_the_tab`, `DEACTIVATE_IDLE` / `DEACTIVATE_WAITING`;
   `test_tab_lifecycle.py::test_deactivate_all_idle_tabs` reads what follows All Tabs).
 - A new surface: open it in a probe, `python -m amdriver dump --out Z:\e2e\out\dumps\<name>.txt`, read the names and

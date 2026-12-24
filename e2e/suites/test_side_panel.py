@@ -9,7 +9,8 @@ import time
 import pytest
 
 from amdriver import inputs, uia
-from amdriver.session import wait_new_session
+from amdriver.session import wait_new_session, wait_until_no_claude
+from amdriver.ui.dialogs import Dialog
 from amdriver.ui.menus import Menu
 from amdriver.ui.sessions import SEARCH_BOX
 from amdriver.ui.sidepanel import HEADER_ORDER, MORE_ITEM_IDS, MORE_ITEM_ORDER, ORDER_TOKENS, SETTINGS_TAB_NAMES
@@ -163,6 +164,35 @@ def test_card_menu_keeps_the_peek(am, s2):
     w.terminal.focus()
     wait_until(lambda: panel.summary_title() == "t1", 10, what="the peek ended by a click into the terminal",
                describe=panel.summary_texts)
+
+
+@pytest.mark.p1
+@pytest.mark.flow("SP-02")
+@pytest.mark.needs_fix("TCM-F2")
+def test_card_menu_close_line_closes_the_cards_tab(am, s2):
+    """SP-02 phase 11: a click on the Close line of a card's menu closes THAT card's tab, like its Close Tab — the same
+    question first — and leaves the tab on screen (t1) alone.
+
+    No published release holds the line's own click (2026-12-24): needs_fix("TCM-F2").
+
+    Args:
+        am: The app.
+        s2: F-S2 (t1 and t2 in one window).
+    """
+    a, b = s2
+    w = am.window
+    a.select()
+    mark = am.profile.hooks.mark()
+    before = Menu.open_hwnds(am)
+    w.side_panel.card("t2").right_click()
+    Menu.wait_new(am, before).click_line("Close")
+    Dialog.wait(am, title="Close session?").press("Close")
+    w.tabs.wait_gone("t2")
+    am.profile.hooks.wait(rf"\[nav\] session menu: the Close line's own click {b.short}", since=mark)
+    am.profile.hooks.wait(rf"\[nav\] session-menu close this {b.short}", since=mark)
+    wait_until_no_claude(am, b)
+    assert w.tabs.selected().title == "t1" and a.running()
+    assert am.profile.session(b.id) is not None  # kept, resumable from Sessions
 
 
 @pytest.mark.p1

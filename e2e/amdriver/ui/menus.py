@@ -292,6 +292,37 @@ class Menu:
         if wait_close:
             wait_until(lambda: not Menu.open_hwnds(self.app), 5.0, interval_s=0.1, what="the menus to close")
 
+    def click_line(self, name: str, wait_close: bool = True) -> None:
+        """Click a ▸ line ITSELF, at once. Three lines answer it with a command of their own, in the tab menu and in the
+        session menu: Deactivate (parks the tab), Close (closes it) and the Filter menu's Folder; the whole menu closes.
+        Any other ▸ line only opens its submenu.
+
+        The pointer rests on the line for inputs.DWELL_S before the press, well under the menu delay that opens a
+        submenu by itself, so a submenu that shows afterwards came from the click.
+
+        ⚠ Use submenu() to open a submenu: a click on Close closes the tab.
+
+        Args:
+            name: The line's text.
+            wait_close: Wait until every menu closed. False for a line whose click is expected to run nothing (a parked
+                tab's Deactivate): its submenu then opens, and the caller dismisses it.
+        Returns:
+            None.
+        Raises:
+            LookupError: When it is not shown.
+            AssertionError: When it is not a ▸ line (use choose()) or is disabled.
+            WaitTimeout: When the menus stayed open: the click opened the submenu only (a build without the line's own
+                click).
+        """
+        it = self.item(name, stable=True)
+        if not it.is_sub:
+            raise AssertionError(f"{name!r} has no submenu: use choose({name!r})")
+        if not it.enabled:
+            raise AssertionError(f"menu line {name!r} is disabled")
+        it.el.click()
+        if wait_close:
+            wait_until(lambda: not Menu.open_hwnds(self.app), 5.0, interval_s=0.1, what="the menus to close")
+
     def submenu(self, name: str, timeout_s: float = 4.0) -> "Menu":
         """Open a submenu by hovering its item (UI Automation's Expand if hovering does not open it).
 

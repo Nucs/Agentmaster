@@ -37,7 +37,7 @@
 #include "AgentMaster/SessionRegistry.h"
 #include "AgentMaster/SessionStore.h" // IsSessionFavorite — the session menu's Favorite / Unfavorite label (2026-11-14)
 #include "AgentMaster/SessionTitler.h" // AiRetitleInProgress — the session menu's Rename Automatically is grayed while one runs (AI_TITLES.md §13)
-#include "AgentMenuHeaderClick.h" // AgentWireSubmenuHeaderClick — the session menu's Deactivate ▸ answers a click on itself (2026-11-14)
+#include "AgentMenuHeaderClick.h" // AgentWireSubmenuHeaderClick — the session menu's Deactivate ▸ (2026-11-14) and Close ▸ (2026-12-24) answer a click on themselves
 #include "AgentMaster/Engine.h" // RecoverableWindows (the "Reopen Windows (N)" recover button)
 #include "AgentMaster/ProcessInspect.h" // ReadTranscriptInfo (read-only Auto Testing of an external) + BringClaudeWindowToFront (EXTERNAL menu)
 #include "AgentMaster/TranscriptStore.h" // ReadTranscriptQuickFacts — resolve a launch-box session id's cwd
@@ -2783,7 +2783,48 @@ namespace winrt::TerminalApp::implementation
             menu.Items().Append(deactivateLine);
         }
         // Close ▸ — always offered, as before: closing is the one verb every session menu has.
-        menu.Items().Append(_MakeSessionScopeSubmenu(SessionMenuVerb::Close, id, cwd, dormant, spot));
+        auto closeLine = _MakeSessionScopeSubmenu(SessionMenuVerb::Close, id, cwd, dormant, spot);
+        // Agentmaster (2026-12-24 — the user's "in menu context, side menu, or really any context, if I click on right click and
+        // I deactivate, by clicking on deactivate, it works and it doesn't just open a submenu. I want the same for close tab"):
+        // the Deactivate line's rule for Close. A mouse or pen CLICK on the line itself closes THIS session's tab — the very
+        // action of its "Close Tab" (SessionMenuScope::ThisTab, which the page runs in the window that hosts the tab) — so it
+        // asks first exactly where that item asks. Deferred one tick like that item: the closing menu hands the keyboard back
+        // to its target first, and the confirm must not lose its focus to that hand-back. Always clickable, a dormant session
+        // included: "Close Tab" is never grayed. Resting on the line, the keyboard and a finger's tap still open the submenu.
+        // Its first line is that "Close Tab", so no twin is named (AgentMenuHeaderClick.h).
+        AgentWireSubmenuHeaderClick(
+            closeLine,
+            menu,
+            nullptr,
+            [weak, disp, id]() {
+                auto act = [weak, id]() {
+                    // Contained: a dispatcher callback must never let an exception out (Rule #18: logged, nothing closes).
+                    try
+                    {
+                        if (const auto self = weak.get(); self && self->_sessionMenuScopeHandler)
+                        {
+                            // The click's own line in the trail (the close's own lines follow it): a click on the line and a
+                            // pick of "Close Tab" read apart.
+                            ::Agentmaster::LogNav(L"session menu: the Close line's own click " + ::Agentmaster::ShortId(id));
+                            self->_sessionMenuScopeHandler(winrt::hstring{ id }, SessionMenuVerb::Close, SessionMenuScope::ThisTab);
+                        }
+                    }
+                    catch (...)
+                    {
+                        AgentLogCaughtException(L"session menu: the Close line's click");
+                    }
+                };
+                if (disp)
+                {
+                    disp.TryEnqueue(act);
+                }
+                else
+                {
+                    act();
+                }
+            },
+            L"session menu: the Close line");
+        menu.Items().Append(closeLine);
     }
 
     // Agentmaster (session menu "Deactivate ▸" / "Close ▸"): one of the two submenus — the contract is in the header.
@@ -2805,10 +2846,10 @@ namespace winrt::TerminalApp::implementation
         headerGlyph.FontFamily(FontFamily{ L"Segoe Fluent Icons" });
         headerGlyph.Glyph(close ? L"\xE711" : L"\xE708"); // Close (the X) / QuietHours (the moon) — the WT tab menu's two headers
         sub.Icon(headerGlyph);
-        // The Deactivate line answers a click on itself (2026-11-14; wired by _PopulateSessionMenu through
-        // AgentWireSubmenuHeaderClick) — except for a session that is already dormant, whose "Deactivate Tab" is grayed: the
-        // tip says which, so the line never promises a click that does nothing.
-        AgentSetTip(sub, close           ? L"Close this session's tab, the tabs around it in the window that hosts it, or every session that shares its folder. Closed sessions stay in Sessions and can be resumed anytime; the conversation on disk is never deleted." :
+        // Both lines answer a click on themselves (Deactivate since 2026-11-14, Close since 2026-12-24; wired by
+        // _PopulateSessionMenu through AgentWireSubmenuHeaderClick) — except Deactivate's for a session that is already
+        // dormant, whose "Deactivate Tab" is grayed: the tip says which, so the line never promises a click that does nothing.
+        AgentSetTip(sub, close           ? L"Click: close THIS session's tab (the same as Close Tab: it asks first, unless Confirm before closing is off in Settings). Rest on the line, or press \x2192, to close other tabs: the tabs around it in the window that hosts it, or every session that shares its folder. Closed sessions stay in Sessions and can be resumed anytime; the conversation on disk is never deleted." :
                          sessionDormant ? L"Park session tabs in the dormant waiting-for-focus state a freshly reopened window's tabs sit in \x2014 the agent process shuts down, the tab stays where it is, and focusing or activating it resumes the conversation. Nothing asks first. (This session is already parked: rest on the line for the other tabs.)" :
                                           L"Click: park THIS session's tab now (the same as Deactivate Tab; a running turn is cut off). Rest on the line, or press \x2192, for the other tabs: park session tabs in the dormant waiting-for-focus state a freshly reopened window's tabs sit in \x2014 the agent process shuts down, the tab stays where it is, and focusing or activating it resumes the conversation. Nothing asks first.");
 

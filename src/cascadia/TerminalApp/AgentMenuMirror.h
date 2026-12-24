@@ -31,7 +31,7 @@
 
 #include "AgentAutomation.h" // AgentSetAutomationId / AgentSetItemStatus / AgentSetAccessibleName: the copy keeps the e2e and screen-reader facts
 #include "AgentCatchLog.h" // AgentLogCaughtException: every contained failure in hooks.log (Rule #18)
-#include "AgentMenuHeaderClick.h" // AgentIsSubmenuHeaderClickable / AgentWireSubmenuHeaderClick: a clickable submenu line stays clickable
+#include "AgentMenuHeaderClick.h" // AgentSubmenuHeaderClickTwin / AgentWireSubmenuHeaderClick: a clickable submenu line stays clickable
 #include "AgentTipHelpers.h" // AgentSetTip / agent_tip_details::TipTextOf: the copy's tooltips, islands-safe
 
 namespace winrt::TerminalApp::implementation
@@ -161,27 +161,6 @@ namespace winrt::TerminalApp::implementation
             to.IsEnabled(from.IsEnabled());
         }
 
-        // The first line of `line`'s submenu a user could pick: the first VISIBLE item (a check-mark line included),
-        // separators and submenu lines skipped. It is the twin a clickable submenu line's copy clicks
-        // (AgentIsSubmenuHeaderClickable's rule).
-        //   line    - the source submenu line.
-        //   returns - that item, or null when the submenu has none.
-        //   throws  - what a XAML collection read throws (winrt::hresult_error); the copy's builder contains it.
-        inline winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem FirstVisibleItem(const winrt::Windows::UI::Xaml::Controls::MenuFlyoutSubItem& line)
-        {
-            for (const auto& child : line.Items())
-            {
-                if (child && child.Visibility() == winrt::Windows::UI::Xaml::Visibility::Visible)
-                {
-                    if (const auto item = child.try_as<winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem>())
-                    {
-                        return item;
-                    }
-                }
-            }
-            return nullptr;
-        }
-
         // Fill a copied pickable line (a plain item or a check-mark line) from its source: its words, its icon, its accelerator
         // words (the dim right-hand column: a Filter line's folder path, a fork family's size), the shared facts, and its
         // click, which reports the SOURCE to `onPick`. The click holds the source WEAKLY (the tab owns it; a tab closed while
@@ -224,9 +203,10 @@ namespace winrt::TerminalApp::implementation
 
         // Copy the source lines into `target`, recursively. A HIDDEN line is left out (it takes no room in the source either),
         // and a separator is a new separator. A submenu line is a new submenu line holding copies of its lines; one that
-        // answers a click on itself (AgentIsSubmenuHeaderClickable: Deactivate ▸, the Filter menu's Folder ▸) gets the same
-        // click on its copy, which picks the source's first visible line, grayed while that line is. A check-mark line is a
-        // new check-mark line with the source's check. Any other item is a plain item; any other kind of line is left out.
+        // answers a click on itself (Deactivate ▸, Close ▸, the Filter menu's Folder ▸) gets the same click on its copy, which
+        // picks the source line's twin (AgentSubmenuHeaderClickTwin: "Deactivate Tab", "Close tab", the whole folder), and
+        // only while that twin is enabled. A check-mark line is a new check-mark line with the source's check. Any other item
+        // is a plain item; any other kind of line is left out.
         //   source   - the source lines (a menu's or a submenu line's Items).
         //   target   - the copy's lines to append to.
         //   copyRoot - the copy's root menu: a clickable submenu line hides it at its click (held weakly by the wiring).
@@ -267,28 +247,28 @@ namespace winrt::TerminalApp::implementation
                     }
                     CopyLineFacts(sub, copy);
                     MirrorItems(sub.Items(), copy.Items(), copyRoot, onPick, depth + 1);
-                    if (AgentIsSubmenuHeaderClickable(sub))
+                    // The click on the line itself, where the source answers one. No twin (a plain submenu line, or one whose
+                    // twin is gone) leaves the copy a plain submenu line: ⚠ never a guess at another line, since the first
+                    // line of the tab menu's Close ▸ closes OTHER tabs.
+                    if (const auto twin = AgentSubmenuHeaderClickTwin(sub))
                     {
-                        if (const auto twin = FirstVisibleItem(sub))
-                        {
-                            const auto weakTwin = winrt::make_weak(twin);
-                            AgentWireSubmenuHeaderClick(
-                                copy,
-                                copyRoot,
-                                [weakTwin]() {
-                                    // Read at each press, like the source line's own gate: "Deactivate Tab" is grayed for a
-                                    // session that is already parked.
-                                    const auto t = weakTwin.get();
-                                    return t && t.IsEnabled();
-                                },
-                                [weakTwin, onPick]() {
-                                    if (const auto t = weakTwin.get(); t && onPick)
-                                    {
-                                        onPick(t);
-                                    }
-                                },
-                                L"menu copy: a clickable submenu line");
-                        }
+                        const auto weakTwin = winrt::make_weak(twin);
+                        AgentWireSubmenuHeaderClick(
+                            copy,
+                            copyRoot,
+                            [weakTwin]() {
+                                // Read at each press, like the source line's own gate: "Deactivate Tab" is grayed for a
+                                // session that is already parked.
+                                const auto t = weakTwin.get();
+                                return t && t.IsEnabled();
+                            },
+                            [weakTwin, onPick]() {
+                                if (const auto t = weakTwin.get(); t && onPick)
+                                {
+                                    onPick(t);
+                                }
+                            },
+                            L"menu copy: a clickable submenu line"); // no twin named for the copy: a copy is never copied
                     }
                     target.Append(copy);
                     continue;

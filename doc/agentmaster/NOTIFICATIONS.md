@@ -753,10 +753,13 @@ winrt::hresult_error hr=0x8000FFFF msg="Cannot change XamlRoot when it is alread
 2. `AgentMirrorMenu` copies it into NEW elements, line by line: the words, icons (FontIcon / SymbolIcon / BitmapIcon, their
    own color where set), the enabled state, check marks, separators, submenus, the accelerator column (a Filter line's
    folder), the tooltips (through the islands-safe `AgentSetTip`: the copy is rebuilt at every right click), the
-   AutomationIds and item status. Hidden lines are left out. The two submenu lines that also act on a click on themselves
-   (Deactivate ▸ and the Filter menu's Folder ▸, marked by `AgentWireSubmenuHeaderClick`:
-   `AgentIsSubmenuHeaderClickable`) get the same click on the copy, which picks their first visible line, exactly what
-   their own click does. Deactivate's is grayed while its "Deactivate Tab" is.
+   AutomationIds and item status. Hidden lines are left out. The submenu lines that also act on a click on themselves
+   (Deactivate ▸, the Filter menu's Folder ▸ and, since 2026-12-24, Close ▸; marked by `AgentWireSubmenuHeaderClick`)
+   get the same click on the copy. The copy cannot reach the original click, so it runs the line's TWIN, the ordinary
+   line that does the same (`AgentSubmenuHeaderClickTwin`): the one the wiring names, else the submenu's first visible
+   line (Deactivate Tab, the whole folder). ⚠ The tab menu's Close ▸ names "Close tab", the item right below it: its
+   submenu's first line is "Close tabs to the left". A twin that is gone leaves a plain submenu line, never another
+   line's action; a grayed one turns the copy's click off (Deactivate Tab on a parked tab).
 3. The copy gets the card's root and `ShouldConstrainToRootBounds(false)` (the menu is far taller than the card), and opens
    at the right click's point. Its clock pause and the card side stay as before (`menuOpen`).
 4. A pick only RECORDS the tab line it stands for. After the copy's `Closed`, one dispatcher tick later,
@@ -827,7 +830,8 @@ a pick `…: "<line>" picked (the window to the front, the tab revealed)` and `�
   line 3 and the prompt with the summary off, the sound switch, removed once read, a click jumping to the tab); the card
   window on a real desktop (placement at the new width, the live icon, the 25 s and the hover
   pause, three at once, the line, ✕, the click); the right click's copy (every line of the tab's menu with its icons, the
-  Filter and model submenus, a Deactivate ▸ click, a pick bringing the window forward with the tab revealed, Rename / Set
+  Filter and model submenus, a Deactivate ▸ click, a Close ▸ click ("Close session?" for that tab, never its left
+  neighbors), a pick bringing the window forward with the tab revealed, Rename / Set
   Note / Tags opening at the tab, a Restart question in the window, the tab's own right click unchanged afterwards); the
   silent notification in the notification center and its click bringing the card back, the route under Do not disturb and a
   full-screen app, the sound, the removal on read, Narrator's announcement, the Windows style's picture through

@@ -119,12 +119,17 @@ click back into the terminal; double-click jumps to a card's tab.
    selected). *Expect:* B's tab ring flashes until B's tab is visited. *Check:* [LOG] `[nav] mark-unread <B8>`. *Do:*
    **Open In Explorer**. *Expect:* File Explorer on B's folder (`[nav] open-path`). *Do:* **Favorite**. *Expect:* B's tab
    wears the crown; the card menu now reads **Unfavorite**. *Check:* [LOG] `[nav] favorite <B8> on`.
-10. **Deactivate's own click** (2026-11-14, NOT BUILT). *Do:* right-click B's card (B running), click **Deactivate**
+10. **Deactivate's own click** (2026-11-14). *Do:* right-click B's card (B running), click **Deactivate**
     at once (no rest). *Expect:* the menu closes and B parks, exactly as Deactivate Tab parks it (no question; the
     running turn is cut off). *Check:* [LOG] `[nav] session menu: the Deactivate line's own click <B8>`, then `[nav]
     session-menu deactivate this <B8>` and `deactivate-begin scope=this` / `deactivate-done … parked=1`. *Do:* right-click
     the parked B, click Deactivate. *Expect:* nothing parks (Deactivate Tab is grayed); resting on the line opens the
     submenu.
+11. **Close's own click** (2026-12-24, NOT BUILT). *Do:* right-click B's card (A's tab on screen), click **Close** at once
+    (no rest). *Expect:* the menu closes and "Close session?" asks about B, exactly as Close Tab does; Close closes B's tab
+    and leaves A's alone. *Check:* [LOG] `[nav] session menu: the Close line's own click <B8>`, then `[nav] session-menu
+    close this <B8>` and `close-begin` … `close-done`. *Do:* the same on a parked session's card. *Expect:* the same (Close
+    Tab is never grayed). Resting on the line opens the submenu.
 
 **Edge cases**
 - **E1 On the Agent Manager page** a card click also scrolls the tab strip to that session's tab (even a
@@ -167,11 +172,12 @@ click back into the terminal; double-click jumps to a card's tab.
 - **E12 Another window's session** (GLOBAL, phases 9–10; NOT BUILT) → Mark Unread flashes the ring of B's tab IN ITS
   window (`[nav] mark-unread <B8> -> handed to the window that hosts its tab`, then that window's `[nav] remote
   session-action markunread <B8>`); Favorite repaints that window's crown at once (`remote session-action
-  refresh-favorite`); Deactivate's click parks the tab there (E5's hand-over).
-- **E13 The board card and the tree row** (phases 9–10) → the same menu, the same order and the same click (no Pin to
+  refresh-favorite`); Deactivate's click parks the tab there (E5's hand-over), and Close's click brings that window to the
+  front to ask, like its Close Tab.
+- **E13 The board card and the tree row** (phases 9–11) → the same menu, the same order and the same click (no Pin to
   Top, no Filter: those two are the side panel's own).
-- **E14 Deactivate on a touch screen, or with the keyboard** → a tap, Enter, Space or → opens the submenu; nothing
-  parks until Deactivate Tab is picked.
+- **E14 Deactivate or Close on a touch screen, or with the keyboard** → a tap, Enter, Space or → opens the submenu;
+  nothing parks or closes until an item is picked.
 - **E15 The selection ring and the hover** (2026-12-01, NOT BUILT; SIDE_PANEL.md §2u) → hovering another card shows its
   half-strength state-color line, as before; hovering the selected card keeps its soft-white ring; when the selection
   moves (a click, a tab switch), no card changes size and the list does not move. The AI view's result cards and a

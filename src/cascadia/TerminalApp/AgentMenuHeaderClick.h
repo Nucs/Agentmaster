@@ -7,7 +7,11 @@
 //   - the session menu's "Deactivate ▸" (a side panel card, a board card, a tree row; AGENT_MANAGER.md *Deactivating
 //     sessions*) and the tab menu's "Deactivate ▸" (TAB_STRIP.md *The tab menu*): the click parks that one tab, the same
 //     as the submenu's "Deactivate Tab" (the user's request of 2026-11-14: "Deactivate-> should be clickable and not
-//     only open menu. same as deactivate this tab", and their pick "Everywhere, tab strip too").
+//     only open menu. same as deactivate this tab", and their pick "Everywhere, tab strip too");
+//   - the "Close ▸" right below it in the same two menus (AGENT_MANAGER.md *Closing sessions*): the click closes that one
+//     tab, the same as "Close Tab" — inside the submenu in the session menu, right below the line in the tab menu —, so it
+//     asks first where that item asks (the user's request of 2026-12-24: "in menu context, side menu, or really any
+//     context, … I want the same for close tab").
 // Header-only, UI thread only. Relies on the TerminalApp pch for the winrt XAML and input headers (the AgentTipHelpers.h
 // idiom).
 //
@@ -22,9 +26,10 @@
 //     too) does not click either. NOT a lost capture: an item that captured the pointer would lose the capture as it
 //     handles the release — before our release handler — and a disarm there would eat every click.
 // What stays the item's own: RESTING on the line (its hover delay opens the submenu), the KEYBOARD (Enter, Space and →
-// open the submenu, whose lines include the click's own action) and a finger's TAP (a finger cannot hover, so the tap is
-// its only way into the submenu: a touch press never arms).
-// A wired line is MARKED (AgentSubmenuHeaderClickProperty), so a copy of its menu shown in another window — the
+// open the submenu) and a finger's TAP (a finger cannot hover, so the tap is its only way into the submenu: a touch press
+// never arms). Both still reach the click's action through its TWIN, an ordinary line of the same menu: the submenu's
+// first line, or the line the wiring names (the tab menu's "Close tab", right below its "Close ▸").
+// A wired line is MARKED with that twin (AgentSubmenuHeaderClickMark), so a copy of its menu shown in another window — the
 // notification card's right click, AgentMenuMirror.h — can wire its own copy of the line the same way.
 #pragma once
 
@@ -40,44 +45,91 @@
 
 #include "AgentCatchLog.h" // AgentLogCaughtException — a contained failure stays diagnosable in hooks.log (Rule #18)
 
-// The mark AgentWireSubmenuHeaderClick puts on every line it wires: true = "a click on this line itself does something".
-// Read by the notification card's menu copy (AgentMenuMirror.h), which cannot reach the original line's click (it lives in
-// the four handlers' closures) and wires its copy to the line's twin instead (AgentIsSubmenuHeaderClickable). Registered
-// ONCE per process (a thread-safe function-local static, AgentTipHelpers.h's recipe; the "Agentmaster*" name cannot collide
-// with anything the framework registers). A plain property-store value: setting it creates no framework-side registration,
-// and it is released with the line.
+// The mark AgentWireSubmenuHeaderClick puts on every line it wires: "a click on this line itself does something", and which
+// ordinary menu line does the SAME thing — the line's TWIN. The original click cannot be read back (it lives in the four
+// handlers' closures), so a copy of the menu (AgentMenuMirror.h) runs the twin instead (AgentSubmenuHeaderClickTwin).
+// An opaque object, never the twin element itself as the property's value: XAML then never meets one line of a menu as
+// another line's property value. It is the recipe of WinUI's own ItemsRepeater, which keeps its per-element
+// VirtualizationInfo in an attached property this way.
+struct AgentSubmenuHeaderClickMark : winrt::implements<AgentSubmenuHeaderClickMark, winrt::Windows::Foundation::IInspectable>
+{
+    // Record the twin named at the wiring.
+    //   named  - that line; null = none was named (the submenu's first visible line is the twin then).
+    //   throws - what taking a weak reference to a live element throws (winrt::hresult_error); the wiring's caller
+    //            contains it.
+    explicit AgentSubmenuHeaderClickMark(const winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem& named) :
+        hasNamedTwin{ named != nullptr },
+        namedTwin{ winrt::make_weak(named) }
+    {
+    }
+
+    // Whether the wiring named a twin. Kept apart from the reference, so a named twin that is GONE is never mistaken for
+    // "none named": falling back to the first line then would run another action (AgentSubmenuHeaderClickTwin).
+    const bool hasNamedTwin;
+    // The named twin, held WEAKLY (null when none was named): the menu owns its lines, and a strong reference here could
+    // close a cycle through the twin's own handlers, which C++/WinRT never frees.
+    const winrt::weak_ref<winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem> namedTwin;
+};
+
+// The attached property that holds a wired line's AgentSubmenuHeaderClickMark; null (its default) on every other line.
+// Registered ONCE per process (a thread-safe function-local static, AgentTipHelpers.h's recipe; the "Agentmaster*" name
+// cannot collide with anything the framework registers). A plain property-store value: setting it creates no framework-side
+// registration, and it is released with the line.
+// ⚠ Nothing but AgentWireSubmenuHeaderClick may set it: a reader takes the value for an AgentSubmenuHeaderClickMark without
+// a check.
 //   returns - the attached property. Throws what DependencyProperty::RegisterAttached throws (winrt::hresult_error) on the
 //             first call only; every caller sits on a contained path.
 inline winrt::Windows::UI::Xaml::DependencyProperty AgentSubmenuHeaderClickProperty()
 {
     static const auto prop = winrt::Windows::UI::Xaml::DependencyProperty::RegisterAttached(
         L"AgentmasterSubmenuHeaderClick",
-        winrt::xaml_typename<bool>(),
+        winrt::xaml_typename<winrt::Windows::Foundation::IInspectable>(),
         winrt::xaml_typename<winrt::Windows::UI::Xaml::FrameworkElement>(),
-        winrt::Windows::UI::Xaml::PropertyMetadata{ winrt::box_value(false) });
+        winrt::Windows::UI::Xaml::PropertyMetadata{ nullptr });
     return prop;
 }
 
-// Whether `line` answers a click on itself, i.e. AgentWireSubmenuHeaderClick wired it.
-// ⚠ A COPY of the line (AgentMenuMirror.h) clicks the line's FIRST VISIBLE submenu line, because the original click's
-// action cannot be read back. That is the click's action for every line wired today: the Filter menu's Folder line picks
-// what its first line picks ("whose first line is this very pick"), and both Deactivate ▸ lines park the tab, like their
-// first line "Deactivate Tab". A new caller whose click differs from its first line must keep that true, or teach
-// AgentMenuMirror.h its own twin.
+// The ordinary line of the menu whose click does what a click on `line` itself does: what a COPY of the menu
+// (AgentMenuMirror.h) runs for a click on its copy of `line`. It is the twin named at the wiring (the tab menu's "Close ▸"
+// names "Close tab"); with none named, the submenu's first VISIBLE item (a check-mark line included; separators and submenu
+// lines skipped), which is the click's own action for every line wired without a name: "Deactivate Tab", "Close Tab", the
+// Filter menu's whole working folder.
 //   line    - the submenu line; null allowed.
-//   returns - true for a wired line; false otherwise, and when the read fails (logged: the copy then keeps a plain
-//             submenu line, whose submenu still holds the action). Throws nothing.
-inline bool AgentIsSubmenuHeaderClickable(const winrt::Windows::UI::Xaml::Controls::MenuFlyoutSubItem& line) noexcept
+//   returns - that line. Null for a line nobody wired, for a submenu with no visible item, for a named twin that is gone,
+//             and when a read failed (logged): the copy must then keep a plain submenu line. ⚠ A named twin that is gone
+//             never falls back to the first line, which does something else ("Close tabs to the left"). Throws nothing.
+inline winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem AgentSubmenuHeaderClickTwin(const winrt::Windows::UI::Xaml::Controls::MenuFlyoutSubItem& line) noexcept
 {
     try
     {
-        return line && winrt::unbox_value_or<bool>(line.GetValue(AgentSubmenuHeaderClickProperty()), false);
+        // `value` keeps the mark alive while it is read below.
+        const auto value = line ? line.GetValue(AgentSubmenuHeaderClickProperty()) : nullptr;
+        if (!value)
+        {
+            return nullptr;
+        }
+        const auto mark = winrt::get_self<AgentSubmenuHeaderClickMark>(value);
+        if (mark->hasNamedTwin)
+        {
+            return mark->namedTwin.get();
+        }
+        for (const auto& child : line.Items())
+        {
+            if (child && child.Visibility() == winrt::Windows::UI::Xaml::Visibility::Visible)
+            {
+                if (const auto item = child.try_as<winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem>())
+                {
+                    return item;
+                }
+            }
+        }
+        return nullptr;
     }
     catch (...)
     {
-        // Rule #18. Recovery: "not clickable" — the copied line opens its submenu, which holds the same action.
-        ::Agentmaster::AgentLogCaughtException(L"AgentIsSubmenuHeaderClickable");
-        return false;
+        // Rule #18. Recovery: "no twin" — the copied line only opens its submenu, like a plain one.
+        ::Agentmaster::AgentLogCaughtException(L"AgentSubmenuHeaderClickTwin");
+        return nullptr;
     }
 }
 
@@ -94,14 +146,19 @@ inline bool AgentIsSubmenuHeaderClickable(const winrt::Windows::UI::Xaml::Contro
 //                tick (every caller does, as its menu items do). A throw is contained and logged.
 //   logContext - the line's name for the [exc] lines a contained failure writes (a static string, e.g. "tab menu: the
 //                Deactivate line"; never null).
-// Returns nothing. Throws what registering the four handlers throws (winrt::hresult_error, std::bad_alloc); the caller's
-// menu build contains it. The handlers capture the flag, the two functions, the weak menu and the context — never `line`
-// (each handler reads it as its sender) — so they can never keep the line or the menu alive.
+//   twin       - the ordinary line of the same menu whose click does exactly what `onClick` does; a copy of the menu runs
+//                it for a click on its copy of `line` (AgentSubmenuHeaderClickTwin). Held weakly. Null (the default) = the
+//                submenu's first visible line is that twin. ⚠ Name it whenever that first line does something ELSE, or the
+//                copy runs the wrong one: the tab menu's "Close ▸" starts with "Close tabs to the left".
+// Returns nothing. Throws what marking the line and registering the four handlers throws (winrt::hresult_error,
+// std::bad_alloc); the caller's menu build contains it. The handlers capture the flag, the two functions, the weak menu and
+// the context — never `line` (each handler reads it as its sender) — so they can never keep the line or the menu alive.
 inline void AgentWireSubmenuHeaderClick(const winrt::Windows::UI::Xaml::Controls::MenuFlyoutSubItem& line,
                                         const winrt::Windows::UI::Xaml::Controls::MenuFlyout& rootMenu,
                                         std::function<bool()> canClick,
                                         std::function<void()> onClick,
-                                        const wchar_t* logContext)
+                                        const wchar_t* logContext,
+                                        const winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem& twin = nullptr)
 {
     using winrt::Windows::Foundation::IInspectable;
     using winrt::Windows::UI::Xaml::FrameworkElement;
@@ -112,8 +169,9 @@ inline void AgentWireSubmenuHeaderClick(const winrt::Windows::UI::Xaml::Controls
     const auto armed = std::make_shared<bool>(false);
     const auto weakMenu = winrt::make_weak(rootMenu);
 
-    // The mark first (AgentIsSubmenuHeaderClickable): a copy of this menu in another window wires its own copy of the line.
-    line.SetValue(AgentSubmenuHeaderClickProperty(), winrt::box_value(true));
+    // The mark first (AgentSubmenuHeaderClickTwin reads it): a copy of this menu in another window wires its own copy of the
+    // line to the twin.
+    line.SetValue(AgentSubmenuHeaderClickProperty(), winrt::make<AgentSubmenuHeaderClickMark>(twin));
 
     // THE PRESS: decides afresh whether this press may click.
     line.AddHandler(

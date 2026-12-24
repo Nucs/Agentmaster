@@ -11,7 +11,7 @@
 #include "AgentCopyActions.h" // Agentmaster: kTranscriptCopyMenu — the shared Copy ▸ Transcript submenu (its levels, tooltips and codes)
 #include "AgentModelMenu.h" // Agentmaster (launch-model picker): AgentFillModelPickItems — the shared "New Session Here ▸ <model>" submenu recipe
 #include "AgentPanelFocus.h" // Agentmaster (TCM-K2): AgentFocusInOpenPopup — the context menu's Closed hand-back stands aside for a panel a menu item opened
-#include "AgentMenuHeaderClick.h" // Agentmaster (2026-11-14): AgentWireSubmenuHeaderClick — a click on the "Deactivate" line itself parks this tab
+#include "AgentMenuHeaderClick.h" // Agentmaster (2026-11-14): AgentWireSubmenuHeaderClick — a click on the "Deactivate" line itself parks this tab, one on the "Close" line closes it (2026-12-24)
 #include "AgentAutomation.h" // Agentmaster (accessibility, E2E_TESTING.md §6.3): the tab item's AutomationId + ItemStatus (SetAgentAutomationSession)
 #include "AgentCatchLog.h" // Agentmaster: AgentLogCaughtException — _UpdateAgentItemStatus never lets an exception out of a XAML event handler
 #include "Utils.h"
@@ -2339,6 +2339,55 @@ namespace winrt::TerminalApp::implementation
         flyout.Items().Append(_closeSubMenu);
 
         flyout.Items().Append(_closeTabMenuItem);
+
+        // Agentmaster (2026-12-24 — the user's "in menu context, side menu, or really any context, if I click on right click and
+        // I deactivate, by clicking on deactivate, it works and it doesn't just open a submenu. I want the same for close tab"):
+        // the Deactivate line's rule for Close. A mouse or pen CLICK on the "Close" line itself closes THIS tab — the very
+        // action of "Close tab" right below it (CloseRequested -> the page's _HandleCloseTabRequested) — so it asks first
+        // exactly where that item asks. Resting on the line, the keyboard and a finger's tap still open the submenu
+        // (AgentWireSubmenuHeaderClick, AgentMenuHeaderClick.h: a MenuFlyoutSubItem raises no Click).
+        //   - canClick: "Close tab" is enabled. Nothing grays it today; should something, the line follows it.
+        //   - the raise waits one dispatcher tick: the close opens a dialog or takes the tab out of the strip, neither of
+        //     which may happen inside the release's input handler. Contained: an exception escaping a dispatcher callback
+        //     would end the process for a menu click (Rule #18: logged, nothing closes).
+        //   - the twin: "Close tab" is named, because this submenu's first line closes OTHER tabs ("Close tabs to the
+        //     left"), and the notification card's copy of this menu would otherwise run that one for a click on its Close.
+        // Both functions hold the tab weakly, so a menu that outlives its tab does nothing.
+        AgentWireSubmenuHeaderClick(
+            _closeSubMenu,
+            flyout,
+            [weakThis]() {
+                const auto tab{ weakThis.get() };
+                return tab && tab->_closeTabMenuItem.IsEnabled();
+            },
+            [weakThis]() {
+                const auto raise = [weakThis]() {
+                    try
+                    {
+                        if (const auto tab{ weakThis.get() })
+                        {
+                            // The click's own line in the trail: a cancelled confirm of a shell tab writes nothing else, and
+                            // "I clicked Close and nothing happened" must be tellable from a click that never arrived.
+                            ::Agentmaster::LogNav(L"tab menu: the Close line's own click");
+                            tab->CloseRequested.raise(nullptr, nullptr);
+                        }
+                    }
+                    catch (...)
+                    {
+                        ::Agentmaster::AgentLogCaughtException(L"tab menu: the Close line's click");
+                    }
+                };
+                // No dispatcher (the window is tearing down) or a refused hop: nothing closes — the tab is going away anyway.
+                if (const auto dispatcher = DispatcherQueue::GetForCurrentThread(); !dispatcher || !dispatcher.TryEnqueue(raise))
+                {
+                    ::Agentmaster::LogNav(L"tab menu: the Close line's click was dropped (no dispatcher to defer it)");
+                }
+            },
+            L"tab menu: the Close line",
+            _closeTabMenuItem);
+        // The tip leads with the line's own click, like the Deactivate line's. Its words fit a session tab and a shell tab
+        // alike (the folder items show on a session tab only, so they are not named).
+        AgentSetTip(_closeSubMenu, winrt::hstring{ L"Click: close THIS tab (the same as Close tab). Rest on the line, or press \x2192, to close other tabs: those to its left or right, all the others, or every tab in the window." });
 
         return _closeSubMenu;
     }

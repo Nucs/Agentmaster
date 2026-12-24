@@ -274,7 +274,9 @@ model's answer and its list of sessions instead of the session cards; the summar
   **Deactivate ▸** over **Close ▸**, the WT tab menu's two submenus with its items in its order
   (2026-10-23, NOT BUILT yet; CLAUDE.md *C1 UI*, `AgentManagerContent::_MakeSessionScopeSubmenu`):
   Deactivate Tab / Close Tab · Tabs to the Left · Tabs to the Right · Other Tabs · Of Same Folder ·
-  Other of Same Folder · All Tabs, and ★ Favorite & Close All Tabs under Close. Each runs on the
+  Other of Same Folder · All Tabs, and ★ Favorite & Close All Tabs under Close; a click on either line ITSELF runs its
+  first item, Deactivate Tab / Close Tab (Close's since 2026-12-24, NOT BUILT yet; AGENT_MANAGER.md *Closing
+  sessions*). Each runs on the
   card's session's own tab in the window that hosts it (`TerminalPage::_RunSessionMenuScope`), so on
   a GLOBAL list the card of another window's session acts in that window, and a Close there brings
   it to the front to ask. The strip items gray like the tab menu's when the tab is in this window;
@@ -2613,7 +2615,8 @@ Their answers the same day (asked with mockups):
   - **How.** ⚠ A `MenuFlyoutSubItem` raises no Click: its class handlers take the press and open the submenu at the
     release, both marked handled, both before any handler of ours. So the line watches the pointer itself, with
     handledEventsToo (`AgentWireSubmenuHeaderClick`, `AgentMenuHeaderClick.h`, since the same day also behind both
-    Deactivate ▸ lines — AGENT_MANAGER.md *Deactivating sessions*): a LEFT press by a mouse or a pen arms; the release of
+    Deactivate ▸ lines and, since 2026-12-24, both Close ▸ lines — AGENT_MANAGER.md *Deactivating sessions*,
+    *Closing sessions*): a LEFT press by a mouse or a pen arms; the release of
     that button on the line, while armed, picks
     — the whole menu is closed (`MenuFlyout::Hide`, which takes the submenu the item just opened with it) and the pick
     runs one tick later through `_SidePanelRunMenuCommand`, like every line. Leaving the line or a cancelled pointer

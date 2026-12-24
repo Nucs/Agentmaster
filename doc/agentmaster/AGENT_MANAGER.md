@@ -342,7 +342,7 @@ One menu for a board card, a tree row and a side-panel card (`_MakeLazySessionMe
   (`IsSessionFavorite`); the click flips it (`SetToggleFavoriteHandler` → `_ToggleSessionFavoriteFromMenu` →
   `_ToggleSessionFavorite`) and, when another window hosts the tab, asks that window to repaint its crown (the
   fan-out's `refresh-favorite`). Logged `[nav] favorite <sid8> on|off`.
-- **Deactivate's own click:** see *Deactivating sessions* below.
+- **Deactivate's and Close's own click:** see *Deactivating sessions* and *Closing sessions* below.
 
 - A board-invoked Rename first makes the tree row renderable (un-collapses its folder, widens a LOCAL
   scope to GLOBAL for a session hosted elsewhere): the in-place editor lives in the tree.
@@ -375,6 +375,18 @@ One menu for a board card, a tree row and a side-panel card (`_MakeLazySessionMe
 
 ## Closing sessions
 
+- **The Close line's own click** (2026-12-24, NOT BUILT; the user's "in menu context, side menu, or really any context, if
+  I click on right click and I deactivate, by clicking on deactivate, it works and it doesn't just open a submenu. I want
+  the same for close tab"): a mouse or pen click on **Close** itself — in the tab menu and in every session menu — closes
+  THAT tab, exactly as its **Close Tab** does, so it asks first where that item asks (`confirmBeforeKill`; a shell tab
+  always). Before, the click only opened the submenu. It is the Deactivate line's rule (*Deactivating sessions* below: the
+  same helper; resting on the line, the keyboard and a finger's tap still open the submenu), with two differences. It works
+  on a dormant session too (Close Tab is never grayed). And in the TAB menu the item it stands for is not in the submenu:
+  "Close tab" is the line right below Close ▸, while the submenu starts with "Close tabs to the left", so
+  `Tab::_AppendCloseMenuItems` names that item as the line's twin (`AgentWireSubmenuHeaderClick`'s `twin`), which is what
+  the notification card's copy of the menu runs (NOTIFICATIONS.md §11.5). Logs: `[nav] tab menu: the Close line's own
+  click`, or `[nav] session menu: the Close line's own click <sid8>`, then the close's own lines; a failure `[exc] tab
+  menu: the Close line…` / `session menu: the Close line…`.
 - **One close seam** for the tab ✕, tree `Del`, the Manager's Close and the Prompt Queue's Close item:
   `_HandleCloseTabRequested` → `_ArchiveAndCloseClaudeTab`. With `confirmBeforeKill` it asks Close ·
   ★ Favorite & Close (☆ Unfavorite & Close for a starred session, `IsSessionFavorite`) · Cancel. Both
@@ -412,14 +424,16 @@ One menu for a board card, a tree row and a side-panel card (`_MakeLazySessionMe
 and in the session menu) parks managed tabs: claude is shut down, the tab keeps its place, title, color,
 tags, queue and runner mode, and the conversation resumes when the tab is entered or activated.
 
-- **The line's own click** (2026-11-14, NOT BUILT; the user's "Deactivate-> should be clickable and not only open
-  menu. same as deactivate this tab", their picks "Everywhere, tab strip too" and "Park at once"): a mouse or pen click
+- **The line's own click** (2026-11-14, in production since 0.8.0.14, where the user confirmed it on 2026-12-24; their
+  "Deactivate-> should be clickable and not only open menu. same as deactivate this tab", their picks "Everywhere, tab
+  strip too" and "Park at once"): a mouse or pen click
   on **Deactivate** itself — in the tab menu and in every session menu — parks THAT tab, exactly as its **Deactivate
   Tab** does (`kDeactivateScopeThisTab`; the session menu's goes through `_RunSessionMenuScope`, so another window's
   tab is parked by its host). Nothing asks first, and a running turn is cut off, as with Deactivate Tab. A dormant
   session's line does nothing on a click (its Deactivate Tab is grayed): it stays a plain submenu. Resting on the line,
   the keyboard (Enter, Space, →) and a finger's tap still open the submenu. ⚠ A `MenuFlyoutSubItem` raises no Click:
-  `AgentWireSubmenuHeaderClick` (`AgentMenuHeaderClick.h`, also behind the Filter menu's Folder line) arms on the
+  `AgentWireSubmenuHeaderClick` (`AgentMenuHeaderClick.h`, also behind both Close ▸ lines and the Filter menu's Folder
+  line) arms on the
   line's own left press and clicks on the release over it (handledEventsToo), hides the menu, and the park runs one
   dispatcher tick later (it swaps the tab's content). Logs: the session menu's `[nav] session menu: the Deactivate
   line's own click <sid8>`, then the park's own lines; a failure `[exc] session menu: the Deactivate line…` / `tab

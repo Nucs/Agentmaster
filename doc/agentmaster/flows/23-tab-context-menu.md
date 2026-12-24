@@ -52,8 +52,8 @@ command does; the deeper behavior of Deactivate, Close and the strip lives in [0
 | New Session Here ▸ | ✓ (plain for Codex) | ✓ | Default · Specify… · the launch models · (presets) · Add presets… |
 | Restart session | ✓ | ✓ | |
 | Fork session ▸ | ✓ (plain for Codex) | plain = Windows Terminal's duplicate tab | Default · Specify… · the launch models · (presets) · Add presets… |
-| Deactivate ▸ | ✓, never for an ADOPTED session | — | a mouse or pen click on the line itself parks this tab, like Deactivate Tab (2026-11-14, NOT BUILT; nothing for a dormant tab — TCM-11) · Deactivate Tab (disabled when dormant) · Tabs to the Left · Tabs to the Right · Other Tabs · Of Same Folder · Other of Same Folder · All Tabs · Deactivate All Idle Tabs (2026-10-24, NOT BUILT: the window's Idle sessions — asking "This window / All windows" first when other windows hold Idle tabs too; disabled while none would park in any window — flows/07 TAB-02 phases 7–8) · Deactivate All Waiting-for-you (2026-11-04, NOT BUILT: the same for the window's Waiting-for-you sessions, which keep that state when parked; its own gate — flows/07 TAB-02 phases 9–10) |
-| Close ▸ | ✓ | ✓ | Close tabs to the left · Close tabs to the right · Close other tabs · Of Same Folder · Other of Same Folder (session) · Close all tabs · ★ Favorite & close all tabs (when the window holds a managed session) · Close pane (only when the tab is split) |
+| Deactivate ▸ | ✓, never for an ADOPTED session | — | a mouse or pen click on the line itself parks this tab, like Deactivate Tab (2026-11-14; nothing for a dormant tab — TCM-11) · Deactivate Tab (disabled when dormant) · Tabs to the Left · Tabs to the Right · Other Tabs · Of Same Folder · Other of Same Folder · All Tabs · Deactivate All Idle Tabs (2026-10-24, NOT BUILT: the window's Idle sessions — asking "This window / All windows" first when other windows hold Idle tabs too; disabled while none would park in any window — flows/07 TAB-02 phases 7–8) · Deactivate All Waiting-for-you (2026-11-04, NOT BUILT: the same for the window's Waiting-for-you sessions, which keep that state when parked; its own gate — flows/07 TAB-02 phases 9–10) |
+| Close ▸ | ✓ | ✓ | a mouse or pen click on the line itself closes this tab, like Close tab below it, with the same question first (2026-12-24, NOT BUILT — TCM-13) · Close tabs to the left · Close tabs to the right · Close other tabs · Of Same Folder · Other of Same Folder (session) · Close all tabs · ★ Favorite & close all tabs (when the window holds a managed session) · Close pane (only when the tab is split) |
 | Close tab | ✓ | ✓ | |
 
 **Accessible names (UI Automation).** The menu is a MenuFlyout in its own popup window; every item is a `menu item`
@@ -338,8 +338,9 @@ behind it).
 
 ### TCM-11 · A click on Deactivate parks this tab
 
-> **Since** 2026-11-14 (NOT BUILT) · **P1** · **Needs** F-S2 (two sessions, one running) · **Spec** AGENT_MANAGER.md
-> *Deactivating sessions* ("The line's own click")
+> **Since** 2026-11-14 (no published release holds it; the user's own build does, and there it works) · **P1** ·
+> **Needs** F-S2 (two sessions, one running) · **Spec** AGENT_MANAGER.md *Deactivating sessions* ("The line's own
+> click")
 
 **Promise.** A mouse or pen click on the **Deactivate** line itself parks this tab — exactly what its **Deactivate
 Tab** does (no question; a running turn is cut off) — while resting on the line, the keyboard and a finger's tap still
@@ -351,7 +352,7 @@ open the submenu with its other scopes. A tab that is already parked: the click 
 2. **Resting opens.** *Do:* right-click t2, rest the pointer on Deactivate. *Expect:* the submenu opens; nothing parks.
 3. **The keyboard.** *Do:* right-click t2, arrow to Deactivate, press Enter. *Expect:* the submenu opens; nothing parks.
 4. **A parked tab.** *Do:* right-click t1 (parked in phase 1), click Deactivate. *Expect:* nothing parks (Deactivate Tab
-   is grayed); the submenu opens on rest.
+   is grayed); the click opens the submenu, as on any ▸ line.
 
 **Edge cases**
 - **E1 A press elsewhere released on Deactivate**, or a press on it released off it → nothing parks.
@@ -385,6 +386,39 @@ typed meanwhile is never overwritten; when no title comes, the old one stands an
 - **E3 No conversation yet** → no change now; the first prompt names it (`its first prompt names it`).
 - **E4 No claude.exe** → the "Claude Code (native) not found" notice, no pulse.
 - **E5 A session on disk only** (the Sessions page) → its new title shows there and after a restart; no tab opens.
+
+---
+
+### TCM-13 · A click on Close closes this tab
+
+> **Since** 2026-12-24, NOT BUILT · **P1** · **Needs** F-S2 (the shell, t1, t2) · **Spec** AGENT_MANAGER.md *Closing
+> sessions* ("The Close line's own click")
+
+**Promise.** A mouse or pen click on the **Close** line itself closes this tab — exactly what **Close tab**, the item right
+below it, does, with the same question first — and never another tab. Resting on the line, the keyboard and a finger's tap
+still open the submenu.
+
+**Phases**
+1. **The click asks.** *Do:* right-click t2 and click Close at once (no rest). *Expect:* the menu closes and "Close
+   session?" opens (Close · ★ Favorite & Close · Cancel); Cancel keeps the tab and its claude. *Check:* [LOG] `[nav] tab
+   menu: the Close line's own click`, then `[nav] close-cancelled <t2>`.
+2. **Resting opens.** *Do:* right-click t2, rest the pointer on Close. *Expect:* the submenu opens (Close tabs to the left
+   · …); nothing is asked.
+3. **The click closes.** *Do:* phase 1 again, answered Close. *Expect:* t2 goes, resumable from Sessions; the shell and t1,
+   the tabs to its LEFT, stay (the submenu's first line would have closed them). *Check:* [LOG] `[nav] close-begin <t2>` …
+   `close-done`.
+4. **The notification card.** *Do:* right-click the card of a session whose tab has tabs to its left, click Close.
+   *Expect:* its window comes forward and asks "Close session?" for THAT session. *Check:* [LOG] `[nav] notify-card menu
+   <id8>: "Close tab" picked …` — never "Close tabs to the left".
+5. **The question turned off.** *Do:* the cog's Behavior tab ▸ "Confirm before closing a session" off, Save; click Close on a
+   session tab. *Expect:* it closes at once, as Close tab does then.
+
+**Edge cases**
+- **E1 A shell tab** → its own question, "Close tab?" (Close · Cancel).
+- **E2 A parked tab** → the click closes it: Close tab is never grayed.
+- **E3 A press elsewhere released on Close**, or a press on it released off it → nothing closes.
+- **E4 A touch screen, the keyboard** → a tap, Enter, Space or → opens the submenu.
+- **E5 The session menus** (a side panel card, a board card, a tree row) → the same click (flows/02 SP-02 phase 11).
 
 ---
 

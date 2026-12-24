@@ -571,6 +571,97 @@ def test_close_other_tabs_asks_once(am, s2):
     assert Dialog.find(am) is None  # one question, not one per session
 
 
+# ---- TCM-11 + TCM-13 · a click on a ▸ line itself ---------------------------------------------------------------
+
+
+@pytest.mark.p1
+@pytest.mark.flow("TCM-11")
+@pytest.mark.needs_fix("TCM-F1")
+def test_click_on_deactivate_parks_this_tab(am, s2):
+    """TCM-11 phases 1, 2 and 4: a click on the Deactivate line itself parks this tab and no other, without a question,
+    like its Deactivate Tab; resting on the line only opens the submenu; on a tab that is already parked the click parks
+    nothing (Deactivate Tab is grayed) and only opens the submenu.
+
+    A build of the branch since 2026-11-14 holds the line's own click, no published release does: needs_fix("TCM-F1").
+
+    Args:
+        am: The app.
+        s2: F-S2 (tabs: the shell, t1, t2).
+    """
+    a, b = s2
+    w = am.window
+    # 2. Resting on the line opens the submenu and parks nothing.
+    mark = am.profile.hooks.mark()
+    menu = w.tabs.context_menu("t1")
+    assert menu.submenu("Deactivate").names()[0] == "Deactivate Tab"
+    Menu.dismiss_all(am)
+    assert not am.profile.hooks.find(r"\[nav\] deactivate-begin", since=mark) and a.running()
+    # 1. The click: t1 parks in its place, nothing asks, t2 keeps running.
+    w.tabs.context_menu("t1").click_line("Deactivate")
+    am.profile.hooks.wait(r"\[nav\] deactivate-done scope=this parked=1 skipped=0", since=mark, timeout_s=20)
+    a.wait_parked(since=mark)
+    assert Dialog.find(am) is None
+    assert w.tabs.titles() == [SHELL, "t1", "t2"] and b.running()
+    # 4. The parked tab: the click runs nothing, so the line does what any ▸ line does — its submenu opens.
+    mark = am.profile.hooks.mark()
+    menu = w.tabs.context_menu("t1")
+    menu.click_line("Deactivate", wait_close=False)
+    wait_until(lambda: menu.item("Deactivate").expanded, 5, what="the parked tab's Deactivate ▸ open")
+    Menu.dismiss_all(am)
+    time.sleep(1.0)  # a wrong park would have logged by now
+    assert not am.profile.hooks.find(r"\[nav\] deactivate-begin", since=mark)
+
+
+@pytest.mark.p1
+@pytest.mark.flow("TCM-13")
+@pytest.mark.needs_fix("TCM-F2")
+def test_click_on_close_closes_this_tab(am, s2):
+    """TCM-13 phases 1–3 and E1: a click on the Close line itself is Close tab — the same question, the same close, this
+    tab only —; resting on the line only opens the submenu; a shell tab asks its own question.
+
+    t2 is the right-most tab on purpose: the submenu's first line, Close tabs to the left, would take the shell and t1
+    instead, so a click that ran the wrong line shows at once.
+
+    No published release holds the line's own click (2026-12-24): needs_fix("TCM-F2").
+
+    Args:
+        am: The app.
+        s2: F-S2 (tabs: the shell, t1, t2).
+    """
+    a, b = s2
+    w = am.window
+    pids = b.claude_pids()
+    # 1. The click asks what Close tab asks; Cancel keeps the tab and its claude.
+    mark = am.profile.hooks.mark()
+    w.tabs.context_menu("t2").click_line("Close")
+    dlg = Dialog.wait(am, title="Close session?")
+    assert dlg.buttons() == ["Close", "★ Favorite & Close", "Cancel"], dlg.buttons()
+    dlg.press("Cancel")
+    am.profile.hooks.wait(r"\[nav\] tab menu: the Close line's own click", since=mark)
+    am.profile.hooks.wait(rf"\[nav\] close-cancelled {b.short}", since=mark)
+    assert w.tabs.titles() == [SHELL, "t1", "t2"] and b.claude_pids() == pids
+    # 2. Resting on the line opens the submenu and asks nothing.
+    menu = w.tabs.context_menu("t2")
+    assert menu.submenu("Close").names()[0] == "Close tabs to the left"
+    Menu.dismiss_all(am)
+    assert Dialog.find(am) is None
+    # 3. The click, answered Close: t2 goes and stays resumable; the tabs to its left are untouched.
+    mark = am.profile.hooks.mark()
+    w.tabs.context_menu("t2").click_line("Close")
+    Dialog.wait(am, title="Close session?").press("Close")
+    w.tabs.wait_gone("t2")
+    am.profile.hooks.wait(rf"\[nav\] close-begin {b.short}", since=mark)
+    wait_until_no_claude(am, b)
+    assert am.profile.session(b.id) is not None and am.claude.transcript_path(b.id) is not None
+    assert w.tabs.titles() == [SHELL, "t1"] and a.running()
+    # E1. A shell tab's Close line asks the shell tab's question.
+    w.tabs.context_menu(SHELL).click_line("Close")
+    dlg = Dialog.wait(am, title="Close tab?")
+    assert dlg.buttons() == ["Close", "Cancel"], dlg.buttons()
+    dlg.press("Cancel")
+    assert w.tabs.titles() == [SHELL, "t1"]
+
+
 # ---- batch 2: restart, a second window, models, Tags ---------------------------------------------------------
 
 
