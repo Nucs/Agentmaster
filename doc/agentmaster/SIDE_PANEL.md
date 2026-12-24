@@ -270,7 +270,7 @@ model's answer and its list of sessions instead of the session cards; the summar
   the tree row do not have them. Its **Open New Session Here ▸** and **Fork session ▸** open the new tab right after the
   card's tab, in the window that hosts that tab (§2k, 2026-11-07, NOT BUILT yet). Its **Rename** opens a small floating
   rename card under the card (§2o, 2026-11-18, NOT BUILT yet) — it opened the Explorer tree's editor on the hidden Agent
-  Manager page before, so nothing showed. The menu ends with
+  Manager page before, so nothing showed. Below it, **Rename Automatically** has the AI write the title (§2v). The menu ends with
   **Deactivate ▸** over **Close ▸**, the WT tab menu's two submenus with its items in its order
   (2026-10-23, NOT BUILT yet; CLAUDE.md *C1 UI*, `AgentManagerContent::_MakeSessionScopeSubmenu`):
   Deactivate Tab / Close Tab · Tabs to the Left · Tabs to the Right · Other Tabs · Of Same Folder ·
@@ -3774,6 +3774,23 @@ corners in true pixels, and a comparison table:
   - Hover another card: its half-strength state-color line, as before. Hover the selected card: it keeps the soft white.
   - The AI view's result cards, and a selected closed card in the Closed list: the same ring (dimmed on the closed card).
   - No card moves by a pixel when the selection moves.
+
+### 2v. A card's title pulses while the AI writes a new one (2026-12-24, NOT BUILT yet)
+
+A card's right-click menu has **Rename Automatically** right under Rename (the shared session menu's line; AI_TITLES.md §13 has
+the feature). While the new title is written, the card's title pulses, in every window that lists the session — the user's pick:
+"The title pulses", "Also in the sidemenu panel cards. not on agent manager tab". Telegram's `/retitle` pulses it too.
+
+- **The model's `titleWriting`** is set for every row of a list update after the open and the closed rows are assembled: a closed
+  row's model is moved over from the last update, or comes from the history's worker, so its flag says what held then. Between two
+  updates `_SidePanelRefreshIndicators` patches it in place beside the flash ring, so it follows within a tick of the job's start
+  and the periodic tick is its belt. The AI view's result cards read it with the rest of their model.
+- **The writer** is one call, `AgentSetTitlePulse(view.titlePulse, bandArea, title, titleWriting)`, after the title's text: the
+  update that brings the new title also ends the pulse. The pulse is stopped before its card leaves the list, like the glyph.
+- **The end** (`_SidePanelNoteRetitle`): a listed session's update runs at once, past the 500 ms throttle; a closed row re-asks the
+  history, whose result holds its title. Collapsed, or under the AI view, the list only takes the pulse and stays dirty.
+- The title is a TextBlock with no corner radius and one Composition loop while it pulses: no node and no frame at rest. In words
+  the card's item status says `being renamed`.
 
 ## 3. BOTTOM — the selected session's summary (a fill-hosted AgentTabOverlay)
 

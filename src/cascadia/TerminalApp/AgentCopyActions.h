@@ -150,6 +150,20 @@ namespace winrt::TerminalApp::implementation
     // header shows the same glyph, so the item and the view it opens are visibly one thing.
     inline constexpr const wchar_t* kShowTranscriptMenuGlyph = L"\xE736";
 
+    // Agentmaster (AI_TITLES.md §13; the user's request of 2026-12-24): "Rename Automatically" — the AI writes the session a new
+    // title from its conversation. ONE wording for every menu that has it, always right below that menu's own rename: the WT tab
+    // menu's "Rename tab (F2)" (and the notification card's copy of that menu), the session menu's Rename (board card, tree row,
+    // side-panel card, AI result card) and the Sessions page's "Edit Title". The page runs it (TerminalPage::
+    // _RenameSessionAutomatically). Offered for a Claude session only: a title is written from a Claude Code conversation, so a
+    // Codex session and a shell tab have nothing to write it from.
+    inline constexpr const wchar_t* kAutoRenameMenuLabel = L"Rename Automatically";
+    inline constexpr const wchar_t* kAutoRenameMenuTip =
+        L"Let AI write a new title from the conversation, in the style of your other titles \x2014 never the title it has now. The title pulses "
+        L"on the tab and in the side panel until the new one is in, usually a few seconds; click again for another one.\n\nA session you have not prompted yet is named by its first "
+        L"prompt. The model and its instructions are in Settings (\x2699) \x2192 Tabs & Overlay \x2192 TAB TITLES.";
+    // The menus' icon: the sparkles of Segoe Fluent Icons / MDL2 "Effects", the usual sign for "AI does it".
+    inline constexpr const wchar_t* kAutoRenameMenuGlyph = L"\xE794";
+
     // Agentmaster (PENDING_INPUT.md §8e): copy a PROMPT's text to the clipboard with Claude's paste
     // PLACEHOLDERS expanded back into the text they stand for — the ONE shared "copy a prompt" path
     // behind the Auto-Testing row menu's Copy (AgentManagerContent::_MakePromptMenu) and every session

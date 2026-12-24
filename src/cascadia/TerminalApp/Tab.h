@@ -185,6 +185,13 @@ namespace winrt::TerminalApp::implementation
         // Change-gated (equal values write nothing). UI thread only. Throws what a XAML property write throws.
         void SetAgentAutomationSession(std::wstring_view sessionId, std::wstring_view stateWord);
 
+        // Agentmaster (AI_TITLES.md §13; the user's pick of 2026-12-24, "The title pulses"): pulse this tab's title while the AI
+        // writes a new one for its session (TabHeaderControl::SetTitlePulse), and say so in the tab's item status, where a pulse
+        // cannot be seen. The page pushes both ends of the job (TerminalPage::_ApplyAiRetitlePulses).
+        //   writing - a new title for this tab's session is being written now.
+        // Change-gated. UI thread only. Never throws: a failure is logged (Rule #18) and the title stands still.
+        void SetAgentTitleWriting(bool writing) noexcept;
+
         void SetDispatch(const winrt::TerminalApp::ShortcutActionDispatch& dispatch);
 
         // Agentmaster: reservedLeading = how many pinned, non-bulk-closable tabs occupy the front of
@@ -207,6 +214,14 @@ namespace winrt::TerminalApp::implementation
         void SetAgentTriageMoveState(bool visible, bool toIdle, bool fromError); // Agentmaster (Waiting-for-you + Error triage): show/hide the status-adaptive "Move to Idle/Done" / "Move to Waiting-for-you" item + set its label/icon by direction (toIdle == this session is Waiting-for-you OR Error, so offer the demote — fromError picks the error-dismissal tooltip; else it is Idle/Done, so offer the plain promote). Managed agent-session tabs only; page-driven at flyout-open
         void SetAgentFavoriteState(bool visible, bool isFavorite); // Agentmaster (FAVORITES.md): show/hide the "Favorite"/"Unfavorite" item + set its label by the session's current star (managed agent-session tabs only; page-driven at flyout-open)
         void SetAgentTagVisible(bool visible); // Agentmaster (bookmark tags): show/hide the "Tag" item (managed agent-session tabs only; page-driven at flyout-open, like Favorite)
+        // Agentmaster (AI_TITLES.md §13; the user's request of 2026-12-24): show or hide "Rename Automatically" right under
+        // "Rename tab (F2)", and gray it. Page-driven at flyout-open, like SetAgentNoteState (which has the reason the tooltip and
+        // the AutomationId, am.tabmenu.autorename, are given here and not at the build).
+        //   visible - true only on a tab hosting a managed CLAUDE session: a title is written from a Claude Code conversation.
+        //   enabled - false while a new title for the session is being written already (a click would do nothing). Ignored while
+        //             hidden.
+        // UI thread only. Throws what a XAML property write throws (winrt::hresult_error), as every sibling setter does.
+        void SetAgentAutoRenameState(bool visible, bool enabled);
         // Agentmaster (SESSION_NOTES.md §3a): show or hide the "Set Note… (F3)" item right under "Rename tab (F2)", and pick its
         // label from the session's note — "Edit Note… (F3)" once one exists, so the menu says what a click will do. Page-driven
         // at flyout-open (the page owns the SessionStore read), like SetAgentFavoriteState. Also gives the item its tooltip and
@@ -287,6 +302,7 @@ namespace winrt::TerminalApp::implementation
         til::event<winrt::delegate<>> TriageMoveRequested; // Agentmaster (Waiting-for-you + Error triage): context-menu "Move to Idle/Done" / "Move to Waiting-for-you" -> page moves this tab's managed session between WaitingForInput/Error and Idle/Done (direction re-derived from the live state; an Error demote is the error DISMISSAL); EXPLICITLY separate from "Mark Unread" (no sticky flag, no ring flash)
         til::event<winrt::delegate<>> FavoriteRequested; // Agentmaster (FAVORITES.md): context-menu "Favorite"/"Unfavorite" -> page toggles this tab's session star (SessionStore), the same toggle as the Sessions page's ★ column
         til::event<winrt::delegate<>> TagEditorRequested; // Agentmaster (bookmark tags): context-menu "Tags" -> page opens the tag panel for this tab's session (name a new tag + toggle the existing ones; an islands-safe Popup — a Flyout-hosted text box gets no keypresses)
+        til::event<winrt::delegate<>> AutoRenameRequested; // Agentmaster (AI_TITLES.md §13): context-menu "Rename Automatically" -> page asks the AI titles for a new title of this tab's session (_RenameSessionAutomatically)
         til::event<winrt::delegate<>> NoteEditorRequested; // Agentmaster (SESSION_NOTES.md §3a): context-menu "Set Note… (F3)" / "Edit Note… (F3)" -> page opens the note editor card for this tab's session, under the tab (an islands-safe Popup, like the Tags panel — a ContentDialog's text box gets no keypresses)
         til::event<winrt::delegate<winrt::hstring /*tag*/, winrt::Windows::UI::Xaml::UIElement /*anchor*/>> TagBadgeHoverBegin; // Agentmaster (bookmark tags): the pointer entered a header bookmark badge -> page shows the rich tag hover panel (sessions carrying the tag + status, click == jump) anchored at the badge
         til::event<winrt::delegate<>> TagBadgeHoverEnd; // Agentmaster (bookmark tags): the pointer left a header bookmark badge -> page schedules the hover panel's grace-timer close (canceled if the pointer crosses into the panel)
@@ -362,6 +378,7 @@ namespace winrt::TerminalApp::implementation
         winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _triageMoveMenuItem{ nullptr }; // Agentmaster (Waiting-for-you + Error triage): status-adaptive "Move to Idle/Done" / "Move to Waiting-for-you" — member so the page sets its visibility + label/icon per the session's state at flyout-open (collapsed by default)
         winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _favoriteMenuItem{ nullptr }; // Agentmaster (FAVORITES.md): "Favorite"/"Unfavorite" — toggle this tab's session star; member so the page sets visibility + label per managed-session-tab (collapsed by default)
         winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _tagMenuItem{ nullptr }; // Agentmaster (bookmark tags): "Tag" — open the tag panel for this tab's session; member so the page can show/hide it per managed-session-tab (collapsed by default)
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _autoRenameMenuItem{ nullptr }; // Agentmaster (AI_TITLES.md §13): "Rename Automatically" right under "Rename tab (F2)" — raises AutoRenameRequested; a member so the page can show, hide and gray it per tab (SetAgentAutoRenameState)
         winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _noteMenuItem{ nullptr }; // Agentmaster (SESSION_NOTES.md §3a): "Set Note… (F3)" / "Edit Note… (F3)" right under "Rename tab (F2)" — raises NoteEditorRequested; a member so the page can show it (managed-session tabs only) and set its label at flyout-open (collapsed by default)
         winrt::Windows::UI::Xaml::Controls::MenuFlyoutSubItem _filterSubMenu{ nullptr }; // Agentmaster (SIDE_PANEL.md §2l "The tab menu's Filter"): "Filter ▸" right under "Tags" — the side panel card menu's Filter lines for this tab's session; built EMPTY and collapsed (no tooltip, no AutomationId: a tab whose menu never opens carries neither), filled + shown per managed-session tab at every flyout-open by the page (AgentFilterSubMenu → TerminalPage::_SidePanelFillTabFilterMenu)
         winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _activateSessionMenuItem{ nullptr }; // Agentmaster (eager-init): "Activate Tab" — start this tab's DORMANT session in place; member so the page shows it only when the session's claude hasn't started (collapsed by default)
@@ -474,13 +491,16 @@ namespace winrt::TerminalApp::implementation
         // Agentmaster (accessibility, E2E_TESTING.md §6.3): the state word the page last gave SetAgentAutomationSession
         // ("" = the tab shows no dot), the first facet of the TabViewItem's ItemStatus.
         std::wstring _agentAutomationStateWord;
+        // Agentmaster (AI_TITLES.md §13): this tab's session is getting a new title from the AI now (SetAgentTitleWriting) — the
+        // one facet of the ItemStatus that is no TabStatus property: the header pulses by a call, so nothing binds to it.
+        bool _agentTitleWriting{ false };
         // Agentmaster (accessibility): the subscription to _tabStatus.PropertyChanged that recomposes the TabViewItem's
         // ItemStatus whenever a facet the header shows changes (the handler holds a WEAK ref to this tab: the status
         // object is this tab's own member, so a strong capture would be a cycle). Revoked with the tab.
         winrt::Windows::UI::Xaml::Data::INotifyPropertyChanged::PropertyChanged_revoker _agentAutomationStatusRevoker;
         // Agentmaster (accessibility): compose the TabViewItem's ItemStatus from _agentAutomationStateWord and the
         // TabStatus facets (not started, unread, unsent draft, favorite, cache warm, the page's selection pill, the tags)
-        // and write it when it changed. A tab with no state word gets no status (a plain shell tab says nothing). Never
+        // and _agentTitleWriting ("being renamed"), and write it when it changed. A tab with no state word gets no status (a plain shell tab says nothing). Never
         // throws: a failure is logged (Rule #18) and the status stays as it was.
         void _UpdateAgentItemStatus() noexcept;
 

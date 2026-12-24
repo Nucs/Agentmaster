@@ -62,6 +62,14 @@ namespace winrt::TerminalApp::implementation
         // Never throws (a failed schedule is logged by _PositionTagBadges).
         void SetTagRibbonsAway(bool away) noexcept;
 
+        // Agentmaster (AI_TITLES.md §13; the user's pick of 2026-12-24): pulse this tab's title while the AI writes a new one
+        // for its session — Rename Automatically from any menu, or Telegram's /retitle. The page pushes both ends of the job
+        // through Tab::SetAgentTitleWriting; a re-assert of the same value does nothing. A tab that never pulses holds nothing
+        // for it. The rename box hides the title, so a pulse under an open box is simply not seen.
+        // Parameters: writing - a new title for this tab's session is being written now.
+        // UI thread only. Never throws (a failure is logged; the title then stands still).
+        void SetTitlePulse(bool writing) noexcept;
+
         // Agentmaster (tab sizing): apply the cog's TITLE FONT to this header — the title (and the
         // invisible multi-line height reserver, which must carry the title's exact font, or a reserved
         // N-line strip would no longer measure N title lines) plus the rename box, so what you type reads
@@ -167,6 +175,8 @@ namespace winrt::TerminalApp::implementation
         // Whether _flashRingBlink is running — the change gate: the callers re-assert often, and each start is a
         // XAML commit.
         bool _flashRingBlinking{ false };
+        // Agentmaster (AI_TITLES.md §13): the title's pulse while a new title is being written (SetTitlePulse); null at rest.
+        std::shared_ptr<AgentTitlePulse> _titlePulse;
         winrt::TerminalApp::TerminalTabStatus _pendingHookedStatus{ nullptr };
         winrt::Windows::UI::Xaml::Data::INotifyPropertyChanged::PropertyChanged_revoker _pendingStatusRevoker{};
 

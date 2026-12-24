@@ -34,6 +34,10 @@ SHOW_TRANSCRIPT_F4 = "Show Transcript (F4)"
 """The same item since 2026-11-26: its label names F4, the agentShowSessionTranscript action's default key, as "Rename tab
 (F2)" names F2 (TRANSCRIPT_OVERLAY.md §3m; flows/23's menu table). No published release holds it yet, so
 test_menu_fits_the_tab folds it back into SHOW_TRANSCRIPT before comparing, and TCM-05 clicks whichever form is shown."""
+UNDER_RENAME = ["Rename Automatically", "Set Note… (F3)"]
+"""The session tab menu's lines right under "Rename tab (F2)", in order, each only on a build that has it: Rename Automatically
+since 2026-12-24 (AI_TITLES.md §13; flows/23 TCM-12) and Set Note… (F3) since 2026-11-16 (SESSION_NOTES.md §3a). SESSION_MENU is
+the menu without them, so test_menu_fits_the_tab checks their place and takes them out before comparing."""
 SESSION_SUBMENUS = ["Copy", "Move tab", "New Session Here", "Fork session", "Deactivate", "Close"]
 """The session tab menu's lines that open a submenu, in order, on a build without the Filter line."""
 SESSION_SUBMENUS_WITH_FILTER = ["Copy", "Filter", "Move tab", "New Session Here", "Fork session", "Deactivate", "Close"]
@@ -99,6 +103,10 @@ def test_menu_fits_the_tab(am, s1):
     # 2026-11-26 names F4 in Show Transcript's label (SHOW_TRANSCRIPT_F4): folded back to the plain form, so the same two
     # lists hold either way.
     names = [SHOW_TRANSCRIPT if n == SHOW_TRANSCRIPT_F4 else n for n in menu.names()]
+    # What stands right under Rename depends on the build (UNDER_RENAME): it must be there and in that order, then it goes.
+    under_rename = [n for n in UNDER_RENAME if n in names]
+    assert names[1:1 + len(under_rename)] == under_rename, names
+    names = [n for n in names if n not in under_rename]
     assert names in (SESSION_MENU, SESSION_MENU_WITH_FILTER), names
     subs = [i.name for i in menu.items() if i.is_sub]
     assert subs in (SESSION_SUBMENUS, SESSION_SUBMENUS_WITH_FILTER), subs

@@ -10,6 +10,7 @@
 //   * AgentOpacityLoop                       — one XAML element's Opacity, through UIElement::StartAnimation;
 //   * AgentMakeCacheWarmGlow                 — the spark crown's glow breath, the one recipe of the tab's and the
 //                                              side-panel card's crowns;
+//   * AgentTitlePulse / AgentSetTitlePulse   — a title fading in and out while the AI writes a new one for it;
 //   * AgentDotsPulse                         — the three staggered dot loops of an unsent-draft cluster;
 //   * AgentLockstepBlink                     — the flash ring's blink, every ring following ONE shared clock;
 //   * AgentEmberSparks                       — the spark crown's rising embers, as composition visuals;
@@ -22,6 +23,7 @@
 #include "pch.h"
 #include "AgentAmbientAnimation.h"
 
+#include "AgentStatusColors.h" // AgentAnimationsEnabled — Windows' "Animation effects", which the title pulse honors
 #include "AgentCatchLog.h" // AgentLogCaughtException / AppendStateLog — Rule #18 forensics for the swallowing sites
 
 #include <exception> // std::exception_ptr — "try every element, rethrow the first failure"
@@ -313,6 +315,126 @@ namespace winrt::TerminalApp::implementation
                                  std::vector<AgentLoopKeyFrame>(kAgentCacheWarmGlowKeyFrames.begin(), kAgentCacheWarmGlowKeyFrames.end()),
                                  kAgentCacheWarmGlowCycle,
                                  std::chrono::milliseconds{ 0 } };
+    }
+
+    std::shared_ptr<AgentTitlePulse> AgentTitlePulse::Create(const winrt::Windows::UI::Xaml::UIElement& anchor, winrt::Windows::UI::Xaml::FrameworkElement title)
+    {
+        std::shared_ptr<AgentTitlePulse> self{ new AgentTitlePulse{} };
+        self->_loop = AgentOpacityLoop{ anchor,
+                                        title,
+                                        std::vector<AgentLoopKeyFrame>(kAgentTitlePulseKeyFrames.begin(), kAgentTitlePulseKeyFrames.end()),
+                                        kAgentTitlePulseCycle,
+                                        std::chrono::milliseconds{ 0 } };
+        self->_title = std::move(title);
+        // Read BEFORE the handlers below exist. An element's first Loaded handler, added while it is on screen already — the usual
+        // case here, a tab or a card the user just clicked — turns XAML's IsLoaded to FALSE until the element leaves the tree and
+        // comes back, and a pulse that asked then would never start (tools/xaml-title-pulse-probe).
+        self->_inTree = self->_title.IsLoaded();
+        // Weakly: the title owns these handlers, and the pulse owns the title (see the class).
+        const std::weak_ptr<AgentTitlePulse> weak{ self };
+        self->_loadedToken = self->_title.Loaded([weak](const winrt::Windows::Foundation::IInspectable&, const winrt::Windows::UI::Xaml::RoutedEventArgs&) {
+            if (const auto pulse = weak.lock())
+            {
+                // A loop still marked as running here means the title left the tree and came back within one tick (a card's title
+                // changes its parent when the first tag or the pin arrives), and XAML may have dropped the animation on the way:
+                // it is started afresh.
+                pulse->_inTree = true;
+                pulse->_running = false;
+                pulse->_Apply();
+            }
+        });
+        self->_unloadedToken = self->_title.Unloaded([weak](const winrt::Windows::Foundation::IInspectable&, const winrt::Windows::UI::Xaml::RoutedEventArgs&) {
+            if (const auto pulse = weak.lock())
+            {
+                // The live answer, not the event: XAML can raise a stale Unloaded after the next Loaded (a tab move), and by then
+                // IsLoaded says true again.
+                pulse->_inTree = pulse->_title.IsLoaded();
+                pulse->_Apply();
+            }
+        });
+        self->_Apply();
+        return self;
+    }
+
+    void AgentTitlePulse::Stop() noexcept
+    {
+        if (_stopped)
+        {
+            return;
+        }
+        _stopped = true;
+        _Apply(); // lands the title on its still Opacity 1.0
+        try
+        {
+            _title.Loaded(_loadedToken);
+            _title.Unloaded(_unloadedToken);
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the handlers stay on the element and do nothing (the pulse is stopped, then gone).
+            ::Agentmaster::AgentLogCaughtException(L"title pulse: detach");
+        }
+    }
+
+    void AgentTitlePulse::_Apply() noexcept
+    {
+        try
+        {
+            const bool live = !_stopped && _inTree;
+            const bool pulse = live && AgentAnimationsEnabled();
+            if (pulse != _running)
+            {
+                if (pulse)
+                {
+                    _loop.Start();
+                }
+                else
+                {
+                    _loop.Stop(); // lands on the still 1.0
+                }
+                _running = pulse;
+            }
+            if (!_running)
+            {
+                // Only while no loop runs: a static Opacity set would cancel it. Off the tree or stopped = the title at rest;
+                // on screen without a loop = Windows' animations are off, and the title stands dimmed instead of moving.
+                const double still = live ? kAgentTitlePulseStillOpacity : 1.0;
+                if (_title.Opacity() != still)
+                {
+                    _title.Opacity(still);
+                }
+            }
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: `_running` keeps its old value, so the next Loaded / Unloaded / Stop retries the change; until
+            // then the title keeps the look it has.
+            ::Agentmaster::AgentLogCaughtException(L"title pulse");
+        }
+    }
+
+    void AgentSetTitlePulse(std::shared_ptr<AgentTitlePulse>& pulse, const winrt::Windows::UI::Xaml::UIElement& anchor, const winrt::Windows::UI::Xaml::FrameworkElement& title, bool writing) noexcept
+    {
+        try
+        {
+            if (writing == static_cast<bool>(pulse))
+            {
+                return; // the common re-assert
+            }
+            if (!writing)
+            {
+                pulse->Stop();
+                pulse.reset();
+            }
+            else if (title)
+            {
+                pulse = AgentTitlePulse::Create(anchor, title);
+            }
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"AgentSetTitlePulse"); // Rule #18. Recovery: the title stands still
+        }
     }
 
     AgentDotsPulse::AgentDotsPulse(const winrt::Windows::UI::Xaml::UIElement& anchor, const std::array<winrt::Windows::UI::Xaml::UIElement, 3>& dots)

@@ -51,6 +51,7 @@
 #include "TerminalPage.h"
 
 #include "AgentCatchLog.h" // AgentLogCaughtException — full-detail swallowed-exception forensics (type/hr/msg + throw stacks)
+#include "AgentCopyActions.h" // kAutoRenameMenuLabel / kAutoRenameMenuTip — the row menu's Rename Automatically, worded once for every menu (AI_TITLES.md §13)
 #include "AgentTipHelpers.h" // AgentSetTip / AgentCloseTipsIn — the shared tooltip-dismissal recipe
 #include "AgentModelMenu.h" // AgentFillModelPickItems / AgentModelEditHint — the shared "Open New Session Here ▸ <model>" picker (launch-model picker)
 #include "AgentMaster/LaunchPresetsOs.h" // PRESETS (HARNESSES.md): LaunchMenuEntries — the model menus list the visible presets after the models
@@ -63,6 +64,7 @@
 #include "AgentMaster/SessionRegistry.h"
 #include "AgentMaster/SessionSearch.h" // the two-phase search
 #include "AgentMaster/SessionStore.h" // durable per-session store (LoadAllStoredSessionTitles — the title overlay)
+#include "AgentMaster/SessionTitler.h" // AiRetitlesInProgress / AiRetitleOnDisk — the row menu's Rename Automatically and its row's pulse (AI_TITLES.md §13)
 #include "AgentMaster/TranscriptStore.h" // EnumerateTranscripts / LoadOrRefreshSessionIndex / PickDisplayTitle
 #include "AgentMaster/Json.h" // SESSIONS_DB.md §8.1 — the pageSearch request / answer
 #include "AgentMaster/ProfileBootstrap.h" // Profiles::detail::WideToUtf8 / Utf8ToWide (the pipe speaks UTF-8)
@@ -798,6 +800,22 @@ namespace winrt::TerminalApp::implementation
                                 ::Agentmaster::AgentLogCaughtException(L"Sessions page restore: repaint after inferred folders landed while hidden");
                             }
                         }
+                        // Agentmaster (AI_TITLES.md §13): a session got its new title while the page was hidden
+                        // (_SessionsNoteRetitle): its row and, when it is the selected one, the detail's heading show the old
+                        // one. Before the scroll restore below, and contained, for the tag block's reasons.
+                        if (self->_sessionsTitlesDirty)
+                        {
+                            self->_sessionsTitlesDirty = false;
+                            try
+                            {
+                                self->_RenderSessionsTable();
+                                self->_ShowSessionsDetail(self->_sessionsSelectedId);
+                            }
+                            catch (...)
+                            {
+                                ::Agentmaster::AgentLogCaughtException(L"Sessions page restore: repaint after a new title landed while hidden");
+                            }
+                        }
                         if (self->_sessionsRowsScroll && self->_sessionsSavedScrollOffset > 0.0)
                         {
                             self->_sessionsRowsScroll.UpdateLayout(); // realize the extent first so ChangeView doesn't clamp to 0
@@ -1166,6 +1184,7 @@ namespace winrt::TerminalApp::implementation
         self->_sessionsEntries = std::move(entries);
         self->_sessionsFavorites = std::move(favorites); // FAVORITES.md: the ★ set drives the star column + the Favorite filter
         self->_sessionsTags = std::move(sessionTags); // bookmark tags: sid -> tags, behind the TAG CHIPS row + the tag facet
+        self->_sessionsTitlesDirty = false; // AI_TITLES.md §13: the fresh load reads every title as it is now
         self->_sessionsTagsDirty = false; // this pass re-lists the chips and re-renders the table below, from the fresh load — nothing is owed any more (tags perf, 2026-10-10)
         // A session OPEN in any Agentmaster window (live in the process-wide registry) shows its
         // REAL tab title — SessionInfo.title, the ONE value Explorer name / tab / persistence all
@@ -1533,9 +1552,12 @@ namespace winrt::TerminalApp::implementation
     }
 
     // Agentmaster (tags perf, 2026-10-10): the mark on a row's Tags cell (its FrameworkElement.Tag) —
-    // how _UpdateSessionsRowTags finds that cell again among the row grid's children. No other cell of
-    // a row sets a Tag.
+    // how _UpdateSessionsRowTags finds that cell again among the row grid's children. Besides it only the
+    // title (the mark below) sets a Tag.
     static constexpr std::wstring_view kSessTagsCellMark{ L"am-tags-cell" };
+    // Agentmaster (AI_TITLES.md §13): the mark on a row's TITLE (the Border around its text) — how _SessionsRowTitleElement
+    // finds it again to pulse it, whether it is the title cell itself or stands over an AI list row's evidence line.
+    static constexpr std::wstring_view kSessTitleMark{ L"am-title" };
 
     // Agentmaster (tags perf, 2026-10-10): see TerminalPage.h. The body is the Tags-cell block that
     // _RenderSessionsTable held inline, moved here unchanged so the one-row update draws the very same cell.
@@ -1630,6 +1652,120 @@ namespace winrt::TerminalApp::implementation
             return true;
         }
         return false;
+    }
+
+    // Agentmaster (AI_TITLES.md §13): see TerminalPage.h. The row is found as _UpdateSessionsRowTags finds it, by the session id
+    // its Border carries.
+    FrameworkElement TerminalPage::_SessionsRowTitleElement(const std::wstring& sessionId) const
+    {
+        if (!_sessionsRowsHost || sessionId.empty())
+        {
+            return nullptr;
+        }
+        const auto isTitle = [](const FrameworkElement& element) {
+            return element && std::wstring_view{ winrt::unbox_value_or<winrt::hstring>(element.Tag(), L"") } == kSessTitleMark;
+        };
+        for (const auto& child : _sessionsRowsHost.Children())
+        {
+            const auto rowBorder = child.try_as<Border>();
+            if (!rowBorder || std::wstring_view{ winrt::unbox_value_or<winrt::hstring>(rowBorder.Tag(), L"") } != sessionId)
+            {
+                continue;
+            }
+            const auto rowGrid = rowBorder.Child().try_as<Grid>();
+            if (!rowGrid)
+            {
+                return nullptr; // not the row shape _RenderSessionsTable builds
+            }
+            for (const auto& cell : rowGrid.Children())
+            {
+                if (const auto element = cell.try_as<FrameworkElement>(); isTitle(element))
+                {
+                    return element;
+                }
+                // A row of the AI list stacks the title over the model's evidence: only the title pulses.
+                if (const auto stack = cell.try_as<StackPanel>(); stack && stack.Children().Size() != 0)
+                {
+                    if (const auto first = stack.Children().GetAt(0).try_as<FrameworkElement>(); isTitle(first))
+                    {
+                        return first;
+                    }
+                }
+            }
+            return nullptr; // its title is an editor right now
+        }
+        return nullptr;
+    }
+
+    // Agentmaster (AI_TITLES.md §13): see TerminalPage.h.
+    void TerminalPage::_SessionsNoteRetitle(const std::wstring& sessionId, const bool writing)
+    {
+        if (!_sessionsRowsHost)
+        {
+            return; // the page was never built
+        }
+        if (writing)
+        {
+            if (const auto title = _SessionsRowTitleElement(sessionId))
+            {
+                AgentSetTitlePulse(_sessionsTitlePulses[sessionId], _sessionsRowsHost, title, /*writing*/ true); // noexcept
+            }
+            return; // not listed now: the render that lists it starts its pulse
+        }
+        if (const auto pulse = _sessionsTitlePulses.find(sessionId); pulse != _sessionsTitlePulses.end())
+        {
+            AgentSetTitlePulse(pulse->second, _sessionsRowsHost, nullptr, /*writing*/ false); // noexcept
+            _sessionsTitlePulses.erase(pulse);
+        }
+        // The title as it is now — the registry's (Rule #11), else the stored one of a session Agentmaster never opened. Empty =
+        // none was written: the row keeps the title its transcript gives it.
+        const auto info = _sessionRegistry ? _sessionRegistry->GetWithoutQueue(sessionId) : std::nullopt;
+        const std::wstring title = info ? info->title : ::Agentmaster::GetStoredSessionTitle(sessionId);
+        if (title.empty())
+        {
+            return;
+        }
+        bool moved = false;
+        for (size_t i = 0; i < _sessionsRows.size(); ++i)
+        {
+            if (_sessionsRows[i].id != sessionId)
+            {
+                continue;
+            }
+            if (_sessionsRows[i].title != title)
+            {
+                moved = true;
+                _sessionsRows[i].title = title;
+                if (i < _sessionsEntries.size() && _sessionsEntries[i].sessionId == sessionId)
+                {
+                    _sessionsEntries[i].liveTitle = title; // the title search reads this one
+                }
+            }
+            break;
+        }
+        if (!moved)
+        {
+            return; // the title was kept, or the page does not list the session
+        }
+        if (!_sessionsPageVisible.load(std::memory_order_relaxed))
+        {
+            _sessionsTitlesDirty = true; // nobody sees the table: it is redrawn when the page returns
+            return;
+        }
+        // The whole table, as after a hand-made rename: a search may now list the row or drop it, a sort by title may move it,
+        // and its menu's Resume and Fork carry the title they pin.
+        if (!_sessionsQueryText.empty())
+        {
+            _RunSessionsSearch();
+        }
+        else
+        {
+            _RenderSessionsTable();
+        }
+        if (_sessionsSelectedId == sessionId)
+        {
+            _ShowSessionsDetail(sessionId); // its heading is the title
+        }
     }
 
     // Agentmaster (tags perf, 2026-10-10): see TerminalPage.h.
@@ -1976,6 +2112,16 @@ namespace winrt::TerminalApp::implementation
         };
 
         SessCloseTipsIn(_sessionsRowsHost); // a re-render under the pointer must not orphan an open tip
+        // Agentmaster (AI_TITLES.md §13): the old rows' title pulses go with the rows; the new rows start the ones that still hold.
+        for (const auto& [sid, pulse] : _sessionsTitlePulses)
+        {
+            if (pulse)
+            {
+                pulse->Stop(); // noexcept
+            }
+        }
+        _sessionsTitlePulses.clear();
+        const auto retitling = ::Agentmaster::AiRetitlesInProgress(); // sorted; empty nearly always
         _sessionsRowsHost.Children().Clear();
         for (const auto* rp : view)
         {
@@ -2155,6 +2301,13 @@ namespace winrt::TerminalApp::implementation
                 titleWrap.BorderThickness(Thickness{ 0, 0, 0, 2 });
                 titleWrap.Padding(Thickness{ 0, 0, 0, 1 }); // a hair of gap between the descenders and the rule
                 titleWrap.IsHitTestVisible(false); // clickthrough -> the row Border is the one click target + tooltip
+                titleWrap.Tag(winrt::box_value(winrt::hstring{ kSessTitleMark })); // found again by _SessionsRowTitleElement
+                if (std::binary_search(retitling.begin(), retitling.end(), r.id))
+                {
+                    // The AI is writing this session a new title (AI_TITLES.md §13): it pulses from the moment the row is on screen.
+                    // The text's own dimming for a closed session stays: the pulse moves the Border around it.
+                    AgentSetTitlePulse(_sessionsTitlePulses[r.id], _sessionsRowsHost, titleWrap, /*writing*/ true); // noexcept
+                }
                 // Agentmaster (SESSIONS.md §9.12): a row of the AI list carries the model's evidence as one quote line
                 // under its title (the Telegram card's quote, on the page). The cell is then a stack of the two, and
                 // that stack is the title cell the rename gate measures (same left edge).
@@ -2620,6 +2773,44 @@ namespace winrt::TerminalApp::implementation
                         });
                     });
                     rowMenu.Items().Append(editTitle);
+                }
+
+                // Rename Automatically — directly below Edit Title, this menu's rename (AI_TITLES.md §13; the user's request of
+                // 2026-12-24: "In all places that allow Rename (via menu context), I want below a Rename Automatically"). It works
+                // for every row: a session the registry has no record of is named from what the row shows (AiRetitleOnDisk), read
+                // at the click — a new title redraws the table, but the folder pass fills a row's inferred folder in silently.
+                {
+                    MenuFlyoutItem autoTitle;
+                    autoTitle.Text(kAutoRenameMenuLabel);
+                    SessSetTip(autoTitle, kAutoRenameMenuTip);
+                    autoTitle.Click([this, rid](const winrt::Windows::Foundation::IInspectable&, const RoutedEventArgs&) {
+                        Dispatcher().RunAsync(CoreDispatcherPriority::Normal, [weak = get_weak(), rid]() {
+                            const auto self = weak.get();
+                            if (!self)
+                            {
+                                return;
+                            }
+                            for (const auto& row : self->_sessionsRows)
+                            {
+                                if (row.id == rid)
+                                {
+                                    const ::Agentmaster::AiRetitleOnDisk onDisk{ row.title, row.dir, row.inferredDir };
+                                    self->_RenameSessionAutomatically(rid, L"sessions page", &onDisk); // noexcept
+                                    return;
+                                }
+                            }
+                            self->_RenameSessionAutomatically(rid, L"sessions page"); // the row left the list meanwhile: the registry's record, if any
+                        });
+                    });
+                    rowMenu.Items().Append(autoTitle);
+                    // Grayed while a new title for this session is on its way, by the state at each OPEN: the menu was built with its
+                    // row, maybe long before. The item weakly: the menu owns this handler.
+                    rowMenu.Opening([weakItem = winrt::make_weak(autoTitle), rid](const winrt::Windows::Foundation::IInspectable&, const winrt::Windows::Foundation::IInspectable&) {
+                        if (const auto item = weakItem.get())
+                        {
+                            item.IsEnabled(!::Agentmaster::AiRetitleInProgress(rid));
+                        }
+                    });
                 }
 
                 // Tags — the bookmark-tags panel (the WT tab menu's "Tags" twin) for this row's

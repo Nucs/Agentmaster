@@ -36,6 +36,7 @@
 #include "AgentMaster/ProfileBootstrap.h" // the cog's Profile row (active dir + Change… picker)
 #include "AgentMaster/SessionRegistry.h"
 #include "AgentMaster/SessionStore.h" // IsSessionFavorite — the session menu's Favorite / Unfavorite label (2026-11-14)
+#include "AgentMaster/SessionTitler.h" // AiRetitleInProgress — the session menu's Rename Automatically is grayed while one runs (AI_TITLES.md §13)
 #include "AgentMenuHeaderClick.h" // AgentWireSubmenuHeaderClick — the session menu's Deactivate ▸ answers a click on itself (2026-11-14)
 #include "AgentMaster/Engine.h" // RecoverableWindows (the "Reopen Windows (N)" recover button)
 #include "AgentMaster/ProcessInspect.h" // ReadTranscriptInfo (read-only Auto Testing of an external) + BringClaudeWindowToFront (EXTERNAL menu)
@@ -2083,8 +2084,42 @@ namespace winrt::TerminalApp::implementation
         });
         menu.Items().Append(rename);
 
+        // Agentmaster (AI_TITLES.md §13 — the user's request of 2026-12-24: "In all places that allow Rename (via menu context),
+        // I want below a Rename Automatically"): directly below Rename, whatever editor that one opens, and the WT tab menu's
+        // twin in the same slot. A Claude session only: a title is written from a Claude Code conversation. Grayed while a new
+        // title for this session is being written already, so a click is never a silent no-op.
+        if (_autoRenameHandler && info && !isCodex)
+        {
+            MenuFlyoutItem autoRename;
+            autoRename.Text(kAutoRenameMenuLabel);
+            autoRename.Icon(glyphIcon(kAutoRenameMenuGlyph));
+            autoRename.IsEnabled(!::Agentmaster::AiRetitleInProgress(id));
+            AgentSetTip(autoRename, kAutoRenameMenuTip);
+            AgentSetAutomationId(autoRename, L"am.sessionmenu.autorename");
+            autoRename.Click([weak, disp, id](const IInspectable&, const RoutedEventArgs&) {
+                // Deferred one tick like every item of this menu: a missing claude.exe opens a dialog, and the closing menu hands
+                // the focus back first.
+                auto act = [weak, id]() {
+                    // Contained (Rule #18): a failure costs this one rename, never the window.
+                    try
+                    {
+                        if (const auto self = weak.get(); self && self->_autoRenameHandler)
+                        {
+                            self->_autoRenameHandler(winrt::hstring{ id });
+                        }
+                    }
+                    catch (...)
+                    {
+                        AgentLogCaughtException(L"session menu: Rename Automatically");
+                    }
+                };
+                if (disp) { disp.TryEnqueue(act); } else { act(); }
+            });
+            menu.Items().Append(autoRename);
+        }
+
         // Agentmaster (SESSION_NOTES.md §3a — the user's picks of 2026-11-16: "Under Rename", "And add F3 hotkey and mention F3
-        // like we do for Rename tab"): "Set Note… (F3)" right under Rename, the WT tab menu's twin in the same slot — the
+        // like we do for Rename tab"): "Set Note… (F3)" right under the renames, the WT tab menu's twin in the same slot — the
         // session's free-text note, shown under the title of its rich hover card. The label follows the note as it is NOW
         // (one session-store read per open, the record cache's one stat), so a session with a note offers "Edit Note…".
         // The PAGE owns the editor card (SetNoteHandler): it opens under the element this menu was opened on — `anchor`,

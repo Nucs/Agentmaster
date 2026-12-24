@@ -9,11 +9,10 @@
 >
 > Decided with the user the same day: the model runs **at the first real prompt** (not after the first reply).
 
-Status: the first-prompt naming is in production since 0.8.0.16 (dae015747). The DEFAULT-title rule (§6a) and **/retitle**
-(§12, 2026-11-26) are code only, **NOT BUILT** — the next build must **purge** (`SessionRegistry.h`'s `SessionTitleSample`
-gained a member). The **instructions** boxes (§7a) and the twenty example titles of both calls (§4, 2026-12-02) are code only,
-**NOT BUILT** — the next build must **purge** too (`SessionModels.h`'s `AppSettings` gained two members, `AgentManagerContent.h`
-four).
+Status: the first-prompt naming (dae015747), the DEFAULT-title rule and **/retitle** (§6a, §12: 845f38f0d) and the
+**instructions** boxes with the twenty example titles (§7a, §4: 425b1000e) are in production (0.8.0.25). **Rename
+Automatically** (§13, 2026-12-24) is code only, **NOT BUILT** — the next build must **purge** (`TerminalPage.h`,
+`AgentManagerContent.h`, `Tab.h` and `TabHeaderControl.h` gained data members).
 
 ## 1. What it does
 
@@ -30,8 +29,9 @@ follow, since the title is one value (Rule #11). What the model is told — its 
 | Every other new session (the launch row, the `+` launcher, Open New Session Here, the Sessions page) | `aiTitleOtherSessions` | off |
 
 Never renamed: a title someone gave (a named Telegram thread, a `/handover` successor's `(handover)`, a fork's `(fork)`), a
-resume, a restore, a fork, a Codex session, and any session the user renames before the model answers. A running session the
-USER asks to rename is §12's: `/retitle` in its Telegram topic.
+resume, a restore, a fork, a Codex session, and any session the user renames before the model answers. A session the USER asks
+to rename is §12's, `/retitle` in its Telegram topic, and §13's, **Rename Automatically** in every menu of the PC that has
+Rename.
 
 ## 2. The mark: who gets a title
 
@@ -152,10 +152,11 @@ Telegram** (`aiTitleTelegramSessions`, on), **AI titles for every other new sess
 title model** (`aiTitleModel`: Sonnet 5.5, the default, or Haiku 5.5; another id written in `settings.json` shows as a third item
 and is kept by a Save; `""` and `off` read as the default), and the two **AI title instructions** boxes (§7a). Each title is one
 model call on the PC's Claude Code login; the first prompt's first 2,000 characters and up to twenty titles of the user's other
-tabs reach Anthropic, as the prompt itself does anyway. The Telegram wizard's folder step says "Its title: named by AI from your
+tabs reach Anthropic, as the prompt itself does anyway. A title asked for (§12, §13) sends the conversation's Minimal transcript in
+the prompt's place, 80,000 characters at the most (about 20,000 tokens). The Telegram wizard's folder step says "Its title: named by AI from your
 first message — rename this thread to choose it yourself" while the Telegram switch is on (MESSAGING.md §21.58).
 
-## 7a. The instructions — the system prompts are the user's to edit (2026-12-02; NOT BUILT)
+## 7a. The instructions — the system prompts are the user's to edit (2026-12-02)
 
 > The user's request (2026-12-02): "Our auto-title should have the ability to edit in settings the instructions we give the
 > title picking model. Have the default in the multiline text box allowing user to add his own instructions on how to title."
@@ -172,7 +173,8 @@ longer text scrolls inside, so the tab's own scroller keeps its length), wrappin
 (`kAiTitleInstructionsMaxChars`):
 - **AI title instructions — a new session's first prompt**: the first-prompt naming's system prompt (`aiTitleInstructions`;
   built in: `AiTitleSystemPrompt`);
-- **AI title instructions — Telegram's /retitle**: /retitle's (`aiRetitleInstructions`; built in: `AiRetitleSystemPrompt`).
+- **AI title instructions — Rename Automatically and Telegram's /retitle**: those of a title asked for (`aiRetitleInstructions`;
+  built in: `AiRetitleSystemPrompt`). One box for both: they are one call (§13 sends no wish).
 
 Under each box a line and a link (`_BuildAiTitleInstructionsBox`, `_RefreshAiTitleInstructionsStatus`):
 - "The default instructions." (dim) · "Your own instructions — Save keeps them; Reset puts the default back." (amber) · "Empty:
@@ -208,7 +210,9 @@ default title still refused and /retitle's current title still refused, but a mo
   `kAiTitleInstructionsMaxChars`, …); the default titles (`AiTitleDefaultFold`, `AiTitleDefaultKey`, `AiTitleIsDefaultName`,
   `AiTitleDefaultTest`); /retitle's half (§12).
 - `AgentMaster/SessionTitler.{h,cpp}`: `StartAiSessionTitles` (the engine's init), `NoteHookForAiSessionTitle` (the bridge
-  sink), `RequestAiRetitle` (§12), the leaked process-wide state, the queue and worker, the system prompts' files (the user's
+  sink), `RequestAiRetitle` (§12, §13), who is being renamed now and who hears it (`AiRetitleInProgress`,
+  `AiRetitlesInProgress`, `AddAiRetitleListener`), the guarded rename (`WriteAiRetitle`), the leaked process-wide state, the queue
+  and worker, the system prompts' files (the user's
   instructions or the built-in prompts), the default titles of a folder (`DefaultTitleLister`), the calls and the guarded
   renames.
 - `SessionModels.h`: `SessionInfo::aiTitlePendingFrom`; `AppSettings::aiTitleTelegramSessions` / `aiTitleOtherSessions` /
@@ -221,6 +225,7 @@ default title still refused and /retitle's current title still refused, but a mo
   (`_BuildAiTitleInstructionsBox`, `_RefreshAiTitleInstructionsStatus`; seeded in `_ShowSettings`, stored in `_SaveSettings`).
 - `Messaging.cpp` / `Messaging.h` (`_aiTitleTelegram`) and `MessagingNewThread.h` (`BuildNewThreadPickerHtml`'s `aiTitle`): the
   wizard's title line.
+- Rename Automatically's half of the UI: §13.
 
 ## 9. Logs (`hooks.log`)
 
@@ -235,7 +240,9 @@ default title still refused and /retitle's current title still refused, but a mo
 - /retitle (§12): `[ai-title] <id8> retitle asked [with a wish (N characters)][, K naming job(s) ahead]`, then
   `[ai-title] <id8> retitle "<old>" -> "<new>" (<model>, <ms> ms, N turns[ (L left out)], C characters of transcript, F folder
   and R recent example titles[, a wish][, your own instructions])` or `[ai-title] <id8> retitle kept "<title>": <why>[ ("<the
-  refused answer>")]`; `[ai-title] <id8> retitle refused: N titles are waiting already`.
+  refused answer>")]`; `[ai-title] <id8> retitle refused: N titles are waiting already`. Rename Automatically (§13) writes the
+  same lines, after its own `[nav] rename automatically <id8> (tab menu | session menu | sessions page)`, which gets a second line
+  when nothing was asked: `… -> no claude.exe`, `… -> one is on its way already`, `… -> refused (…)`.
 - The cog (§7a): `[nav] settings-reset ai-title-instructions (form only — Save commits, Cancel discards)` and
   `… ai-retitle-instructions …` — a box's Reset link.
 
@@ -258,6 +265,9 @@ instructions (§7a): the normalization (CR, CRLF, blanks at line ends, blank lin
 kept), the verdict (the box's CR line breaks and a trailing blank line still read as the default; empty; one added rule, or the
 other call's prompt, is the user's own), what the Save stores and a call sends, the cap (a long text cut, a surrogate pair never
 split), the built-in prompts (pure ASCII, already normalized, far below the cap, today's wording kept) and both keys' round trip.
+Section 11 adds Rename Automatically (§13): the listeners (each title's begin and end, a removed one never called), the set of
+sessions being renamed, the first-prompt mark for a session with no transcript and for one that only ran `/clear`, a session on
+disk with no record, its stored title over its row's, and every verdict of the guarded rename.
 
 **Verified 2026-12-02 without a build:** `cl /Zs` with the release worktree's recorded lines (`AgentManagerContent.Settings.cpp`
 on its PCH, `SessionTitler.cpp`, `Persistence.cpp`, and `Persistence.cpp` again at the CLI's `/W4 /WX`), each with a planted
@@ -299,7 +309,7 @@ The instructions and the twenty examples (§4, §7a; dev, the cog's Tabs & Overl
   the default moved (Reset takes the new one). A box left at the default follows it by itself.
 - The Telegram bot has no way to read or edit the instructions; they live in the cog only.
 
-## 12. /retitle — a running session renamed on request (2026-11-26; NOT BUILT)
+## 12. /retitle — a running session renamed on request (2026-11-26)
 
 > The user's request (2026-11-26): "a new Telegram command which is /retitle which can be sent only on a thread and not a new
 > thread, and it basically asks AI to change the title and explicitly also include in the prompt which is the title right now".
@@ -309,8 +319,8 @@ The instructions and the twenty examples (§4, §7a; dev, the cog's Tabs & Overl
 The Telegram side — the command, the refusals, the reactions and the answers — is MESSAGING.md §21.63. This section is the
 naming.
 
-**Who asks.** `RequestAiRetitle(sessionId, wish, done)` (SessionTitler.h), called by the bot's `_retitleFromTopic`. It queues a
-retitle job behind the naming jobs already waiting (one model call at a time) and returns at once: Queued, AlreadyRunning (one
+**Who asks.** `RequestAiRetitle(sessionId, wish, done)` (SessionTitler.h), called by the bot's `_retitleFromTopic` (the menus of
+the PC ask through its fuller form, §13). It queues a retitle job behind the naming jobs already waiting (one model call at a time) and returns at once: Queued, AlreadyRunning (one
 /retitle per session at a time: a second one is refused while the first is queued or running), QueueFull (`kAiTitleQueueMax`) or
 Unavailable (no registry). Only a Queued job calls `done`, exactly once, on the worker thread; the session's "retitling" mark is
 given back before the call, so the next /retitle is taken. It runs whatever the cog's two switches say (they decide the
@@ -320,7 +330,8 @@ prompt.
 **What the worker reads** (`RetitleOneSession`), fresh when it gets to the job:
 - the session: its title NOW (what the prompt names and the rename guards), its folders, its kind (Codex is refused: no Claude
   Code transcript);
-- the conversation: `RenderTranscriptTurnsFile(…, TurnsOptionsForLevel(TurnsLevel::Minimal), utc)` — the port of the
+- the conversation (none, or a transcript with no turn in it — a session that only ran `/clear` or `/model` — keeps the title:
+  "the session has no conversation yet"; a model asked to name nothing would only guess): `RenderTranscriptTurnsFile(…, TurnsOptionsForLevel(TurnsLevel::Minimal), utc)` — the port of the
   am-agentmaster-cli skill's `transcript --minimal`: the user's messages and each turn's final reply, the fork chain's sessions
   included — of the session's transcript, or its fork source's for a fork with no message of its own
   (`ResolveClaudeDisplayTranscript`). `CutAiRetitleTranscript` keeps it within `kAiRetitleTranscriptChars` (80,000): each block
@@ -365,10 +376,100 @@ the title is still the one the model was shown (a lean pre-check, then the compa
 meanwhile wins. Every window re-pins its tab, and the Telegram topic is renamed with its change line, as for any title change.
 
 **The outcome** (`AiRetitleOutcome`): renamed with `from` / `to`, or kept with `why` — a plain sentence the topic shows ("the
-session is gone", "it runs Codex, and /retitle reads a Claude Code conversation", "Claude Code was not found on this PC", "the
+session is gone", "it runs Codex, and a title is written from a Claude Code conversation", "Claude Code was not found on this PC", "the
 session has no conversation yet", "its transcript could not be read", "claude could not start: …", "the model did not answer
 within 2 min", "claude ended without an answer (exit code N): …", Claude Code's own error, "the model's answer held no title",
 "the model answered the title it already has", "the model answered a default title", "it was renamed while the model named
 it") — with the refused answer in `to` when there was one, the model, the time and the transcript's turn counts.
 
 **Check after the build:** MESSAGING.md §21.63's list.
+
+## 13. Rename Automatically — the same, from every menu that has Rename (2026-12-24; NOT BUILT)
+
+> The user's request (2026-12-24): "In all places that allow Rename (via menu context), I want below a Rename Automatically
+> which will use the title auto-naming we have and set a title for us."
+> Their picks the same day, from pages that showed each choice:
+> - While the AI writes the title, what shows it: **"The title pulses"**, with the note "Also in the sidemenu panel cards. not on
+>   agent manager tab".
+> - When the title is kept, or the call fails: **"Only the log"**.
+
+**Where it is** — always the line directly below that menu's rename:
+
+| Menu | Below |
+|---|---|
+| A tab's right-click menu, and the notification card's copy of it (NOTIFICATIONS.md §11.5) | Rename tab (F2) |
+| The session menu (AGENT_MANAGER.md): a board card, a tree row, a side panel card, an AI result card of an open session | Rename (F2) / Rename |
+| A row of the Sessions page (SESSIONS.md §1) | Edit Title |
+
+For a Claude session only: a title is written from a Claude Code conversation, so a shell tab and a Codex session have no such
+line. Nor have the menus without a Rename (a closed session's card, the External column), and "Rename window…" is about a
+window's name, not a session's title. The words, the tooltip and the sparkles icon are one set for all of them
+(`kAutoRenameMenuLabel` / `Tip` / `Glyph`, AgentCopyActions.h). The line is gray while a new title for that session is on its way,
+judged at every open (`AiRetitleInProgress`).
+
+**What a click does.** `TerminalPage::_RenameSessionAutomatically(sessionId, where, onDisk)`: the `[nav]` line, the app's "Claude
+Code not found" notice when there is no claude.exe, else §12's request with no wish. All of §12 holds: the Minimal transcript and
+the twenty titles, the model and the second instructions box, never the title it has nor a default one, one naming call at a time,
+and the rename written only while the title is still the one the model was shown. The session may be running, parked or closed,
+and its tab in any window. Clicking again asks for yet another title. Measured on this PC with this very session (Sonnet 5.5,
+2026-12-24): "am context menu" → "Rename Automatically Menu Item", 2.6 s from the request to the new title.
+
+Two cases the topic's command does not have:
+- **Nothing to read yet** (no transcript, or no turn in it): `AiRetitleRequest::nameAtFirstPrompt` gives the session the
+  first-prompt naming's mark (§2) with the title it has now, whatever the cog's two switches say, so its first real prompt names it
+  (§3) — unless the user renames it before. `/retitle` marks nothing: its topic says why, and the user asks again.
+- **A session Agentmaster never opened** (a row of the Sessions page with no registry record): `AiRetitleRequest::onDisk` carries
+  the row's title and folders, and the new title goes where Edit Title puts it, the session store (`SetStoredSessionTitle`), only
+  while the stored title is still the one the job began with (`WriteAiRetitle`). A record always wins over the row.
+
+**The pulse.** The old title fades in and out while the new one is written — Opacity 1 → 0.25 → 1 every 1.3 s — on the session's
+tab, on its side panel cards (a session card, a closed row, an AI result card; in every window that lists it) and on its row of
+the Sessions page. With Windows' animation effects off it stands dimmed (0.5) instead. The Agent Manager page never pulses (the
+user's note): its cards and rows take the new title like any rename. `/retitle` pulses the same surfaces; a first-prompt naming
+does not.
+- `AgentTitlePulse` (AgentAmbientAnimation), made by `AgentSetTitlePulse` — the one call every surface makes — when a title starts
+  being written and dropped when that ends, so a title at rest holds nothing for it. A Composition loop that begins and ends on
+  Opacity 1; it runs only while the title is in the live tree, and starts afresh when the title comes back into it (a card's title
+  changes its parent when its first tag or its pin arrives). ⚠ Whether the title is in the tree is read BEFORE the pulse adds its
+  Loaded handler and then kept from the events: that handler makes `IsLoaded()` false on a title that is on screen already
+  (CLAUDE.md, Gotcha). What it draws is measured by `tools/xaml-title-pulse-probe`: run it after a change to the class.
+- The titler tells its listeners that a session's retitle began or ended — only the id: a job that ends within milliseconds can
+  overtake the call that announced it, so everyone reads the set. Every window registers one at its engine init
+  (`_aiRetitleListenerToken`, removed in `~TerminalPage`, Rule #10) and hops to its UI thread: `_OnAiRetitleChanged` →
+  `_ApplyAiRetitlePulses` (the tabs: `Tab::SetAgentTitleWriting` → `TabHeaderControl::SetTitlePulse`), `_SidePanelNoteRetitle` (the
+  cards: the model's `titleWriting`, patched in place by `_SidePanelRefreshIndicators`) and `_SessionsNoteRetitle` (the row).
+- At the end the title goes in FIRST and the pulse stops in the same tick: the tab is re-pinned from the registry, the card list is
+  updated past its 500 ms throttle, the Sessions table is redrawn (a page hidden behind a tab when it returns).
+- In words, for a screen reader and the e2e driver: the item status of the tab and of a card says `being renamed`
+  (`kAgentStatusBeingRenamed`).
+
+**When nothing changes** the pulse ends and the old title stands; why is in hooks.log only (§9: `retitle kept "<title>": <why>`).
+
+**Verified 2026-12-24 without a build:** `TestAiSessionTitle` (174 checks) and the whole suite (222 tests, the 3 known
+`TestTaskbarBadge` failures only) in an isolated copy; five deliberate defects in the titler, each caught (a rename made meanwhile
+overwritten, in the registry and in the store; the mark never set; the end never announced; a conversation with no turn sent to
+the model); the real titler against the real model, once with a record and once as a row on disk; and `cl /Zs` over the 56 units
+that see a changed header — 53 pass, and 3 that this change does not touch fail only on members the saved projection predates —
+with five planted errors failing at their lines; and the pulse as it is drawn, by `tools/xaml-title-pulse-probe` (its first form
+compiled clean and never moved on a visible title).
+
+**Check after the build** (dev; the cog's switches as they are):
+1. Right-click a Claude tab with a few turns: **Rename Automatically** stands right below "Rename tab (F2)" with its sparkles. Click
+   it: the tab's title pulses, and so does its side panel card's; within ~5 s both show a new title and stand still. The Agent
+   Manager page's card and row do not pulse and show the new title. `[nav] rename automatically …`, `[ai-title] … retitle "…" ->
+   "…"`.
+2. While it pulses, right-click the tab again: the line is gray.
+3. The same from a side panel card, a board card, a tree row (`Rename (F2)`, then this), an AI result card of an open session, and
+   a notification card's right-click menu.
+4. The Sessions page: a row's line below Edit Title; the row's title pulses, then changes, in place in the sort and the search; the
+   detail's heading follows when the row is selected. On a row of a session never opened in Agentmaster too: after a restart it
+   keeps the new title.
+5. Rename the tab by hand while it pulses: the hand-made title stays; hooks.log says `it was renamed while the model named it`.
+6. A fresh session with no prompt: click it — nothing changes at once (`its first prompt names it`); send a first prompt: the tab is
+   renamed, with both of the cog's AI-title switches off.
+7. A shell tab and a Codex tab: no such line.
+8. Two windows, the same session on a GLOBAL side panel in the second: both cards pulse. `/retitle` in Telegram pulses them too.
+9. Windows' animation effects off (Settings › Accessibility › Visual effects): the title stands dimmed until the new one is in.
+10. During the pulse, pin the card or give the session its first tag: the title keeps pulsing at its new place in the band.
+11. The cog: the second box reads "AI title instructions — Rename Automatically and Telegram's /retitle", and a rule written there
+    shows in the next title.

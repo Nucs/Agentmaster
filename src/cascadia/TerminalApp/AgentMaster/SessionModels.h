@@ -1740,8 +1740,9 @@ namespace Agentmaster
         // kept as the MARK that the session waits for an AI title ("" = no title owed: every record from before the feature, a
         // session someone named, a fork, a resume, a switch that was off at its launch). PERSISTED (omitted while empty), so a
         // restart between the launch and the first prompt keeps the promise. Set once by the launch seam
-        // (TerminalPage::_LaunchClaudeSession, AiSessionTitle.h AiTitleWantedAtLaunch) and cleared by the titler
-        // (SessionTitler.cpp) in the SAME registry update that takes it — at the first real prompt, or at any prompt once the
+        // (TerminalPage::_LaunchClaudeSession, AiSessionTitle.h AiTitleWantedAtLaunch) — or later, by the titler, to the title the
+        // session has then, when the user picks Rename Automatically on a session with no conversation yet (AI_TITLES.md §13) —
+        // and cleared by the titler (SessionTitler.cpp) in the SAME registry update that takes it — at the first real prompt, or at any prompt once the
         // title differs from it (the user renamed the tab: the name is theirs). ⚠ Compare it with `title` before acting: a mark
         // whose title moved on means "renamed", never "rename it now". A one-shot flag: volatile for the older-writer repair.
         std::wstring aiTitlePendingFrom;

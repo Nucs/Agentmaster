@@ -667,6 +667,13 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
+    // Agentmaster (AI_TITLES.md §13): see TabHeaderControl.h. The status dot's wrap supplies the compositor when the thread has
+    // none yet, like the flash ring's blink: the title itself must never get a hand-out visual.
+    void TabHeaderControl::SetTitlePulse(bool writing) noexcept
+    {
+        AgentSetTitlePulse(_titlePulse, HeaderAgentStatusDotWrap(), HeaderTextBlock(), writing);
+    }
+
     // Agentmaster (bookmark tags): rebuild the HeaderTagBookmarks overlay row from
     // TabStatus.AgentTagsSpec — one small bookmark-ribbon Polygon per '\n'-separated
     // "name\t#AARRGGBB" line. The COLOR rides the spec: the page resolves it once at the producer

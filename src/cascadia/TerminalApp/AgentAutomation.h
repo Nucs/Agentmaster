@@ -150,6 +150,9 @@ namespace winrt::TerminalApp::implementation
     // SESSION_NOTES.md §4b / §4c: the session has a NOTE — the glyph after a tab's title, the glyph in a side panel card's band.
     // The note's TEXT is never put in a status (it can be a paragraph); a reader opens the note editor to read it.
     inline constexpr std::wstring_view kAgentStatusNote = L"note";
+    // AI_TITLES.md §13: the AI is writing the session a new title (Rename Automatically, /retitle) — the title's pulse in words,
+    // on a tab and on a side panel card. Without it a screen reader hears nothing between the click and the new title.
+    inline constexpr std::wstring_view kAgentStatusBeingRenamed = L"being renamed";
     // SIDE_PANEL.md §2j: a side panel card pinned to the top (its band's pushpin). Not a plain "pinned": that word names
     // Telegram's "never idle" pin in the AI search's tab words (SessionSearchTools), a different feature.
     inline constexpr std::wstring_view kAgentStatusPinnedToTop = L"pinned to the top";

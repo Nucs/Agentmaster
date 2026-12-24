@@ -395,6 +395,11 @@ namespace winrt::TerminalApp::implementation
     {
         _tagsHandler = std::move(handler);
     }
+    // Agentmaster (AI_TITLES.md §13): the session menu's "Rename Automatically" — see the header.
+    void AgentManagerContent::SetAutoRenameHandler(std::function<void(winrt::hstring)> handler)
+    {
+        _autoRenameHandler = std::move(handler);
+    }
     // Agentmaster (SESSION_NOTES.md §3a): the session menu's "Set Note… (F3)" and the tree row's F3 — see the header.
     void AgentManagerContent::SetNoteHandler(std::function<void(winrt::hstring, winrt::Windows::UI::Xaml::FrameworkElement)> handler)
     {

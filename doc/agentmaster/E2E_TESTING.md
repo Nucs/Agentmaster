@@ -559,6 +559,10 @@ differs from the plan above, and why:
   fallback (a template XAML refused) the row is a submenu of three check items under the same ids;
   a card's session menu adds `am.side.pin` ("Pin to Top", right under Jump to Tab) and `am.side.unpin` ("Unpin", on a
   pinned card only) — SIDE_PANEL.md §2j, 2026-11-06, NOT BUILT; a menu item exists only while its menu is open;
+  Rename Automatically (AI_TITLES.md §13, 2026-12-24, NOT BUILT): `am.tabmenu.autorename` in a tab's menu and
+  `am.sessionmenu.autorename` in the session menu, both directly below that menu's rename and disabled while a title for the
+  session is on its way; meanwhile the ItemStatus of `am.tab.<key>`, `am.side.card.<key>` and `am.side.ai.result.<key>` holds
+  `being renamed` (the title's pulse itself is only pixels);
   the session menu's Rename item is `am.sessionmenu.rename` on every surface ("Rename (F2)" on the board and the tree,
   "Rename" on a side panel card), and on a side panel card it opens the floating rename card (SIDE_PANEL.md §2o,
   2026-11-18, NOT BUILT): `am.side.rename.box` (the title box, named by its placeholder "The session's new title"),

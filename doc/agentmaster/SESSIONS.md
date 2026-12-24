@@ -94,6 +94,12 @@
   (`SetStoredSessionTitle`) — exactly the overlay the browser reads for closed/historical rows
   (`LoadAllStoredSessionTitles`). Either way the edit reflects instantly into the in-memory rows + search
   index (no re-gather) and survives across windows/runs.
+- **Rename Automatically** (2026-12-24, NOT BUILT; AI_TITLES.md §13): right below Edit Title in the row's menu — the AI writes the
+  session's title from its conversation, for every row, a session Agentmaster never opened included
+  (`_RenameSessionAutomatically` with the row's title and folders, `AiRetitleOnDisk`; its new title goes to the SessionStore like an
+  edited one). The row's title pulses meanwhile (`_SessionsNoteRetitle`; the title's Border carries the mark `am-title`, and a
+  render that lists the session starts the pulse again), then the table is redrawn as after an edit; a page hidden behind a tab is
+  redrawn when it returns (`_sessionsTitlesDirty`). The line is gray while one is on its way.
 - **Hide from list:** a row's **right-click → "Hide from list"** drops that session from the
   browser (`_HideSessionFromList`), persisted in `AppSettings.hiddenSessionIds` via a freshest-disk
   read-modify-write (the splitter/`treeSort` pattern), so it survives restarts. The render filters
@@ -364,7 +370,8 @@ projects/K--source-X/  ◄── enc(cwd)                                 ┌─
      action (**Jump to tab** when OPEN, else **Resume here**) PLUS **Fork here** on EVERY row —
      including a live one, since a fork writes its OWN transcript so the two-writers hazard
      doesn't apply (`_ForkSessionFromDisk`) — **Edit Title** (rename in place → the durable
-     SessionStore title; also the **slow-double-click** gesture — see "Edit title" in §1),
+     SessionStore title; also the **slow-double-click** gesture — see "Edit title" in §1), **Rename
+     Automatically** under it (§1),
      **Open New Session Here**, a **Filter ▸** submenu
      (By Same Directory / Branch / Day / Week / Month / Fork Family — the AND-stacking browse facets,
      §1), and **Hide from list**

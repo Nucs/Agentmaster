@@ -2584,12 +2584,12 @@ namespace winrt::TerminalApp::implementation
         _setAiTitleModel.Header(winrt::box_value(L"AI title model"));
         _setAiTitleModel.Items().Append(winrt::box_value(L"Sonnet 5.5 (default)")); // index 0 == claude-sonnet-5-5
         _setAiTitleModel.Items().Append(winrt::box_value(L"Haiku 5.5 (faster)")); // index 1 == claude-haiku-5-5
-        AgentSetTip(_setAiTitleModel, L"The model that names a new session (and answers Telegram's /retitle). Each title is one hidden Claude Code call on this PC's login (a few seconds, a few hundred tokens); the session's first prompt (its first 2,000 characters) and up to 20 titles of your other tabs are sent, as the prompt itself is anyway.");
+        AgentSetTip(_setAiTitleModel, L"The model that names a new session, and that writes the title of Rename Automatically and of Telegram's /retitle. Each title is one hidden Claude Code call on this PC's login, a few seconds. A new session's title is written from its first prompt (the first 2,000 characters) and up to 20 titles of your other tabs: a few hundred tokens. A title you ask for is written from the conversation instead \x2014 your messages and Claude's final replies, 80,000 characters at the most (about 20,000 tokens).");
         panel.Children().Append(_setAiTitleModel);
         // AI_TITLES.md §7a — THE INSTRUCTIONS (the user's request of 2026-12-02): each naming call's system prompt in a box of
         // its own, always shown and scrolling inside, starting on today's built-in prompt — the user's picks that day: "Two
         // boxes", "Shown, scrolls", "you must maintain today's prompts". The first-prompt naming's box first (the switches
-        // above are its), then /retitle's.
+        // above are its), then the box of a title asked for: Rename Automatically (§13) and /retitle.
         _BuildAiTitleInstructionsBox(panel, false, _setAiTitleInstructions, _setAiTitleInstructionsStatus);
         _BuildAiTitleInstructionsBox(panel, true, _setAiRetitleInstructions, _setAiRetitleInstructionsStatus);
         // FAVORITES.md §5a: which glyph marks a FAVORITE (starred) session on its live tab — Crown
@@ -6441,7 +6441,7 @@ namespace winrt::TerminalApp::implementation
     void AgentManagerContent::_BuildAiTitleInstructionsBox(const StackPanel& panel, bool retitle, TextBox& box, TextBlock& status)
     {
         box = TextBox{};
-        box.Header(winrt::box_value(retitle ? L"AI title instructions \x2014 Telegram's /retitle" : L"AI title instructions \x2014 a new session's first prompt"));
+        box.Header(winrt::box_value(retitle ? L"AI title instructions \x2014 Rename Automatically and Telegram's /retitle" : L"AI title instructions \x2014 a new session's first prompt"));
         box.AcceptsReturn(true);
         box.TextWrapping(TextWrapping::Wrap);
         // Prose full of technical words: red squiggles under "emoji" or "Agentmaster" would only pull the eye off the rules.
@@ -6454,7 +6454,7 @@ namespace winrt::TerminalApp::implementation
         box.MaxLength(static_cast<int32_t>(::Agentmaster::AiTitle::kAiTitleInstructionsMaxChars));
         ScrollViewer::SetVerticalScrollBarVisibility(box, ScrollBarVisibility::Auto);
         AgentSetTip(box, retitle ?
-                             L"The whole system prompt of Telegram's /retitle: what the model is told when you ask a running session for a new title. It starts on Agentmaster's own instructions; add your own rules on how to title, or rewrite it. The model also gets the conversation, the folder, the title the tab has now, the default titles, up to 20 titles of your other tabs and your wish \x2014 those are added by Agentmaster and cannot be edited away here.\n\nSaved as your own only when it differs from the default; an emptied box goes back to the default. Applies to the next /retitle." :
+                             L"The whole system prompt of Rename Automatically (the right-click menus) and of Telegram's /retitle: what the model is told when you ask for a new title of a session. It starts on Agentmaster's own instructions; add your own rules on how to title, or rewrite it. The model also gets the conversation, the folder, the title the tab has now, the default titles, up to 20 titles of your other tabs and, with /retitle, your wish \x2014 those are added by Agentmaster and cannot be edited away here.\n\nSaved as your own only when it differs from the default; an emptied box goes back to the default. Applies to the next title you ask for." :
                              L"The whole system prompt of the AI title a new session gets at its first prompt: what the model is told. It starts on Agentmaster's own instructions; add your own rules on how to title (a prefix, a language, a length), or rewrite it. The model also gets the folder, the default titles, up to 20 titles of your other tabs as a reference for your style, and the first message \x2014 those are added by Agentmaster and cannot be edited away here.\n\nSaved as your own only when it differs from the default; an emptied box goes back to the default. Applies to the next session named.");
         // Through the page's weak reference, the mods switches' idiom: the box lives in the overlay this page owns, and a handler
         // holding the page strongly would keep it alive.

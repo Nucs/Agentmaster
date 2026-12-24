@@ -260,7 +260,10 @@ side panel's cards on screen (SP-17 phases 10–11, TCM-10; SIDE_PANEL.md §2l; 
 Favorite, and a click on Deactivate itself — there and in the tab menu — parks that one tab (SP-02 phases 9–10, TCM-11;
 AGENT_MANAGER.md *The session menu*, *Deactivating sessions*; no test written yet) · a side-panel card's Rename opens a
 floating rename card under the card — Enter renames, Esc cancels, a click outside renames — whose rename reaches the tab,
-every window and the Telegram topic; it did nothing visible before (SP-18, SP-K4; SIDE_PANEL.md §2o; no test written yet).
+every window and the Telegram topic; it did nothing visible before (SP-18, SP-K4; SIDE_PANEL.md §2o; no test written yet) ·
+**Rename Automatically** stands right below every menu's Rename (a tab, a side-panel card, a board card, a tree row, a Sessions
+row): the AI writes the title from the conversation, and the title pulses on the tab and the cards until it is in (TCM-12;
+AI_TITLES.md §13; no test written yet).
 
 **The regression base** — older behaviors the recent releases build on, covered because every new feature leans on
 them: the /handover family (HND-01, HND-03, HND-04, HND-05, HND-07, HND-08), the Sessions browser (SES-01, SES-02,

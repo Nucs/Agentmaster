@@ -9541,7 +9541,7 @@ Logs:
 
 **Check after the build:** flows/06 INT-12 phase 8, its Telegram bullet.
 
-### 21.63 /retitle — AI writes a running session a new title from its conversation (2026-11-26; NOT BUILT — the next build must purge: `SessionRegistry.h`'s `SessionTitleSample` gained a member)
+### 21.63 /retitle — AI writes a running session a new title from its conversation (2026-11-26; in production)
 
 > The user's request (2026-11-26): "I want you to add a new Telegram command which is /retitle which can be sent only on a
 > thread and not a new thread, and it basically asks AI to change the title and explicitly also include in the prompt which is
@@ -9594,9 +9594,13 @@ the message, and never holds it for the session (replayed at the bind it would r
   preferred title style, the system prompt says;
 - the wish, inside `<wish>` tags (one line, at most 300 characters, `NormalizeAiRetitleWish`).
 
+**At the PC** the session's title pulses on its tab and its side panel cards from the command to the answer, as when the user
+picks **Rename Automatically** there (AI_TITLES.md §13, 2026-12-24, NOT BUILT). A session with no turn yet (only `/clear`, `/model`)
+keeps its title: "the session has no conversation yet".
+
 **Whatever the switches say.** The cog's two AI-title switches decide only the automatic naming at a new session's first
 prompt; `/retitle` is the user's explicit ask and always runs. The cog's **AI title model** (Sonnet 5.5 by default) is the model
-asked, and its **AI title instructions — Telegram's /retitle** box is the call's system prompt (`aiRetitleInstructions`, `""` =
+asked, and its **AI title instructions — Rename Automatically and Telegram's /retitle** box is the call's system prompt (`aiRetitleInstructions`, `""` =
 the built-in prompt; AI_TITLES.md §7a).
 
 **The call** (the titler's worker, one model call at a time behind any first-prompt naming; `RequestAiRetitle`,

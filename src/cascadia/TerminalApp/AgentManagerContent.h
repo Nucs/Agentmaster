@@ -186,6 +186,12 @@ namespace winrt::TerminalApp::implementation
         //             It must not throw (the item's click contains and logs a throw anyway).
         // Never throws (a std::function move).
         void SetNoteHandler(std::function<void(winrt::hstring, winrt::Windows::UI::Xaml::FrameworkElement)> handler);
+        // Agentmaster (AI_TITLES.md §13): what the session menu's "Rename Automatically" does — the page asks the AI titles for a
+        // new title of that session (TerminalPage::_RenameSessionAutomatically). It works for any window's session, open or closed:
+        // only its transcript is read, and the title reaches every window through the registry. Until this is set the menu has no
+        // such item (an item that could do nothing is left out). The handler gets the session's id on the UI thread, one
+        // dispatcher tick after the click; it must hold the page WEAKLY, and what it throws is logged by the menu.
+        void SetAutoRenameHandler(std::function<void(winrt::hstring)> handler);
         // Agentmaster (the session menu's "Mark Unread", 2026-11-14 — the user's "Add to sidemenu right click menu context:
         // Favorite, Mark Unread, Open In Explorer", in every session menu by their pick): install the page's action behind
         // the item — the WT tab menu's "Mark Unread" for this session: its tab's red ring flashes until the user visits the
@@ -1514,6 +1520,7 @@ namespace winrt::TerminalApp::implementation
         std::function<void(winrt::hstring, winrt::hstring)> _forkManagedSessionHandler; // Agentmaster: Triage Board / Explorer-tree "Fork session" -> kind-aware fork of a managed session (the WT tab menu's fork), opening the fork in the acting window. (sessionId, model) — model "" = Default (the launch-model picker)
         std::function<void(winrt::hstring, winrt::hstring)> _renameHandler; // Agentmaster: Explorer-tree rename -> page (registry title + tab title in lockstep)
         std::function<void(winrt::hstring, winrt::Windows::UI::Xaml::FrameworkElement)> _tagsHandler; // Agentmaster (bookmark tags): board-card / tree-row "Tags" -> page opens the tag editor panel (sessionId, the clicked element as the anchor)
+        std::function<void(winrt::hstring)> _autoRenameHandler; // Agentmaster (AI_TITLES.md §13): the session menu's "Rename Automatically" -> the page asks the AI titles for a new title (SetAutoRenameHandler); empty = the menu has no such item
         std::function<void(winrt::hstring, winrt::Windows::UI::Xaml::FrameworkElement)> _noteHandler; // Agentmaster (SESSION_NOTES.md §3a): the session menu's "Set Note… (F3)" and the tree row's F3 -> page opens the note editor card (sessionId, the element as the anchor); empty until the page wires it (SetNoteHandler) — the item is then not offered
         std::function<void(winrt::hstring)> _markUnreadHandler; // Agentmaster (2026-11-14): the session menu's "Mark Unread" -> the page marks the session unread in the window hosting its tab (SetMarkUnreadHandler); null until wired — the item then does nothing
         std::function<void(winrt::hstring)> _toggleFavoriteHandler; // Agentmaster (2026-11-14): the session menu's "Favorite" / "Unfavorite" -> the page flips the session's ★ and repaints its tab's crown wherever it is hosted (SetToggleFavoriteHandler); null until wired — the item then does nothing
@@ -2204,8 +2211,8 @@ namespace winrt::TerminalApp::implementation
         winrt::Windows::UI::Xaml::Controls::ComboBox _setAiTitleModel{ nullptr };
         std::wstring _aiTitleModelCustom; // that model id ("" = none: the combo has its two items only)
         // AI_TITLES.md §7a — THE INSTRUCTIONS (the user's request of 2026-12-02): two always-shown multi-line boxes holding the
-        // SYSTEM PROMPT of each naming call — the first-prompt naming's (AppSettings::aiTitleInstructions) and Telegram's
-        // /retitle's (aiRetitleInstructions). Each opens on the stored text, or the built-in prompt while the key is empty, and its
+        // SYSTEM PROMPT of each naming call — the first-prompt naming's (AppSettings::aiTitleInstructions) and that of a title
+        // asked for, by a menu's Rename Automatically or Telegram's /retitle (aiRetitleInstructions). Each opens on the stored text, or the built-in prompt while the key is empty, and its
         // Save stores "" again when the box still holds the built-in text or nothing (AiTitleInstructionsToSave), so the default
         // keeps following later builds. Under each box a status line (the built-in text / your own / empty) beside a Reset link
         // that refills the box with the built-in prompt (form only: Save commits, Cancel discards).
@@ -2220,8 +2227,8 @@ namespace winrt::TerminalApp::implementation
         /// prompt). Its TextChanged and the link's Click reach the page through a weak reference (the overlay is the page's own).
         /// </summary>
         /// <param name="panel">The Tabs &amp; Overlay panel the box, the row and nothing else are appended to.</param>
-        /// <param name="retitle">false = the first-prompt naming's box (AiTitleSystemPrompt); true = /retitle's
-        /// (AiRetitleSystemPrompt): its header, tip, Reset text and the [nav] log word.</param>
+        /// <param name="retitle">false = the first-prompt naming's box (AiTitleSystemPrompt); true = the one of a title asked
+        /// for, Rename Automatically's and /retitle's (AiRetitleSystemPrompt): its header, tip, Reset text and the [nav] log word.</param>
         /// <param name="box">Receives the TextBox (one of the two members above).</param>
         /// <param name="status">Receives the status TextBlock (one of the two members above).</param>
         /// <exception cref="winrt::hresult_error">If a XAML element cannot be created or appended (the cog's build lets it pass,

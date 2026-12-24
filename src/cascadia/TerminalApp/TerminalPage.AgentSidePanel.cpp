@@ -127,6 +127,7 @@
 #include "AgentMaster/SessionFolderFilter.h" // CollectSessionFolders / SortFoldersByUse — the folder card's "folders of the sessions" section (SIDE_PANEL.md §2l)
 #include "AgentMaster/SessionStore.h" // GetSessionTags / LoadAllTagColors / SessionTagsEpoch — the cards' bookmark-tag strip (cached per card until a tag changes)
 #include "AgentMaster/SessionTitleEdit.h" // SessionTitleToCommit / SessionTitleBoxText / FirstSessionTitleLine — what the rename card writes (SIDE_PANEL.md §2o)
+#include "AgentMaster/SessionTitler.h" // AiRetitlesInProgress / AiRetitleInProgress — the cards whose title pulses while the AI writes a new one (AI_TITLES.md §13)
 
 #include <algorithm>
 #include <bit> // std::popcount — how many filters a facet mask holds (the build's log line, the [nav] lines; SIDE_PANEL.md §2l)
@@ -1264,6 +1265,7 @@ namespace
         status.Add(view.open ? impl::AgentStateWord(view.base.model.state) : std::wstring_view{ L"closed" })
             .Add(impl::kAgentStatusCodex, view.base.model.codex)
             .Add(impl::kAgentStatusPinnedToTop, view.base.model.pinned) // SIDE_PANEL.md §2j: the band's pushpin, in words
+            .Add(impl::kAgentStatusBeingRenamed, view.base.model.titleWriting) // AI_TITLES.md §13: the title's pulse, in words
             .Add(tags)
             .Add(impl::kAgentStatusSelected, selected);
         impl::AgentSetItemStatus(view.base.title, status.Text());
@@ -1475,6 +1477,7 @@ namespace
             .Add(impl::kAgentStatusCacheWarm, model.cacheWarm)
             .Add(impl::kAgentStatusPinnedToTop, model.pinned) // SIDE_PANEL.md §2j: the band's pushpin, in words
             .Add(impl::kAgentStatusNote, model.hasNote) // SESSION_NOTES.md §4c: the band's note glyph, in words
+            .Add(impl::kAgentStatusBeingRenamed, model.titleWriting) // AI_TITLES.md §13: the title's pulse, in words
             .Add(tags)
             .Add(impl::kAgentStatusSelected, selected);
         impl::AgentSetItemStatus(view.title, status.Text());
@@ -5854,6 +5857,34 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
+    // Agentmaster (AI_TITLES.md §13): see TerminalPage.h.
+    void TerminalPage::_SidePanelNoteRetitle(const std::wstring& sessionId, const bool writing)
+    {
+        if (!_sidePanelBuilt)
+        {
+            return;
+        }
+        if (!writing)
+        {
+            if (const auto row = std::find(_sidePanelRowIds.begin(), _sidePanelRowIds.end(), sessionId); row != _sidePanelRowIds.end())
+            {
+                const size_t index = static_cast<size_t>(row - _sidePanelRowIds.begin());
+                if (index < _sidePanelRowModels.size() && _sidePanelRowModels[index].closed)
+                {
+                    // A closed row's title comes from the history query's result, not from the registry the update below reads.
+                    _SidePanelHistoryRequery(/*debounce*/ false); // noexcept
+                }
+                // The user watches this card for its new title, so not at the next free slot of the throttle: one update writes
+                // the title and ends its pulse in the same pass. Under the AI view, or collapsed, it only marks the list stale.
+                _SidePanelScheduleRebuild(/*force*/ !_sidePanelCollapsed);
+            }
+        }
+        // The pulse of every row, in place (after an update above there is nothing left to write), and the AI view's result
+        // cards, whose title and pulse a refresh reads afresh. Both do nothing without rows or outside that view.
+        _SidePanelRefreshIndicators(/*rereadCacheWarm*/ false);
+        _SidePanelAiRefreshResults();
+    }
+
     void TerminalPage::_SidePanelRefreshIndicators(bool rereadCacheWarm)
     {
         if (!_sidePanelBuilt || _sidePanelRowIds.empty())
@@ -5880,15 +5911,20 @@ namespace winrt::TerminalApp::implementation
             // 1. The FLASH RING of every row: membership in the census union — the sessions whose tab's ring is flashing,
             //    in whichever window hosts it (each page publishes its own set; the census unions them). Sorted, so one
             //    binary search per row; a few hundred rows cost microseconds.
+            //    With it the title's PULSE (AI_TITLES.md §13): the sessions the AI is writing a new title for, a sorted list too —
+            //    empty nearly always, and a closed row can be in it (renamed from the Sessions page).
             const auto unread = ::Agentmaster::CurrentUnreadSessionIds();
+            const auto writing = ::Agentmaster::AiRetitlesInProgress();
             for (size_t row = 0; row < count; ++row)
             {
                 auto& model = _sidePanelRowModels[row];
                 // A closed row (SIDE_PANEL.md §2r) never rings: the census counts the tabs, and it has none.
                 const bool ring = !model.closed && std::binary_search(unread.begin(), unread.end(), _sidePanelRowIds[row]);
-                if (model.flashRing != ring)
+                const bool titleWriting = !writing.empty() && std::binary_search(writing.begin(), writing.end(), _sidePanelRowIds[row]);
+                if (model.flashRing != ring || model.titleWriting != titleWriting)
                 {
                     model.flashRing = ring;
+                    model.titleWriting = titleWriting;
                     changed.push_back(row);
                 }
             }
@@ -6586,6 +6622,14 @@ namespace winrt::TerminalApp::implementation
                 }
             }
 
+            // AI_TITLES.md §13: whose title pulses. Over ALL the rows, not in the model builders: a closed row's model is kept from
+            // the last update (above) or comes from a worker, so its flag says what held then.
+            const auto writing = ::Agentmaster::AiRetitlesInProgress(); // sorted; empty nearly always
+            for (size_t i = 0; i < models.size(); ++i)
+            {
+                models[i].titleWriting = !writing.empty() && std::binary_search(writing.begin(), writing.end(), order[i]);
+            }
+
             // Keep the rows: the realized range is a window over them, and a scroll realizes other rows from these
             // stored models without a new snapshot or a registry read (SIDE_PANEL.md §2f).
             _sidePanelRowIds = std::move(order);
@@ -6790,6 +6834,10 @@ namespace winrt::TerminalApp::implementation
                     {
                         leaving->second.glyph->Shutdown();
                     }
+                    if (leaving->second.titlePulse)
+                    {
+                        leaving->second.titlePulse->Stop(); // its handlers leave the title with it (AI_TITLES.md §13); noexcept
+                    }
                 }
                 _sidePanelCardViews.erase(op.key);
                 break;
@@ -6952,6 +7000,10 @@ namespace winrt::TerminalApp::implementation
             if (view.glyph)
             {
                 view.glyph->Shutdown();
+            }
+            if (view.titlePulse)
+            {
+                view.titlePulse->Stop(); // AI_TITLES.md §13; noexcept
             }
         }
         _CloseNoteHoverCard(); // belt: a hover card pending for a row with no card closes with the list (noexcept)
@@ -8137,6 +8189,12 @@ namespace winrt::TerminalApp::implementation
         if (fresh || model.darkInk != shown.darkInk)
         {
             view.title.Foreground(model.darkInk ? Fill(0xFF, 0x10, 0x10, 0x10) : Fill(0xFF, 0xF0, 0xF0, 0xF0));
+        }
+        // The title PULSES while the AI writes a new one (AI_TITLES.md §13; the user's pick of 2026-12-24, "Also in the sidemenu
+        // panel cards"). After the text above on purpose: the update that brings the new title also ends the pulse.
+        if (fresh || model.titleWriting != shown.titleWriting)
+        {
+            AgentSetTitlePulse(view.titlePulse, view.bandArea, view.title, model.titleWriting); // noexcept
         }
         // The tag strip shows the tags, their colors and — in its "+N" count — the title's ink.
         if (fresh || model.tags != shown.tags || model.tagArgb != shown.tagArgb || (!model.tags.empty() && model.darkInk != shown.darkInk))
@@ -17849,6 +17907,10 @@ namespace winrt::TerminalApp::implementation
             {
                 view.base.glyph->Shutdown();
             }
+            if (view.base.titlePulse)
+            {
+                view.base.titlePulse->Stop(); // AI_TITLES.md §13; noexcept
+            }
         }
         _sidePanelAiResultViews.clear();
         try
@@ -17937,6 +17999,7 @@ namespace winrt::TerminalApp::implementation
             m.bandHex = ::Agentmaster::ResolveSessionColorHex(mode, standIn, dirColors);
         }
         m.title = !out.title.empty() ? out.title : (L"session " + ::Agentmaster::ShortId(id));
+        m.titleWriting = ::Agentmaster::AiRetitleInProgress(id); // AI_TITLES.md §13: this session's title pulses here as on its own card
         if (!lean && !entry)
         {
             m.title += L" \x2014 reading\x2026"; // its index entry is on its way from disk (_SidePanelAiFetchMissingEntries)
@@ -18161,6 +18224,10 @@ namespace winrt::TerminalApp::implementation
         if (fresh || model.darkInk != shown.darkInk)
         {
             b.title.Foreground(model.darkInk ? Fill(0xFF, 0x10, 0x10, 0x10) : Fill(0xFF, 0xF0, 0xF0, 0xF0));
+        }
+        if (fresh || model.titleWriting != shown.titleWriting)
+        {
+            AgentSetTitlePulse(b.titlePulse, b.bandArea, b.title, model.titleWriting); // the session card's own pulse (AI_TITLES.md §13); noexcept
         }
         if (fresh || model.tags != shown.tags || model.tagArgb != shown.tagArgb || (!model.tags.empty() && model.darkInk != shown.darkInk))
         {

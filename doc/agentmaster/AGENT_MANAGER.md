@@ -302,7 +302,8 @@ One menu for a board card, a tree row and a side-panel card (`_MakeLazySessionMe
  Pin to Top · Unpin              the side panel card only (SessionMenuHost::afterJumpToTab, SIDE_PANEL.md §2j)
  ─────────────
  Rename (F2)                     on a side panel card "Rename": its floating rename card (SessionMenuHost::rename, SIDE_PANEL.md §2o)
- Set Note… (F3) · Edit Note… (F3)   2026-11-16, SESSION_NOTES.md §3a (the WT tab menu's twin, under Rename)
+ Rename Automatically            2026-12-24, AI_TITLES.md §13: the AI writes a new title; Claude sessions only (the WT tab menu's twin)
+ Set Note… (F3) · Edit Note… (F3)   2026-11-16, SESSION_NOTES.md §3a (the WT tab menu's twin, under the renames)
  Copy                         ›  Session Id, Path, Branch, Current Prompt, Launch CLI, Summary, Transcript ▸
  Show Transcript
  Mark Unread                     2026-11-14
@@ -326,6 +327,10 @@ One menu for a board card, a tree row and a side-panel card (`_MakeLazySessionMe
   Show Transcript, Mark Unread, Open In Explorer, the triage move, Favorite, Tags, Filter ▸). Until then the triage
   move sat right under Jump to Tab (and the host's Pin to Top), and the group read Rename, Tags, Filter ▸, Copy ▸, Show
   Transcript.
+- **Rename Automatically** (2026-12-24, NOT BUILT; AI_TITLES.md §13): right under Rename on every surface, run by the page
+  (`SetAutoRenameHandler` → `TerminalPage::_RenameSessionAutomatically`), gray while a new title for the session is on its way, id
+  `am.sessionmenu.autorename`. The title pulses on the session's tab and its side panel cards until the new one is in; ⚠ never on
+  this page (the user's "not on agent manager tab") — its card and row only take the new title.
 - **Mark Unread** (the tab menu's twin, `_MarkSessionUnread`: the tab's red ring flashes until the tab is visited, an
   at-rest session moves to Waiting-for-you, the taskbar counts it): run by the page in the window that HOSTS the tab
   (`SetMarkUnreadHandler` → `_MarkSessionUnreadFromMenu`: here, else the session-action fan-out with `markunread`,

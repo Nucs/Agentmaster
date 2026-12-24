@@ -23,19 +23,28 @@
 //      called once, no registry = refused;
 //  10. THE INSTRUCTIONS (AI_TITLES.md §7a, the user's request of 2026-12-02): the normalization (line breaks, blanks, the cap),
 //      the box's verdict (the default / the user's own / empty), what the cog's Save stores and what a call sends, the built-in
-//      prompts (ASCII, normalized, the style-reference sentence), and both settings' round trips.
+//      prompts (ASCII, normalized, the style-reference sentence), and both settings' round trips;
+//  11. RENAME AUTOMATICALLY (AI_TITLES.md §13, the user's request of 2026-12-24): what the menus' request adds to a retitle —
+//      which titles are being written and who hears it, a session with no conversation yet marked for its first prompt (a
+//      transcript with no turn counts as none), a session on disk the registry does not know, and the guarded rename's verdicts.
+//      Like section 9, only jobs that end BEFORE the engine is touched.
 
 #include "m5_tests.h"
 
 #include <algorithm> // std::none_of
 #include <chrono>
+#include <filesystem> // section 11: a throwaway Claude folder holding the staged transcripts
+#include <fstream>
 #include <future> // section 9: the callbacks' results, waited for with a time limit
+#include <mutex> // section 11: the listener's record, written on the worker thread
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../AiSessionTitle.h"
 #include "../MessagingModels.h" // section 8: ParseRemoteCommand, kAgentmasterCommands, ClassifySearchTopicMessage
 #include "../MessagingRetitle.h"
+#include "../SessionStore.h" // section 11: the stored title of a session on disk
 #include "../SessionTitler.h"
 
 using namespace Agentmaster::AiTitle;
@@ -721,5 +730,172 @@ void TestAiSessionTitle()
         const AppSettings defaults{}; // value-initialized: a const object needs an initializer whatever the struct's members are
         CHECK((absent.aiTitleInstructions.empty() && absent.aiRetitleInstructions.empty() && defaults.aiTitleInstructions.empty() && defaults.aiRetitleInstructions.empty()),
               "settings: absent or default = empty, the built-in prompts");
+    }
+
+    // ===== 11. Rename Automatically: a retitle asked from a menu of the PC (AI_TITLES.md §13) ===========================
+    {
+        // A throwaway Claude folder, so each staged session's conversation is exactly what this section writes. ONE transcript:
+        // a session that only ran /clear — lines on disk, and no turn in them.
+        const std::wstring none = L"a1700000-0000-4000-8000-00000000aa01"; // a record, no transcript
+        const std::wstring plain = L"a1700000-0000-4000-8000-00000000aa02"; // the same, asked the way /retitle asks
+        const std::wstring cleared = L"a1700000-0000-4000-8000-00000000aa03"; // a record and the /clear transcript
+        const std::wstring untitled = L"a1700000-0000-4000-8000-00000000aa04"; // a record with no title: nothing to mark
+        const std::wstring onDisk = L"a1700000-0000-4000-8000-00000000aa05"; // no record: a row of the Sessions page
+        std::error_code ec;
+        const auto cfg = std::filesystem::temp_directory_path(ec) / (L"am_autotitle_cfg_" + std::to_wstring(::GetCurrentProcessId()));
+        const auto dir = cfg / L"projects" / L"K--am-autotitle";
+        std::filesystem::create_directories(dir, ec);
+        {
+            std::ofstream f(dir / (cleared + L".jsonl"), std::ios::binary);
+            f << R"({"type":"user","isMeta":true,"message":{"role":"user","content":"<local-command-caveat>Caveat: the user ran a local command.</local-command-caveat>"},"uuid":"c1","parentUuid":null,"timestamp":"2026-12-24T08:00:00.000Z","isSidechain":false})" "\n"
+              << R"({"type":"user","message":{"role":"user","content":"<command-name>/clear</command-name>\n<command-message>clear</command-message>\n<command-args></command-args>"},"uuid":"c2","parentUuid":"c1","timestamp":"2026-12-24T08:00:01.000Z","isSidechain":false})" "\n";
+        }
+        wchar_t prevBuf[2048]{};
+        const DWORD prevN = ::GetEnvironmentVariableW(L"CLAUDE_CONFIG_DIR", prevBuf, 2048);
+        const std::wstring prevCfg{ prevBuf, prevN };
+        ::SetEnvironmentVariableW(L"CLAUDE_CONFIG_DIR", cfg.c_str());
+
+        auto reg = std::make_shared<SessionRegistry>();
+        StartAiSessionTitles(reg);
+        for (const auto& [id, title] : { std::pair<std::wstring, std::wstring>{ none, L"my wizard" }, { plain, L"other tab" }, { cleared, L"after clear" }, { untitled, L"" } })
+        {
+            SessionInfo s = MakeSession(id);
+            s.title = title;
+            reg->Upsert(s);
+        }
+
+        // Who hears it: every call's id, and whether the title was still being written when it came. SHARED with the listener (it
+        // is called on the worker thread, and a call may run just after its removal).
+        struct Heard
+        {
+            std::mutex mtx;
+            std::vector<std::pair<std::wstring, bool>> calls;
+        };
+        auto heard = std::make_shared<Heard>();
+        const uint64_t token = AddAiRetitleListener([heard](const std::wstring& id) {
+            const bool writing = AiRetitleInProgress(id);
+            std::lock_guard lk{ heard->mtx };
+            heard->calls.emplace_back(id, writing);
+        });
+        CHECK((token != 0 && AddAiRetitleListener({}) == 0), "auto rename: a listener gets a token, an empty one none");
+
+        // The worker is held in the callback of a job for a session that is gone, so everything asked meanwhile stays queued.
+        using OutcomePromise = std::promise<AiRetitleOutcome>;
+        auto letGo = std::make_shared<std::promise<void>>();
+        const std::shared_future<void> mayReturn = letGo->get_future().share();
+        auto heldReached = std::make_shared<std::promise<void>>();
+        auto held = heldReached->get_future();
+        AiRetitleRequest goneRequest;
+        goneRequest.sessionId = L"auto-gone";
+        goneRequest.nameAtFirstPrompt = true;
+        CHECK((RequestAiRetitle(goneRequest, [heldReached, mayReturn](const AiRetitleOutcome& o) {
+                   if (o.why == L"the session is gone" && !o.atFirstPrompt)
+                   {
+                       heldReached->set_value();
+                   }
+                   mayReturn.wait_for(std::chrono::seconds(10));
+               }) == AiRetitleStart::Queued),
+              "auto rename: queued");
+        CHECK((held.wait_for(std::chrono::seconds(10)) == std::future_status::ready), "auto rename: a session with no record and no row on disk is gone");
+
+        // One request per staged session, its outcome through a future (each promise is shared with its callback).
+        const auto ask = [](AiRetitleRequest request) {
+            auto done = std::make_shared<OutcomePromise>();
+            auto future = done->get_future();
+            const auto start = RequestAiRetitle(std::move(request), [done](const AiRetitleOutcome& o) { done->set_value(o); });
+            return std::pair{ start, std::move(future) };
+        };
+        const auto fromMenu = [](const std::wstring& id) {
+            AiRetitleRequest r;
+            r.sessionId = id;
+            r.nameAtFirstPrompt = true;
+            return r;
+        };
+        AiRetitleRequest plainRequest;
+        plainRequest.sessionId = plain;
+        AiRetitleRequest rowRequest = fromMenu(onDisk);
+        rowRequest.onDisk = AiRetitleOnDisk{ L"the row's title", L"K:\\am_autotitle", L"" };
+        auto [noneStart, noneDone] = ask(fromMenu(none));
+        auto [plainStart, plainDone] = ask(plainRequest);
+        auto [clearedStart, clearedDone] = ask(fromMenu(cleared));
+        auto [untitledStart, untitledDone] = ask(fromMenu(untitled));
+        auto [rowStart, rowDone] = ask(rowRequest);
+        CHECK((noneStart == AiRetitleStart::Queued && plainStart == AiRetitleStart::Queued && clearedStart == AiRetitleStart::Queued &&
+               untitledStart == AiRetitleStart::Queued && rowStart == AiRetitleStart::Queued),
+              "auto rename: every session's request is queued");
+        const std::vector<std::wstring> writing = AiRetitlesInProgress();
+        CHECK((writing == std::vector<std::wstring>{ none, plain, cleared, untitled, onDisk } && AiRetitleInProgress(none) && !AiRetitleInProgress(L"auto-gone")),
+              "auto rename: the queued ones are being written, sorted by id; the one that answered is not");
+        CHECK((RequestAiRetitle(fromMenu(none), {}) == AiRetitleStart::AlreadyRunning), "auto rename: a second click while the first waits is refused");
+        letGo->set_value();
+
+        const auto answered = [](std::future<AiRetitleOutcome>& f) { return f.wait_for(std::chrono::seconds(10)) == std::future_status::ready; };
+        const bool all = answered(noneDone) && answered(plainDone) && answered(clearedDone) && answered(untitledDone) && answered(rowDone);
+        CHECK((all), "auto rename: every queued job answers");
+        if (all)
+        {
+            const AiRetitleOutcome o = noneDone.get();
+            const auto rec = reg->GetWithoutQueue(none);
+            CHECK((!o.renamed && o.atFirstPrompt && o.from == L"my wizard" && AtHas(o.why, L"no conversation yet") && rec->title == L"my wizard" && rec->aiTitlePendingFrom == L"my wizard"),
+                  "auto rename: a session with no conversation yet keeps its title and is marked for its first prompt");
+            CHECK((DecideAiTitleOnPrompt(rec->aiTitlePendingFrom, rec->title, L"fix the wizard's timers") == AiTitlePromptVerdict::Name &&
+                   DecideAiTitleOnPrompt(rec->aiTitlePendingFrom, L"typed since", L"fix the wizard's timers") == AiTitlePromptVerdict::Renamed),
+                  "auto rename: ...which its first real prompt then names, unless the user renamed it first");
+            const AiRetitleOutcome p = plainDone.get();
+            CHECK((!p.renamed && !p.atFirstPrompt && p.why == L"the session has no conversation yet" && reg->GetWithoutQueue(plain)->aiTitlePendingFrom.empty()),
+                  "auto rename: /retitle's form marks nothing and says why");
+            const AiRetitleOutcome c = clearedDone.get();
+            CHECK((c.atFirstPrompt && c.turns == 0 && reg->GetWithoutQueue(cleared)->aiTitlePendingFrom == L"after clear"),
+                  "auto rename: a transcript with no turn (only /clear) is no conversation either");
+            const AiRetitleOutcome u = untitledDone.get();
+            CHECK((!u.atFirstPrompt && reg->GetWithoutQueue(untitled)->aiTitlePendingFrom.empty()), "auto rename: a session with no title is not marked (an empty mark means no mark)");
+            const AiRetitleOutcome r = rowDone.get();
+            CHECK((!r.renamed && !r.atFirstPrompt && r.from == L"the row's title" && !reg->GetWithoutQueue(onDisk)), "auto rename: a session on disk is read by its row's title, and gets no record");
+        }
+        CHECK((AiRetitlesInProgress().empty()), "auto rename: nothing is being written once every job answered");
+        {
+            std::lock_guard lk{ heard->mtx };
+            const auto count = [&](const std::wstring& id, bool w) { return std::count(heard->calls.begin(), heard->calls.end(), std::pair{ id, w }); };
+            CHECK((count(none, true) == 1 && count(none, false) == 1 && count(onDisk, true) == 1 && count(onDisk, false) == 1),
+                  "auto rename: a listener hears each title begin and end, and reads the state itself");
+        }
+
+        // A row whose title the user stored since (Edit Title): the prompt names that one. The listener is gone: it hears nothing.
+        RemoveAiRetitleListener(token);
+        size_t before = 0;
+        {
+            std::lock_guard lk{ heard->mtx };
+            before = heard->calls.size();
+        }
+        CHECK((SetStoredSessionTitle(onDisk, L"typed on the page")), "auto rename: (stage) a stored title");
+        auto [storedStart, storedDone] = ask(rowRequest);
+        CHECK((storedStart == AiRetitleStart::Queued && answered(storedDone) && storedDone.get().from == L"typed on the page"), "auto rename: a stored title is newer than the row's");
+        {
+            std::lock_guard lk{ heard->mtx };
+            CHECK((heard->calls.size() == before), "auto rename: a removed listener is not called");
+        }
+
+        // --- the guarded rename: with a record, on disk, and a record that appeared while the model thought
+        CHECK((WriteAiRetitle(*reg, none, L"my wizard", std::nullopt, L"wizard timers") == AiRetitleWrite::Written && reg->GetWithoutQueue(none)->title == L"wizard timers"),
+              "auto rename write: the title is still the one shown -> written");
+        CHECK((WriteAiRetitle(*reg, none, L"my wizard", std::nullopt, L"late answer") == AiRetitleWrite::RenamedMeanwhile && reg->GetWithoutQueue(none)->title == L"wizard timers"),
+              "auto rename write: renamed meanwhile -> the user's name stays");
+        CHECK((WriteAiRetitle(*reg, L"auto-gone", L"x", std::nullopt, L"y") == AiRetitleWrite::Gone), "auto rename write: no record, nothing on disk -> gone");
+        CHECK((WriteAiRetitle(*reg, onDisk, L"typed on the page", std::wstring{ L"typed on the page" }, L"disk title") == AiRetitleWrite::Written &&
+               GetStoredSessionTitle(onDisk) == L"disk title" && !reg->GetWithoutQueue(onDisk)),
+              "auto rename write: a session on disk gets a stored title, and no record");
+        CHECK((WriteAiRetitle(*reg, onDisk, L"typed on the page", std::wstring{ L"typed on the page" }, L"late answer") == AiRetitleWrite::RenamedMeanwhile &&
+               GetStoredSessionTitle(onDisk) == L"disk title"),
+              "auto rename write: its stored title changed meanwhile -> kept");
+        SessionInfo resumed = MakeSession(onDisk);
+        resumed.title = L"disk title";
+        reg->Upsert(resumed);
+        CHECK((WriteAiRetitle(*reg, onDisk, L"disk title", std::wstring{ L"disk title" }, L"after the resume") == AiRetitleWrite::Written && reg->GetWithoutQueue(onDisk)->title == L"after the resume"),
+              "auto rename write: resumed while the model thought -> its record is renamed");
+
+        StartAiSessionTitles(nullptr); // no later test's registry is ever titled by this one
+        SetStoredSessionTitle(onDisk, L""); // the store keeps nothing of this section
+        ::SetEnvironmentVariableW(L"CLAUDE_CONFIG_DIR", prevCfg.empty() ? nullptr : prevCfg.c_str());
+        std::filesystem::remove_all(cfg, ec);
     }
 }

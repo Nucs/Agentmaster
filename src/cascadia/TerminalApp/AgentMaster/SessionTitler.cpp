@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Agentmaster — SessionTitler (see SessionTitler.h): the AI titles' hook tap, their job queue and worker, the hidden naming call
-// and the guarded rename — for a new session's first prompt and for /retitle (AI_TITLES.md §12). Every decision it acts on is
-// AiSessionTitle.h's (pure, harness-tested); this file only carries them out: registry reads and writes, the default titles of a
-// folder, the system prompts' files, the transcript render, the child process, the logs.
+// and the guarded rename — for a new session's first prompt, and for a retitle on request: /retitle (AI_TITLES.md §12) and the
+// menus' Rename Automatically (§13). Every decision it acts on is AiSessionTitle.h's (pure, harness-tested); this file only
+// carries them out: registry reads and writes, the default titles of a folder, the system prompts' files, the transcript render,
+// the child process, the listeners, the logs.
 
 #include "SessionTitler.h"
 
@@ -14,6 +15,7 @@
 #endif
 #include <windows.h>
 
+#include <algorithm> // std::sort: AiRetitlesInProgress hands out a sorted list
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -24,6 +26,7 @@
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility> // std::pair: a listener and its token
 #include <vector>
 
 #include "AiSessionTitle.h"
@@ -35,7 +38,8 @@
 #include "ProcessInspect.h" // ReadGitBranchForDir: the branch the Branch* naming techniques put in a default title
 #include "ProfileBootstrap.h" // Profiles::detail::WideToUtf8 / Utf8ToWide
 #include "SessionRegistry.h"
-#include "TranscriptTurns.h" // RenderTranscriptTurnsFile at TurnsLevel::Minimal: what /retitle reads
+#include "SessionStore.h" // GetStoredSessionTitle / SetStoredSessionTitle: the title of a session on disk the registry has no record of
+#include "TranscriptTurns.h" // RenderTranscriptTurnsFile at TurnsLevel::Minimal: what a retitle reads
 
 namespace Agentmaster
 {
@@ -51,7 +55,7 @@ namespace Agentmaster
 
         /// <summary>
         /// One session waiting for its title: a first-prompt naming (what the call needs, copied when the mark was taken) or a
-        /// /retitle (`retitle`: only the id, the wish and the callback — the worker reads the session fresh when it gets to it).
+        /// retitle (`retitle`: only what was asked and the callback — the worker reads the session fresh when it gets to it).
         /// </summary>
         struct TitleJob
         {
@@ -59,9 +63,11 @@ namespace Agentmaster
             std::wstring from; // the title the launch derived (the mark): the rename happens only while the title still IS this
             std::wstring prompt; // the first real prompt, as the hook carried it (the user prompt cuts it)
             std::wstring folder; // the session's launch folder: the examples' folder and the prompt's "Folder:" line
-            bool retitle{ false }; // a /retitle job (RetitleOneSession), not a first-prompt naming (NameOneSession)
-            std::wstring wish; // /retitle: the user's wish for the new title ("" = none)
-            AiRetitleDone done; // /retitle: called once with the outcome (empty for a naming job)
+            bool retitle{ false }; // a retitle on request (RetitleOneSession), not a first-prompt naming (NameOneSession)
+            std::wstring wish; // a retitle: the user's wish for the new title ("" = none)
+            bool nameAtFirstPrompt{ false }; // a retitle: a session with no conversation yet is marked (AiRetitleRequest::nameAtFirstPrompt)
+            std::optional<AiRetitleOnDisk> onDisk; // a retitle: what stands in for a record the registry does not hold
+            AiRetitleDone done; // a retitle: called once with the outcome (empty for a naming job)
         };
 
         /// <summary>
@@ -75,10 +81,14 @@ namespace Agentmaster
             std::weak_ptr<SessionRegistry> registry; // set by StartAiSessionTitles; weak, so a job never keeps the engine alive
             std::deque<TitleJob> jobs; // waiting, oldest first
             bool workerRunning{ false }; // a worker thread drains `jobs`; it clears this under the lock when it finds none
-            // The sessions with a /retitle queued or running: one at a time per session (a second /retitle is refused while the
-            // first one works — two answers racing would rename the tab twice). Removed before the job's callback runs, so a
-            // /retitle sent right after the answer is taken.
+            // The sessions with a retitle queued or running: one at a time per session (a second one is refused while the first
+            // works — two answers racing would rename the tab twice). It is also what the windows show (AiRetitleInProgress: the
+            // pulsing title, the grayed menu item). Removed before the listeners and the job's callback run, so a retitle asked
+            // right after the answer is taken, and a listener reads the end.
             std::unordered_set<std::wstring> retitling;
+            // Who hears that a retitle was queued or ended: one entry per window (AddAiRetitleListener), with its token.
+            std::vector<std::pair<uint64_t, AiRetitleListener>> listeners;
+            uint64_t nextListener{ 1 }; // never reused, so a stale token removes nothing; 0 is "no listener"
         };
 
         /// <summary>The leaked process-wide state (see TitlerState for why it is never destroyed).</summary>
@@ -421,15 +431,52 @@ namespace Agentmaster
         }
 
         /// <summary>
-        /// Renames ONE running session on request (/retitle, AI_TITLES.md §12; the worker's body for a retitle job): the session read
-        /// fresh (its title now is what the prompt names and what the rename guards), its Minimal transcript (the fork source's for
-        /// a fork with no message of its own, ResolveClaudeDisplayTranscript) cut to the budget, the two example lists, its
-        /// folders' default titles, one hidden claude fed the prompt on standard input, the answer cleaned and judged (never the
-        /// title it has, never a default title), kept apart from the listed open tabs' titles, and the guarded rename — written
-        /// only while the title is still the one the model was shown, so a rename the user made meanwhile always wins. Every way it
-        /// ends fills `o` (renamed, or why not — a sentence the topic shows) and logs one "[ai-title] … retitle …" line.
+        /// Tells every listener that a session's retitle was queued or has ended (AiRetitleListener). The list is copied under the
+        /// lock and called outside it: a listener reads AiRetitleInProgress, which takes that lock. One listener's failure (its
+        /// window tearing down) never keeps the others from hearing.
         /// </summary>
-        /// <param name="job">The job (a retitle: the id and the wish).</param>
+        /// <param name="sessionId">The session.</param>
+        void NotifyRetitleListeners(const std::wstring& sessionId) noexcept
+        {
+            try
+            {
+                std::vector<std::pair<uint64_t, AiRetitleListener>> listeners;
+                {
+                    std::lock_guard lk{ TitlerStateRef().mtx };
+                    listeners = TitlerStateRef().listeners;
+                }
+                for (const auto& [token, listener] : listeners)
+                {
+                    try
+                    {
+                        listener(sessionId);
+                    }
+                    catch (...)
+                    {
+                        LogSwallowedException(L"SessionTitler retitle listener"); // Rule #18. Recovery: that window's title keeps its look
+                    }
+                }
+            }
+            catch (...)
+            {
+                // Rule #18. Recovery: nobody hears it (the list could not be copied); the next retitle's calls bring every window
+                // up to date, since a listener re-reads the whole set.
+                LogSwallowedException(L"SessionTitler NotifyRetitleListeners");
+            }
+        }
+
+        /// <summary>
+        /// Renames ONE session on request (/retitle, AI_TITLES.md §12, and the menus' Rename Automatically, §13; the worker's body
+        /// for a retitle job): the session read fresh — its record, else what the caller's row shows for a session Agentmaster never
+        /// opened —, whose title now is what the prompt names and what the rename guards; its Minimal transcript (the fork source's
+        /// for a fork with no message of its own, ResolveClaudeDisplayTranscript) cut to the budget, the two example lists, its
+        /// folders' default titles, one hidden claude fed the prompt on standard input, the answer cleaned and judged (never the
+        /// title it has, never a default title), kept apart from the listed open tabs' titles, and the guarded rename
+        /// (WriteAiRetitle). A session with no conversation yet is marked for the first-prompt naming when the job asks for that.
+        /// Every way it ends fills `o` (renamed, or why not — a sentence the topic shows) and logs one "[ai-title] … retitle …"
+        /// line.
+        /// </summary>
+        /// <param name="job">The job (a retitle: what was asked).</param>
         /// <param name="o">Receives how it ended.</param>
         void RetitleOneSession(const TitleJob& job, AiRetitleOutcome& o) noexcept
         {
@@ -452,44 +499,74 @@ namespace Agentmaster
                     return;
                 }
                 const auto s = registry->GetWithoutQueue(job.sessionId);
-                if (!s)
+                if (!s && !job.onDisk)
                 {
                     kept(L"the session is gone");
                     return;
                 }
-                o.from = s->title;
-                if (s->kind != AgentKind::Claude)
+                // The session as it is NOW: its record, else — a transcript on disk Agentmaster never opened — its stored title
+                // (the user may have edited it on the Sessions page since the click) or the title its row showed, and its folders.
+                std::optional<std::wstring> storedBefore; // set for a session with no record: what the guarded rename compares
+                if (!s)
                 {
-                    kept(L"it runs Codex, and /retitle reads a Claude Code conversation");
+                    storedBefore = GetStoredSessionTitle(job.sessionId);
+                }
+                const std::wstring shown = s ? s->title : (!storedBefore->empty() ? *storedBefore : job.onDisk->title);
+                const std::wstring workingDir = s ? s->workingDir : job.onDisk->workingDir;
+                const std::wstring inferredDir = s ? s->inferredWorkingDir : job.onDisk->inferredWorkingDir;
+                o.from = shown;
+                if (s && s->kind != AgentKind::Claude)
+                {
+                    kept(L"it runs Codex, and a title is written from a Claude Code conversation");
+                    return;
+                }
+                // The conversation: the session's own transcript, else — a fork with no message of its own yet — its source's
+                // (the conversation is the same; every view of a session's conversation reads it so).
+                const ClaudeDisplayTranscript display = ResolveClaudeDisplayTranscript(job.sessionId, s ? s->forkParentId : std::wstring{});
+                AiRetitleTranscript transcript; // no turn: the session has no conversation yet
+                if (!display.path.empty())
+                {
+                    // The user's pick "am cli transcript on minimal level": the turns view at Minimal (the user's messages and each
+                    // turn's final reply, the fork chain's sessions included). Its times in UTC: they only order the turns for the
+                    // model, and UTC needs no time zone beside it.
+                    const std::optional<std::wstring> minimal = RenderTranscriptTurnsFile(display.path, TurnsOptionsForLevel(TurnsLevel::Minimal), true);
+                    if (!minimal || minimal->empty())
+                    {
+                        kept(L"its transcript could not be read");
+                        return;
+                    }
+                    transcript = CutAiRetitleTranscript(*minimal, kAiRetitleTranscriptChars, kAiRetitleTurnChars);
+                }
+                o.turns = transcript.turns;
+                o.turnsLeftOut = transcript.turnsLeftOut;
+                if (transcript.turns == 0)
+                {
+                    // No transcript, or one with no turn in it (a session that only ran /clear or /model): a model asked to name
+                    // that could only guess. Asked for by a menu, the session gets the first-prompt naming's mark instead, so its
+                    // first real prompt names it — the title it has now is the mark, whoever chose it: the naming never answers
+                    // it, and a rename made before that prompt drops the mark (DecideAiTitleOnPrompt).
+                    if (job.nameAtFirstPrompt && s && !shown.empty())
+                    {
+                        registry->Update(job.sessionId, [&](SessionInfo& x) {
+                            if (x.title == shown)
+                            {
+                                x.aiTitlePendingFrom = x.title;
+                                o.atFirstPrompt = true;
+                            }
+                        });
+                    }
+                    kept(o.atFirstPrompt ? L"the session has no conversation yet: its first prompt names it" : L"the session has no conversation yet");
                     return;
                 }
                 // Copied once, as NameOneSession does: the UI thread writes it only on a Settings save that changes the claude path.
+                // Read AFTER everything that can end the job without a model: the test harness runs those ways out, and it must
+                // never reach SharedEngine().
                 const std::wstring claudeExe = SharedEngine().claudeExePath;
                 if (claudeExe.empty())
                 {
                     kept(L"Claude Code was not found on this PC");
                     return;
                 }
-                // The conversation: the session's own transcript, else — a fork with no message of its own yet — its source's
-                // (the conversation is the same; every view of a session's conversation reads it so).
-                const ClaudeDisplayTranscript display = ResolveClaudeDisplayTranscript(s->id, s->forkParentId);
-                if (display.path.empty())
-                {
-                    kept(L"the session has no conversation yet");
-                    return;
-                }
-                // The user's pick "am cli transcript on minimal level": the turns view at Minimal (the user's messages and each
-                // turn's final reply, the fork chain's sessions included). Its times in UTC: they only order the turns for the model,
-                // and UTC needs no time zone beside it.
-                const std::optional<std::wstring> minimal = RenderTranscriptTurnsFile(display.path, TurnsOptionsForLevel(TurnsLevel::Minimal), true);
-                if (!minimal || minimal->empty())
-                {
-                    kept(L"its transcript could not be read");
-                    return;
-                }
-                const AiRetitleTranscript transcript = CutAiRetitleTranscript(*minimal, kAiRetitleTranscriptChars, kAiRetitleTurnChars);
-                o.turns = transcript.turns;
-                o.turnsLeftOut = transcript.turnsLeftOut;
 
                 // The titles, a reference for the user's preferred title style: the folder's tabs and the latest active open tabs
                 // of other folders (the rule both namings share, SelectAiTitleExampleLists), never a default title of their own
@@ -498,11 +575,11 @@ namespace Agentmaster
                 const std::vector<AiTitleSample> samples = ToAiTitleSamples(registrySamples);
                 DefaultTitleLister defaults;
                 const AiTitleExampleLists examples =
-                    SelectAiTitleExampleLists(samples, s->id, s->workingDir.empty() ? std::wstring{} : NormDirKey(s->workingDir), defaults.TestFor(registrySamples));
-                const std::vector<std::wstring> ownDefaults = defaults.OfSession(s->workingDir, s->inferredWorkingDir);
+                    SelectAiTitleExampleLists(samples, job.sessionId, workingDir.empty() ? std::wstring{} : NormDirKey(workingDir), defaults.TestFor(registrySamples));
+                const std::vector<std::wstring> ownDefaults = defaults.OfSession(workingDir, inferredDir);
 
-                // The settings are read fresh: a model or /retitle instructions saved in the cog a moment ago apply to this very
-                // call. The system prompt is the user's own /retitle instructions (AI_TITLES.md §7a), else the built-in prompt.
+                // The settings are read fresh: a model or instructions saved in the cog a moment ago apply to this very call. The
+                // system prompt is the user's own retitle instructions (AI_TITLES.md §7a), else the built-in prompt.
                 const AppSettings settings = LoadAppSettings();
                 o.model = AiTitleModelOrDefault(settings.aiTitleModel);
                 const AiTitleInstructionsKind instructionsKind = JudgeAiTitleInstructions(settings.aiRetitleInstructions, AiRetitleSystemPrompt());
@@ -514,7 +591,7 @@ namespace Agentmaster
                     kept(L"its system prompt's file could not be written");
                     return;
                 }
-                const std::wstring userPrompt = BuildAiRetitleUserPrompt(s->workingDir, s->title, ownDefaults, examples, transcript.text, job.wish);
+                const std::wstring userPrompt = BuildAiRetitleUserPrompt(workingDir, shown, ownDefaults, examples, transcript.text, job.wish);
 
                 // The call: the prompt on STANDARD INPUT as one stream-json line (it is far past a command line's 32,767
                 // characters), the answer the stream's result line. The working folder is the profile's ai-title folder (no
@@ -569,7 +646,7 @@ namespace Agentmaster
                     return;
                 }
                 const std::optional<std::wstring> cleaned = SanitizeAiTitle(got->text, kAiTitleMaxChars);
-                switch (JudgeAiRetitleAnswer(cleaned, s->title, ownDefaults))
+                switch (JudgeAiRetitleAnswer(cleaned, shown, ownDefaults))
                 {
                 case AiRetitleAnswer::NoTitle:
                     // Spelled in full: an unqualified `detail` could also name another header's Agentmaster::…::detail here.
@@ -592,26 +669,20 @@ namespace Agentmaster
                 // title is for avoiding.
                 const std::wstring title = DedupeAiTitle(*cleaned, examples.All());
                 o.to = title;
-                // The guarded rename, as NameOneSession's: a lean pre-check spares a notification when the user renamed meanwhile;
-                // the compare inside the update decides.
-                const std::wstring shown = s->title;
-                if (const auto now = registry->GetWithoutQueue(job.sessionId); !now || now->title != shown)
+                switch (WriteAiRetitle(*registry, job.sessionId, shown, storedBefore, title))
                 {
-                    kept(now ? L"it was renamed while the model named it" : L"the session is gone");
-                    return;
-                }
-                bool applied = false;
-                registry->Update(job.sessionId, [&](SessionInfo& x) {
-                    if (x.title == shown)
-                    {
-                        x.title = title;
-                        applied = true;
-                    }
-                });
-                if (!applied)
-                {
+                case AiRetitleWrite::RenamedMeanwhile:
                     kept(L"it was renamed while the model named it");
                     return;
+                case AiRetitleWrite::Gone:
+                    kept(L"the session is gone");
+                    return;
+                case AiRetitleWrite::NotSaved:
+                    kept(L"its new title could not be saved");
+                    return;
+                case AiRetitleWrite::Written:
+                default:
+                    break;
                 }
                 o.renamed = true;
                 o.why.clear();
@@ -632,7 +703,7 @@ namespace Agentmaster
         }
 
         /// <summary>
-        /// Calls a /retitle's callback once with its outcome. Never throws: a callback's exception is logged (Rule #18) and the
+        /// Calls a retitle's callback once with its outcome. Never throws: a callback's exception is logged (Rule #18) and the
         /// worker goes on with the next job.
         /// </summary>
         /// <param name="done">The callback (empty = nothing to call).</param>
@@ -649,7 +720,7 @@ namespace Agentmaster
             }
             catch (...)
             {
-                // Rule #18. Recovery: the outcome is lost for the caller (its topic hears nothing more); the rename stands.
+                // Rule #18. Recovery: the outcome is lost for the caller (a topic hears nothing more); the rename stands.
                 LogSwallowedException(L"SessionTitler retitle callback");
             }
         }
@@ -657,8 +728,9 @@ namespace Agentmaster
         /// <summary>
         /// The worker thread's body: drains the queue one job at a time (one naming call at a time keeps a burst of new sessions
         /// from starting a burst of claude processes), and ends when it finds the queue empty — clearing `workerRunning` under the
-        /// same lock the producer checks, so a job queued at that instant either is seen here or starts a new worker. A /retitle job
-        /// gives its session's "retitling" mark back BEFORE its callback runs, so the user's next /retitle is taken.
+        /// same lock the producer checks, so a job queued at that instant either is seen here or starts a new worker. A retitle job
+        /// gives its session's "retitling" mark back BEFORE the listeners and its callback run, so the windows read the end and the
+        /// user's next request is taken.
         /// </summary>
         void TitleWorkerLoop() noexcept
         {
@@ -687,6 +759,7 @@ namespace Agentmaster
                     std::lock_guard lk{ TitlerStateRef().mtx };
                     TitlerStateRef().retitling.erase(job.sessionId);
                 }
+                NotifyRetitleListeners(job.sessionId); // never throws; the title is written already, so a window shows it as the pulse ends
                 CallRetitleDone(job.done, outcome); // never throws
             }
         }
@@ -821,8 +894,136 @@ namespace Agentmaster
         }
     }
 
+    AiRetitleWrite WriteAiRetitle(SessionRegistry& registry, const std::wstring& sessionId, const std::wstring& shown, const std::optional<std::wstring>& storedBefore, const std::wstring& title)
+    {
+        // A lean pre-check first, as NameOneSession's: Update notifies every observer (each window, the bot, the fleet writer) even
+        // when its mutation changes nothing, and a session renamed meanwhile needs no notification. The compare inside the update
+        // is what decides.
+        if (const auto now = registry.GetWithoutQueue(sessionId))
+        {
+            if (now->title != shown)
+            {
+                return AiRetitleWrite::RenamedMeanwhile;
+            }
+            bool applied = false;
+            registry.Update(sessionId, [&](SessionInfo& x) {
+                if (x.title == shown)
+                {
+                    x.title = title;
+                    applied = true;
+                }
+            });
+            return applied ? AiRetitleWrite::Written : AiRetitleWrite::RenamedMeanwhile;
+        }
+        if (!storedBefore)
+        {
+            return AiRetitleWrite::Gone; // its record left the registry while the model thought, and nothing on disk was asked for
+        }
+        // A transcript on disk with no record: its title is the stored one (the Sessions page's Edit Title writes the same key).
+        // Another writer between this read and the write below is a user's edit within microseconds; the later one stands.
+        if (GetStoredSessionTitle(sessionId) != *storedBefore)
+        {
+            return AiRetitleWrite::RenamedMeanwhile;
+        }
+        return SetStoredSessionTitle(sessionId, title) ? AiRetitleWrite::Written : AiRetitleWrite::NotSaved;
+    }
+
+    bool AiRetitleInProgress(const std::wstring& sessionId) noexcept
+    {
+        try
+        {
+            std::lock_guard lk{ TitlerStateRef().mtx };
+            return TitlerStateRef().retitling.count(sessionId) != 0;
+        }
+        catch (...)
+        {
+            // Rule #18. Only the lock can throw (std::system_error). Recovery: "not in progress" - a title stands still, a menu
+            // item stays enabled, and a second request is refused by RequestAiRetitle itself.
+            LogSwallowedException(L"AiRetitleInProgress");
+            return false;
+        }
+    }
+
+    std::vector<std::wstring> AiRetitlesInProgress() noexcept
+    {
+        try
+        {
+            std::vector<std::wstring> ids;
+            {
+                std::lock_guard lk{ TitlerStateRef().mtx };
+                ids.assign(TitlerStateRef().retitling.begin(), TitlerStateRef().retitling.end());
+            }
+            std::sort(ids.begin(), ids.end());
+            return ids;
+        }
+        catch (...)
+        {
+            LogSwallowedException(L"AiRetitlesInProgress"); // Rule #18. Recovery: "none" - every title stands still
+            return {};
+        }
+    }
+
+    uint64_t AddAiRetitleListener(AiRetitleListener listener)
+    {
+        if (!listener)
+        {
+            return 0; // nothing to call - and 0 is the "no token" value RemoveAiRetitleListener ignores
+        }
+        std::lock_guard lk{ TitlerStateRef().mtx };
+        auto& st = TitlerStateRef();
+        const uint64_t token = st.nextListener++;
+        st.listeners.emplace_back(token, std::move(listener));
+        return token;
+    }
+
+    void RemoveAiRetitleListener(uint64_t token) noexcept
+    {
+        if (token == 0)
+        {
+            return;
+        }
+        try
+        {
+            std::lock_guard lk{ TitlerStateRef().mtx };
+            auto& listeners = TitlerStateRef().listeners;
+            for (auto it = listeners.begin(); it != listeners.end(); ++it)
+            {
+                if (it->first == token)
+                {
+                    listeners.erase(it);
+                    return;
+                }
+            }
+        }
+        catch (...)
+        {
+            // Rule #18. Only the lock can throw (std::system_error). Recovery: the entry stays, and a later call reaches a dead weak
+            // reference, which every window's listener treats as "nothing to do".
+            LogSwallowedException(L"RemoveAiRetitleListener");
+        }
+    }
+
     AiRetitleStart RequestAiRetitle(const std::wstring& sessionId, const std::wstring& wish, AiRetitleDone done) noexcept
     {
+        try
+        {
+            AiRetitleRequest request;
+            request.sessionId = sessionId;
+            request.wish = wish;
+            return RequestAiRetitle(std::move(request), std::move(done));
+        }
+        catch (...)
+        {
+            LogSwallowedException(L"RequestAiRetitle (copy)"); // Rule #18. Recovery: nothing was queued, `done` is never called
+            return AiRetitleStart::Unavailable;
+        }
+    }
+
+    AiRetitleStart RequestAiRetitle(AiRetitleRequest request, AiRetitleDone done) noexcept
+    {
+        // Moved out first: `request` gives its parts to the job, while the id serves the log lines and the undo below.
+        const std::wstring sessionId = std::move(request.sessionId);
+        const size_t wishChars = request.wish.size();
         bool queued = false; // the job is in the queue (taken back out if the worker cannot start)
         bool startWorker = false;
         size_t ahead = 0; // the naming jobs that wait before this one (for the log line)
@@ -848,7 +1049,9 @@ namespace Agentmaster
                 TitleJob job;
                 job.sessionId = sessionId;
                 job.retitle = true;
-                job.wish = wish;
+                job.wish = std::move(request.wish);
+                job.nameAtFirstPrompt = request.nameAtFirstPrompt;
+                job.onDisk = std::move(request.onDisk);
                 job.done = std::move(done);
                 ahead = st.jobs.size();
                 st.jobs.push_back(std::move(job));
@@ -871,13 +1074,16 @@ namespace Agentmaster
             try
             {
                 TitleLog(L"[ai-title] " + ShortId(sessionId) + L" retitle asked" +
-                         (wish.empty() ? std::wstring{} : L" with a wish (" + std::to_wstring(wish.size()) + L" characters)") +
+                         (wishChars == 0 ? std::wstring{} : L" with a wish (" + std::to_wstring(wishChars) + L" characters)") +
                          (ahead ? L", " + std::to_wstring(ahead) + L" naming job(s) ahead" : std::wstring{}));
             }
             catch (...)
             {
                 LogSwallowedException(L"RequestAiRetitle (log)"); // Rule #18. Recovery: the line is lost, the job stands.
             }
+            // The windows hear it last, once nothing can take the job back out: their title pulses from here. A job that ended
+            // meanwhile announced its end before this call, which is why a listener reads the set and trusts no order.
+            NotifyRetitleListeners(sessionId); // never throws
             return AiRetitleStart::Queued;
         }
         catch (...)

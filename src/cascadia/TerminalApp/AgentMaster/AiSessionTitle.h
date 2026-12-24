@@ -34,8 +34,9 @@
 // so it is never shown as an example either. The OS half lists a folder's default titles (SessionTitler.cpp); this header only
 // compares.
 //
-// /RETITLE (MESSAGING.md §21.63, AI_TITLES.md §12): a RUNNING session renamed on request from its Telegram topic. The user's
-// request (2026-11-26): "a new Telegram command which is /retitle which can be sent only on a thread and not a new thread, and
+// /RETITLE (MESSAGING.md §21.63, AI_TITLES.md §12): a RUNNING session renamed on request from its Telegram topic — and, with no
+// wish, any session from a menu of the PC: RENAME AUTOMATICALLY (AI_TITLES.md §13), which asks for its title the same way. The
+// request for the command (2026-11-26): "a new Telegram command which is /retitle which can be sent only on a thread and not a new thread, and
 // it basically asks AI to change the title and explicitly also include in the prompt which is the title right now", and their
 // picks the same day: the model must never answer the title the session has now (nor a default title); it reads "am cli
 // transcript on minimal level AND latest active 10 tabs of all kinds and 10 tabs of same workdir"; words after the command are

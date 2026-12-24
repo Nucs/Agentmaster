@@ -431,8 +431,10 @@ the very buttons it was going for.
 ## The tab menu
 
 Agentmaster's items in a tab's context menu (shown for a managed session unless noted; visibility set
-when the flyout opens): Activate Tab and Activate All Tabs (N) for dormant tabs, Set Note… (F3) / Edit Note… (F3) right
-under Rename tab (F2) ([SESSION_NOTES.md](SESSION_NOTES.md) §3a: the note editor card under the tab; F3 is the
+when the flyout opens): Activate Tab and Activate All Tabs (N) for dormant tabs, Rename Automatically right under Rename tab
+(F2) (2026-12-24, NOT BUILT; a Claude session only: the AI writes a new title from the conversation, and the tab's title pulses
+until it is in — [AI_TITLES.md](AI_TITLES.md) §13; `TabHeaderControl::SetTitlePulse`), Set Note… (F3) / Edit Note… (F3) under it
+([SESSION_NOTES.md](SESSION_NOTES.md) §3a: the note editor card under the tab; F3 is the
 `agentOpenSessionNote` action, which passes the key through on a shell tab), Mark Unread, Open In
 Explorer (`OpenSessionFolder`: the effective folder), Copy ▸ (`CopySessionField`), Show Transcript (F4)
 ([TRANSCRIPT_OVERLAY.md](TRANSCRIPT_OVERLAY.md) §3m: F4 is the `agentShowSessionTranscript` action — the focused tab's

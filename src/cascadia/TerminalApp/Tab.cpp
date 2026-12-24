@@ -188,6 +188,29 @@ namespace winrt::TerminalApp::implementation
         _UpdateAgentItemStatus();
     }
 
+    // Agentmaster (AI_TITLES.md §13): see Tab.h.
+    void Tab::SetAgentTitleWriting(bool writing) noexcept
+    {
+        if (_agentTitleWriting == writing)
+        {
+            return;
+        }
+        _agentTitleWriting = writing;
+        try
+        {
+            if (const auto header = winrt::get_self<TabHeaderControl>(_headerControl))
+            {
+                header->SetTitlePulse(writing);
+            }
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the title stands still; the words below still say what is going on.
+            ::Agentmaster::AgentLogCaughtException(L"Tab::SetAgentTitleWriting");
+        }
+        _UpdateAgentItemStatus(); // noexcept
+    }
+
     // Agentmaster (accessibility, E2E_TESTING.md §6.3): see Tab.h. The facets in the AgentAutomation.h order — the state
     // word, then what the header's status icon and pill show — and last the tag names read back from the spec the page
     // wrote ("name\t#AARRGGBB" lines, the badges' own input), so a status reads "running; unsent draft; selected on the
@@ -210,6 +233,7 @@ namespace winrt::TerminalApp::implementation
                     .Add(kAgentStatusDraft, _tabStatus.AgentPendingVisible())
                     .Add(kAgentStatusFavorite, _tabStatus.AgentFavoriteVisible() || _tabStatus.AgentFavoriteStarVisible())
                     .Add(kAgentStatusNote, _tabStatus.AgentNoteVisible()) // SESSION_NOTES.md §4b: the note glyph after the title, in words
+                    .Add(kAgentStatusBeingRenamed, _agentTitleWriting) // AI_TITLES.md §13: the title's pulse, in words
                     .Add(kAgentStatusCacheWarm, _tabStatus.AgentCacheWarmVisible())
                     .Add(kAgentStatusSelectedOnPage, _tabStatus.AgentSelectionVisible());
                 const std::wstring spec{ _tabStatus.AgentTagsSpec() };
@@ -2372,6 +2396,27 @@ namespace winrt::TerminalApp::implementation
         }
 
         {
+            // "Rename Automatically" (Agentmaster, AI_TITLES.md §13 — the user's request of 2026-12-24: "In all places that allow
+            // Rename (via menu context), I want below a Rename Automatically which will use the title auto-naming we have and set
+            // a title for us"). Built COLLAPSED and without a tooltip, like "Set Note…" below: the page shows it at every
+            // flyout-open on a managed Claude session's tab only, and gives it its tooltip then (SetAgentAutoRenameState). Raises
+            // AutoRenameRequested; the page resolves THIS tab's session and asks the AI titles for a new one.
+            Controls::FontIcon autoRenameSymbol;
+            autoRenameSymbol.FontFamily(Media::FontFamily{ L"Segoe Fluent Icons, Segoe MDL2 Assets" });
+            autoRenameSymbol.Glyph(kAutoRenameMenuGlyph);
+
+            _autoRenameMenuItem.Click([weakThis](auto&&, auto&&) {
+                if (auto tab{ weakThis.get() })
+                {
+                    tab->AutoRenameRequested.raise();
+                }
+            });
+            _autoRenameMenuItem.Text(kAutoRenameMenuLabel);
+            _autoRenameMenuItem.Icon(autoRenameSymbol);
+            _autoRenameMenuItem.Visibility(WUX::Visibility::Collapsed); // shown only on a managed Claude session's tab (page-driven)
+        }
+
+        {
             // "Copy >" (Agentmaster) — a submenu mirroring the per-tab link badge's copy button
             // (TAB_OVERLAY.md / DESIGN §9.7): Session Id / Path / Branch / the REAL Claude & Codex launch
             // CLIs / the full Summary box / the Transcript ▸ detail levels. Each item raises CopySessionFieldRequested
@@ -2830,7 +2875,8 @@ namespace winrt::TerminalApp::implementation
         Controls::MenuFlyoutSeparator menuSeparator;
         contextMenuFlyout.Items().Append(_activateSessionMenuItem); // Agentmaster (eager-init): "Activate Tab" — FIRST item, shown only when this tab's session is dormant
         contextMenuFlyout.Items().Append(_renameTabMenuItem);
-        contextMenuFlyout.Items().Append(_noteMenuItem); // Agentmaster (SESSION_NOTES.md §3a): "Set Note… (F3)" right under "Rename tab (F2)" — session-only (page-driven), the user's pick "Under Rename"
+        contextMenuFlyout.Items().Append(_autoRenameMenuItem); // Agentmaster (AI_TITLES.md §13): "Rename Automatically" directly below "Rename tab (F2)" — Claude sessions only (page-driven)
+        contextMenuFlyout.Items().Append(_noteMenuItem); // Agentmaster (SESSION_NOTES.md §3a): "Set Note… (F3)" right under the renames — session-only (page-driven), the user's pick "Under Rename"
         contextMenuFlyout.Items().Append(_copySessionSubMenu); // Agentmaster: "Copy >" below "Rename Tab" and its "Set Note…" (hidden unless this tab hosts a managed session)
         contextMenuFlyout.Items().Append(_showTranscriptMenuItem); // Agentmaster (transcript overlay): "Show Transcript" directly below "Copy >" (shown with it)
         contextMenuFlyout.Items().Append(_markUnreadMenuItem); // Agentmaster: "Mark Unread" — session-only, grouped under "Copy >"
@@ -2956,6 +3002,7 @@ namespace winrt::TerminalApp::implementation
         _triageMoveMenuItem = Controls::MenuFlyoutItem{};
         _favoriteMenuItem = Controls::MenuFlyoutItem{};
         _tagMenuItem = Controls::MenuFlyoutItem{};
+        _autoRenameMenuItem = Controls::MenuFlyoutItem{};
         _noteMenuItem = Controls::MenuFlyoutItem{};
         _filterSubMenu = Controls::MenuFlyoutSubItem{};
         _activateSessionMenuItem = Controls::MenuFlyoutItem{};
@@ -3253,6 +3300,29 @@ namespace winrt::TerminalApp::implementation
         }
 
         _tagMenuItem.Visibility(visible ? WUX::Visibility::Visible : WUX::Visibility::Collapsed);
+    }
+
+    // Agentmaster (AI_TITLES.md §13): see Tab.h. The tooltip and the AutomationId are written at the first open that shows the
+    // item, through the islands-safe helpers, never as a build-time ToolTip per tab (SetAgentNoteState's rule).
+    void Tab::SetAgentAutoRenameState(bool visible, bool enabled)
+    {
+        ASSERT_UI_THREAD();
+
+        // Agentmaster (PRESSURE_POINTS.md item 4, stage 3): nothing to set before the menu's first open; the page sets
+        // this again at every open (TerminalPage::_PrepareTabContextMenu), right after building the menu.
+        if (!_contextMenuBuilt)
+        {
+            return;
+        }
+
+        _autoRenameMenuItem.Visibility(visible ? WUX::Visibility::Visible : WUX::Visibility::Collapsed);
+        if (!visible)
+        {
+            return; // a shell tab, a Codex session: no tooltip, id or gray to keep current
+        }
+        _autoRenameMenuItem.IsEnabled(enabled);
+        AgentSetTip(_autoRenameMenuItem, kAutoRenameMenuTip);
+        AgentSetAutomationId(_autoRenameMenuItem, L"am.tabmenu.autorename");
     }
 
     // Agentmaster (SESSION_NOTES.md §3a): see Tab.h. The label names the F3 hotkey the way "Rename tab (F2)" names F2 (the

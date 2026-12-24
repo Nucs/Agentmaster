@@ -60,6 +60,7 @@
 #include "AgentMaster/Scheduler.h" // SetGlobalPause / GlobalPaused + the global-pause observer (the Manager's Pause button, DELIVERY.md §17)
 #include "AgentMaster/SessionRegistry.h" // adoption-handler + registry-observer tokens
 #include "AgentMaster/SessionScanner.h" // liveness-probe token
+#include "AgentMaster/SessionTitler.h" // Add / RemoveAiRetitleListener — the titles pulse in every window while the AI writes one (AI_TITLES.md §13)
 #include "AgentMaster/TabDragMath.h" // the pointer-owned tab reorder gesture's pure decision math (bands / slots / release / auto-scroll)
 
 #include <WtExeUtils.h> // IsPackaged — the ui-stall restart tier relaunches by AUMID when packaged
@@ -922,6 +923,14 @@ namespace winrt::TerminalApp::implementation
         {
             ::Agentmaster::SharedKeepAwake().RemoveListener(_keepAwakeListenerToken);
             _keepAwakeListenerToken = 0;
+        }
+        // Agentmaster (AI_TITLES.md §13): drop this window's listener from the AI titles (Rule #10) — their worker outlives every
+        // window, and a stale entry would hop through this page's dead dispatcher at every later retitle. Takes the titler's own
+        // mutex and touches no XAML, so it is safe on the pool thread this destructor can run on; BARE (noexcept) like the others.
+        if (_aiRetitleListenerToken)
+        {
+            ::Agentmaster::RemoveAiRetitleListener(_aiRetitleListenerToken);
+            _aiRetitleListenerToken = 0;
         }
         // Agentmaster (ui-stall escalation): drop this window's rescuer from the engine watchdog
         // (Rule #10 — a thread-safe engine detach, stays BARE so it can never be skipped), then
@@ -2290,6 +2299,27 @@ namespace winrt::TerminalApp::implementation
             });
         }
 
+        // AI title listener (AI_TITLES.md §13): a session is asked for a new title from any window's menu, or from its Telegram
+        // topic, and it may show in several windows at once — its tab in one, a GLOBAL side panel's card in each. So every window
+        // hears that a retitle began or ended, on the asking thread or the titles' worker, and hops to its own UI thread; the hop
+        // carries only the session's id (_OnAiRetitleChanged reads what holds by then). Detached in ~TerminalPage (Rule #10).
+        {
+            const auto weakThis = get_weak();
+            const auto dispatcher = Dispatcher(); // agile — safe to call into from any thread
+            _aiRetitleListenerToken = ::Agentmaster::AddAiRetitleListener([weakThis, dispatcher](const std::wstring& sessionId) {
+                // RunAsync can throw while the window tears down: the titler contains a throwing listener (logged, Rule #18), and
+                // the other windows still get their hop.
+                dispatcher.RunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Normal, [weakThis, sessionId]() {
+                    // The page may be gone by the time the item runs (the window closed meanwhile): a dead weak reference
+                    // simply ends it.
+                    if (auto self = weakThis.get())
+                    {
+                        self->_OnAiRetitleChanged(sessionId); // noexcept
+                    }
+                });
+            });
+        }
+
         // Debounced autosave of the window record (750ms trailing): structural/lens churn (drag a
         // splitter, reorder tabs, resize the window) collapses to one write; never per keystroke.
         _saveWindowRecordThrottled = std::make_shared<ThrottledFunc<>>(
@@ -2765,6 +2795,14 @@ namespace winrt::TerminalApp::implementation
             if (auto self = weakThis.get())
             {
                 self->_OpenTagEditorForElement(std::wstring{ id }, anchor);
+            }
+        });
+        // Agentmaster (AI_TITLES.md §13): the session menu's "Rename Automatically" (a side-panel card, a board card, a tree row,
+        // an AI result card) — the AI writes that session a new title, whichever window hosts its tab.
+        content->SetAutoRenameHandler([weakThis](winrt::hstring id) {
+            if (auto self = weakThis.get())
+            {
+                self->_RenameSessionAutomatically(std::wstring{ id }, L"session menu"); // noexcept
             }
         });
         // Agentmaster (SESSION_NOTES.md §3a): the session menu's "Set Note… (F3)" (a side-panel card, a board card, a tree row)

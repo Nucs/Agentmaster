@@ -35,6 +35,8 @@ command does; the deeper behavior of Deactivate, Close and the strip lives in [0
 |---|---|---|---|
 | Activate Tab (Shift+Click) | only when DORMANT | — | first item when shown |
 | Rename tab (F2) | ✓ | ✓ | |
+| Rename Automatically | ✓, never for Codex | — | 2026-12-24, NOT BUILT: the AI writes the session a new title from its conversation; the tab's title pulses until it is in; gray while one is on its way — TCM-12. `test_tab_menu.py` accepts the menu with and without it |
+| Set Note… (F3) · Edit Note… (F3) | ✓ | — | SESSION_NOTES.md §3a; the label follows the note |
 | Copy ▸ | ✓ | — | Session Id · Copy Path · Copy Branch Name · Copy Current Prompt (Claude) · Claude Launch CLI or Codex Launch CLI · Summary · Transcript ▸ (Show, then the levels) |
 | Show Transcript | ✓ | — | 2026-11-26, NOT BUILT: reads "Show Transcript (F4)" — F4, the `agentShowSessionTranscript` action, shows the FOCUSED tab's transcript and closes the view again (TRANSCRIPT_OVERLAY.md §3m); `test_tab_menu.py` accepts both labels |
 | Mark Unread | ✓ | — | |
@@ -355,6 +357,34 @@ open the submenu with its other scopes. A tab that is already parked: the click 
 - **E1 A press elsewhere released on Deactivate**, or a press on it released off it → nothing parks.
 - **E2 A touch screen** → a tap on Deactivate opens the submenu.
 - **E3 The session menus** (a side panel card, a board card, a tree row) → the same click (flows/02 SP-02 phase 10).
+
+---
+
+### TCM-12 · Rename Automatically writes a new title
+
+> **Since** 2026-12-24, NOT BUILT · **P1** · **Needs** F-S with two finished turns, and the mock model answering the hidden
+> `claude -p` naming call · **Spec** AI_TITLES.md §13
+
+**Promise.** One click gives the session a title written from its conversation, everywhere its title shows; a title the user
+typed meanwhile is never overwritten; when no title comes, the old one stands and hooks.log says why.
+
+**Phases**
+1. **The line.** *Do:* right-click the session's tab. *Expect:* **Rename Automatically** directly below "Rename tab (F2)", enabled
+   (`am.tabmenu.autorename`); a shell tab's menu has none.
+2. **The rename.** *Do:* click it. *Expect:* the title pulses on the tab and on the side panel card, never on the Agent Manager page;
+   within ~10 s the tab, the card, the board card and sessions.db carry one new title, and nothing pulses. *Check:* [UI] the ItemStatus
+   of `am.tab.<key>` and `am.side.card.<key>` holds `being renamed`, then no more; [LOG] `[nav] rename automatically <id8> (tab
+   menu)`, `[ai-title] <id8> retitle asked`, `… retitle "<old>" -> "<new>"`.
+3. **One at a time.** *Do:* click it with a held answer, open the menu again. *Expect:* the line is disabled until the title is in.
+4. **The other menus.** *Do:* the same from a side panel card, a board card, a tree row, a Sessions row (below Edit Title).
+   *Expect:* the same result; `(session menu)` / `(sessions page)` in the `[nav]` line.
+
+**Edge cases**
+- **E1 Renamed by hand meanwhile** (F2 while the answer is held) → the typed title stays; `it was renamed while the model named it`.
+- **E2 The model answers the title it has, or the folder's name** → kept; the log says which.
+- **E3 No conversation yet** → no change now; the first prompt names it (`its first prompt names it`).
+- **E4 No claude.exe** → the "Claude Code (native) not found" notice, no pulse.
+- **E5 A session on disk only** (the Sessions page) → its new title shows there and after a restart; no tab opens.
 
 ---
 

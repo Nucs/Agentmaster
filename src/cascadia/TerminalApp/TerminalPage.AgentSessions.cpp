@@ -54,6 +54,7 @@
 #include "AgentMaster/ProcessObserver.h" // External() — an Adopt takes the external's CURRENT (presence-resolved) conversation id
 #include "AgentMaster/SessionRegistry.h"
 #include "AgentMaster/SessionStore.h" // SetSessionFavorite (FAVORITES.md: "Favorite & Close" dialog branch)
+#include "AgentMaster/SessionTitler.h" // RequestAiRetitle / AiRetitlesInProgress — Rename Automatically and the title's pulse (AI_TITLES.md §13)
 #include "AgentMaster/TabCloseSuccessor.h" // PickCloseSuccessorIndex — a close never wakes a dormant tab (FAVORITES.md §4a)
 
 using namespace winrt;
@@ -5537,6 +5538,136 @@ namespace winrt::TerminalApp::implementation
             {
                 _SetClaudeTabTextPinned(impl, title); // pinned: don't bounce back into the tab->registry mirror
             }
+        }
+    }
+
+    // Agentmaster (AI_TITLES.md §13): see TerminalPage.h.
+    void TerminalPage::_RenameSessionAutomatically(const std::wstring& sessionId, std::wstring_view where, const ::Agentmaster::AiRetitleOnDisk* onDisk) noexcept
+    {
+        if (sessionId.empty())
+        {
+            return;
+        }
+        try
+        {
+            const std::wstring tag = L"rename automatically " + ::Agentmaster::ShortId(sessionId);
+            ::Agentmaster::LogNav(tag + L" (" + std::wstring{ where } + L")");
+            if (!::Agentmaster::EnsureClaudeAvailable())
+            {
+                // The one failure said on screen: nothing Agentmaster does with Claude works until it is fixed, and every other
+                // Claude action says so the same way.
+                ::Agentmaster::LogNav(tag + L" -> no claude.exe");
+                _PromptClaudeMissing();
+                return;
+            }
+            ::Agentmaster::AiRetitleRequest request;
+            request.sessionId = sessionId;
+            request.nameAtFirstPrompt = true; // the user asked for a name for THIS session: with nothing to read yet, its first prompt gives it
+            if (onDisk)
+            {
+                request.onDisk = *onDisk;
+            }
+            // No callback: the title says how it went (it changed, or it did not), and the titler logs every ending with its reason.
+            switch (::Agentmaster::RequestAiRetitle(std::move(request), {}))
+            {
+            case ::Agentmaster::AiRetitleStart::Queued:
+                break; // the title pulses from the listener's call on (_OnAiRetitleChanged)
+            case ::Agentmaster::AiRetitleStart::AlreadyRunning:
+                ::Agentmaster::LogNav(tag + L" -> one is on its way already"); // the menus gray the item; another window's click can still race it
+                break;
+            case ::Agentmaster::AiRetitleStart::QueueFull:
+            case ::Agentmaster::AiRetitleStart::Unavailable:
+            default:
+                ::Agentmaster::LogNav(tag + L" -> refused (the titles' queue is full, or it is not running)");
+                break;
+            }
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"_RenameSessionAutomatically"); // Rule #18. Recovery: the session keeps its title
+        }
+    }
+
+    // Agentmaster (AI_TITLES.md §13): see TerminalPage.h. The set of sessions being renamed is read here, never taken from the
+    // call: a job that ends within milliseconds can overtake the call that announced its start.
+    void TerminalPage::_OnAiRetitleChanged(const std::wstring& sessionId) noexcept
+    {
+        const bool writing = ::Agentmaster::AiRetitleInProgress(sessionId); // noexcept
+        // One surface at a time, each contained: the pulse of one must end whatever another's update throws (Rule #18).
+        const auto contained = [](const wchar_t* what, const auto& update) noexcept {
+            try
+            {
+                update();
+            }
+            catch (...)
+            {
+                ::Agentmaster::AgentLogCaughtException(what);
+            }
+        };
+        if (!writing)
+        {
+            // The registry already carries the new title, and its own hop re-pins the tab — a moment before or after this one.
+            // Pinned here too, so the title never rests on the old name between the two. A no-op when it is pinned already.
+            contained(L"_OnAiRetitleChanged: the tab's title", [&]() { _SyncClaudeTabTitleFromRegistry(sessionId); });
+        }
+        _ApplyAiRetitlePulses(); // noexcept
+        contained(L"_OnAiRetitleChanged: the side panel", [&]() { _SidePanelNoteRetitle(sessionId, writing); });
+        contained(L"_OnAiRetitleChanged: the Sessions page", [&]() { _SessionsNoteRetitle(sessionId, writing); });
+    }
+
+    // Agentmaster (AI_TITLES.md §13): see TerminalPage.h.
+    void TerminalPage::_ApplyAiRetitlePulses() noexcept
+    {
+        try
+        {
+            const auto writing = ::Agentmaster::AiRetitlesInProgress(); // sorted
+            // The ended ones first: a tab that moved on to another conversation can be under two sessions here, and the start
+            // below must have the last word on it.
+            for (auto it = _aiRetitlePulsingTabs.begin(); it != _aiRetitlePulsingTabs.end();)
+            {
+                if (std::binary_search(writing.begin(), writing.end(), it->first))
+                {
+                    ++it;
+                    continue;
+                }
+                if (const auto tab = it->second.get())
+                {
+                    if (const auto impl = _GetTabImpl(tab))
+                    {
+                        impl->SetAgentTitleWriting(false); // noexcept
+                    }
+                }
+                it = _aiRetitlePulsingTabs.erase(it);
+            }
+            for (const auto& id : writing)
+            {
+                const auto hosted = _claudeTabs.find(id);
+                const auto tab = hosted != _claudeTabs.end() ? hosted->second.get() : nullptr;
+                if (!tab)
+                {
+                    continue; // another window's session, or one with no tab
+                }
+                if (const auto impl = _GetTabImpl(tab))
+                {
+                    // Remembered BEFORE it pulses: a pulse nobody remembers would never be stopped. For the same reason a tab that
+                    // hosted this session until a moment ago (the session was opened in another one meanwhile) is stopped as it
+                    // gives up its place here.
+                    auto& pulsing = _aiRetitlePulsingTabs[id];
+                    if (const auto before = pulsing.get(); before && before != tab)
+                    {
+                        if (const auto beforeImpl = _GetTabImpl(before))
+                        {
+                            beforeImpl->SetAgentTitleWriting(false); // noexcept
+                        }
+                    }
+                    pulsing = hosted->second;
+                    impl->SetAgentTitleWriting(true); // noexcept
+                }
+            }
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"_ApplyAiRetitlePulses"); // Rule #18. Recovery: the next retitle's call corrects it
         }
     }
 

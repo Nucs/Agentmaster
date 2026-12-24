@@ -313,9 +313,10 @@ Shift+Tab cycle inside the card.
   - `aiTitleOtherSessions` (false): every other new session (the launch row, the `+` launcher, Open New Session Here, the
     Sessions page).
   - `aiTitleModel` (`claude-sonnet-5-5`; the cog offers Haiku 5.5 too, and keeps another id written in the file; `""` and `off`
-    read as the default). Each title is one hidden `claude -p` on the PC's Claude Code login.
+    read as the default). Each title is one hidden `claude -p` on the PC's Claude Code login. Also the model of a title asked for:
+    **Rename Automatically** in the menus and Telegram's `/retitle` (AI_TITLES.md §13, §12).
   - `aiTitleInstructions` / `aiRetitleInstructions` (`""` = Agentmaster's built-in prompt): the WHOLE system prompt of the
-    first-prompt naming and of Telegram's `/retitle`, as the user wrote it in the cog's two "AI title instructions" boxes (each
+    first-prompt naming and of a title asked for (Rename Automatically, Telegram's `/retitle`), as the user wrote it in the cog's two "AI title instructions" boxes (each
     starts on the built-in text; a box saved unchanged or empty stores `""`, so the default keeps following later builds;
     at most 12,000 characters, LF line breaks). AI_TITLES.md §7a.
 - `favoriteIcon` (Crown / Star) and `maxTags` (20, at most 40): [TAGS.md](TAGS.md).

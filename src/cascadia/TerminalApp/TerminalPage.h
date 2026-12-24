@@ -81,6 +81,7 @@ namespace Agentmaster
     struct ConnectionLostRestartFacts; // Agentmaster: ConnectionLostRestart.h — the registry facts of the automatic restart's gate (complete type included by TerminalPage.AgentTurns.cpp)
     struct BackgroundWorkJudgeOutcome; // Agentmaster: BackgroundWorkJudge.h — what the background-work judge found (2026-12-21; complete type included by TerminalPage.AgentTurns.cpp)
     struct DirColorIndex; // Agentmaster: Persistence.h — one snapshot of the folder colors; a parameter of the side panel's AI result model (complete type included by TerminalPage.AgentSidePanel.cpp)
+    struct AiRetitleOnDisk; // Agentmaster (AI_TITLES.md §13): SessionTitler.h — what the Sessions page knows of a session the registry may not (a parameter of _RenameSessionAutomatically; complete in the TUs that build one)
     struct CorrelationRow; // Agentmaster: Activity.h — one row of the Fleet Observer's correlation table (a parameter of _ObserverProbeBindPass; complete in TerminalPage.AgentObserver.cpp)
     struct TabActivityRow; // Agentmaster: Activity.h — one tab's foreground activity (a parameter of _ObserverProbeBindPass and _ReconcileManagedCodex)
     namespace TabLanes
@@ -209,6 +210,7 @@ namespace winrt::TerminalApp::implementation
         std::vector<std::wstring> tags; // the bookmark tags, in the order they were added
         std::vector<uint32_t> tagArgb; // each tag's resolved display color (ResolveTagDisplayColor), 0xAARRGGBB, parallel to `tags`
         bool pinned{ false }; // SIDE_PANEL.md §2j: the card is pinned to the top (SessionInfo::sidePanelPinnedAtUnixMs > 0) — the band's pushpin, in the title's ink, right of the tag strip. The ORDER of the pins is the row order's business (_SidePanelRebuildCards), not the card's
+        bool titleWriting{ false }; // AI_TITLES.md §13: the AI is writing the session a new title now (Rename Automatically, Telegram's /retitle — ::Agentmaster::AiRetitlesInProgress): the card's title pulses until it is in
         bool hasNote{ false }; // SESSION_NOTES.md §4c: the session has a note — the band's NOTE GLYPH, left of the tag ribbons; resting on it opens the session's full rich card beside the panel. The note's text is never in the model (the card shows only the mark; the hover card reads the note fresh)
         std::wstring tipTitle; // the card tooltip's title (the raw session title)
         std::wstring tipText; // the card tooltip's text (full dir, branch, every tag, the gestures)
@@ -268,6 +270,9 @@ namespace winrt::TerminalApp::implementation
         winrt::Windows::UI::Xaml::Controls::Grid bandArea{ nullptr }; // the title row: [band][title | bandGrid] in one cell, no corner radius
         winrt::Windows::UI::Xaml::Controls::Border band{ nullptr }; // CHILDLESS: the colored title band (rounded top corners), drawn behind the title
         winrt::Windows::UI::Xaml::Controls::TextBlock title{ nullptr }; // the title (bandArea's second child while untagged — the band padding as its margin — or bandGrid's column 0 while tagged)
+        // AI_TITLES.md §13: the title's pulse while model.titleWriting holds (AgentSetTitlePulse); null at rest, so a card whose
+        // title stands still — nearly every one — holds nothing for it. Stopped BEFORE the card leaves its list, like the glyph.
+        std::shared_ptr<AgentTitlePulse> titlePulse;
         winrt::Windows::UI::Xaml::Controls::Grid bandGrid{ nullptr }; // [ title * ][ tag strip Auto ][ pushpin Auto ] while the session is tagged OR pinned (bandArea's second child, the band padding as its margin); null while neither — the band is then the title alone
         winrt::Windows::UI::Xaml::Controls::StackPanel tagStrip{ nullptr }; // the ribbons in the band's top-right corner (bandGrid's column 1); null untagged
         winrt::Windows::UI::Xaml::Controls::FontIcon pinIcon{ nullptr }; // SIDE_PANEL.md §2j: the PIN TO TOP pushpin at the band's right end (bandGrid's column 3, right of the ribbons), in the title's ink; not hit-testable (a press selects the card, the card's tip covers it); null unpinned
@@ -961,6 +966,16 @@ namespace winrt::TerminalApp::implementation
         // Agent Manager button and its open Keep awake menu rows (_ApplyKeepAwakeShown). Detached in ~TerminalPage (Rule #10):
         // a listener that outlived its page would hop through a dead dispatcher. 0 == not registered (engine init has not run).
         uint64_t _keepAwakeListenerToken{ 0 };
+        // Agentmaster (AI_TITLES.md §13): this window's listener on "a new title was asked for, or that ended" (::Agentmaster::
+        // AddAiRetitleListener). A request from any window's menu, or Telegram's /retitle, reaches it; it hops to this window's UI
+        // thread and pulses the title wherever this window shows it (_OnAiRetitleChanged). Detached in ~TerminalPage (Rule #10):
+        // a listener that outlived its page would hop through a dead dispatcher. 0 == not registered (engine init has not run).
+        uint64_t _aiRetitleListenerToken{ 0 };
+        // Agentmaster (AI_TITLES.md §13): the tabs of this window whose title pulses now, by the session being renamed: what
+        // _ApplyAiRetitlePulses stops when that session's new title is in. The TAB is kept, not looked up again by its session: a
+        // tab whose conversation changed meanwhile (a /clear) is no longer under that id in _claudeTabs, and its title would pulse
+        // for good. Weak, so a closed tab is not kept alive. Empty nearly always.
+        std::unordered_map<std::wstring, winrt::weak_ref<TerminalApp::Tab>> _aiRetitlePulsingTabs;
         // Agentmaster (AGENT_MANAGER.md "Keep Awake"): the Keep awake rows this window's ⋯ and ▾ menus made (_MakeKeepAwakeMenuItem),
         // held WEAKLY: a menu empties itself at its next open, so a row dies with its menu, and _ApplyKeepAwakeShown drops the
         // dead references as it repaints the live ones (a row stays on screen while its menu is open — a pick keeps it open — and
@@ -4494,6 +4509,31 @@ namespace winrt::TerminalApp::implementation
         void _DetachClaudeTabForMove(const winrt::com_ptr<Tab>& tab); // Agentmaster (cross-window move): a Claude tab is moving to ANOTHER window (tear-out / moveTab) — evict this window's per-window binding (NOT the injector/live) so teardown can't archive a session now alive elsewhere; the destination re-homes it
         void _DetachClaudePaneForMove(const winrt::com_ptr<Tab>& tab, const std::shared_ptr<Pane>& movingPane); // Agentmaster (cross-window move, pane-level): the movePane-to-window case — evict only if the LEAVING pane is the session's bound (first-terminal) pane; the tab may survive with its other panes
         void _RenameClaudeSession(winrt::hstring sessionId, winrt::hstring title); // Agentmaster: Explorer-tree rename -> registry title (persist) + retitle the session's tab
+        // Agentmaster (AI_TITLES.md §13 — the user's request of 2026-12-24: "In all places that allow Rename (via menu context), I
+        // want below a Rename Automatically which will use the title auto-naming we have and set a title for us"): THE action
+        // behind every menu's Rename Automatically — ask the AI titles for a new title of this session (RequestAiRetitle, the
+        // engine of Telegram's /retitle). Returns at once: the title pulses until the job ends (_OnAiRetitleChanged), and why a
+        // title was kept is in hooks.log only (the user's pick, "Only the log"). A session with no conversation yet is named by
+        // its first prompt instead. Works for a running, parked or closed session of any window: only its transcript is read.
+        //   sessionId - the session; "" does nothing (a tab whose session went away while its menu was open).
+        //   where     - the menu it came from, for the [nav] trail ("tab menu", "session menu", "sessions page").
+        //   onDisk    - what the Sessions page's row shows of the session, for one the registry has no record of (a transcript
+        //               Agentmaster never opened); null everywhere else, where a missing record means the session is gone.
+        // Without a claude.exe the app's "not found" notice shows instead: the title is written by Claude Code itself.
+        // UI thread only. Never throws: a failure is logged (Rule #18) and the session keeps its title.
+        void _RenameSessionAutomatically(const std::wstring& sessionId, std::wstring_view where, const ::Agentmaster::AiRetitleOnDisk* onDisk = nullptr) noexcept;
+        // Agentmaster (AI_TITLES.md §13): a retitle of `sessionId` was queued or has ended, somewhere in the process (this
+        // window's listener, hopped to its UI thread). Reads which of the two holds NOW and brings every surface of this window in
+        // line: the tab, the side panel's cards, the Sessions page's row. At the end the new title goes in first and the pulse
+        // stops in the same tick, so nobody sees the old title at rest. The Agent Manager page never pulses (the user's "not on
+        // agent manager tab"): its board and tree take the new title from the registry like any rename.
+        //   sessionId - the session whose retitle began or ended.
+        // Never throws: each surface is contained on its own (Rule #18), so one failing never leaves another pulsing.
+        void _OnAiRetitleChanged(const std::wstring& sessionId) noexcept;
+        // Agentmaster (AI_TITLES.md §13): make the tabs of this window pulse for exactly the sessions being renamed now: start the
+        // tab hosting one, stop every tab whose session's retitle ended (_aiRetitlePulsingTabs). Cheap with nothing going on: one
+        // lock and an empty list. UI thread only. Never throws (logged; the next change corrects a tab this one missed).
+        void _ApplyAiRetitlePulses() noexcept;
         void _SyncClaudeTitleFromTab(const TerminalApp::Tab& tab); // Agentmaster: a Claude tab rename -> mirror back into the registry title (the one title)
         void _SyncClaudeTabTitleFromRegistry(const std::wstring& sessionId); // Agentmaster (cross-window rename, Rule #11): the registry-observer reaction — re-pin THIS window's hosting tab to the CURRENT registry title (read fresh, never a stale captured value); UI thread; equality- + latch-guarded, map-miss no-op
         void _SetClaudeTabTextPinned(const winrt::com_ptr<Tab>& tabImpl, const winrt::hstring& title); // Agentmaster (Rule #11): pin a tab title from a registry-driven source WITHOUT bouncing back into the tab->registry mirror (the _pinningClaudeTabTitle latch makes the synchronous _UpdateTitle re-entry a no-op)
@@ -4784,6 +4824,28 @@ namespace winrt::TerminalApp::implementation
         void _BeginSessionsRename(const std::wstring& sessionId); // "Edit Title" / slow-double-click: select the row + swap its Title cell for an in-place editor (the Manager's _OnRenameSession idiom)
         void _CommitSessionsRename(); // commit the editor: persist the trimmed title (durable store + the live rename seam for a known session — Rule #11), update the in-memory rows/index, re-render. Idempotent (a deferred Enter-commit + the LostFocus that follows collapse to one). Blank keeps the old title.
         void _CancelSessionsRename(); // abandon the editor (Escape) — re-render without writing
+        // Agentmaster (AI_TITLES.md §13): the Sessions page's half of _OnAiRetitleChanged. A retitle that began pulses the row's
+        // title in place; one that ended stops the pulse and, when the title changed, puts the new one into the gathered rows and
+        // the search index and redraws the table as a hand-made rename does (_CommitSessionsRename's exit). A page hidden behind
+        // a tab only notes that its table is stale (_sessionsTitlesDirty).
+        //   sessionId - the session whose retitle began or ended.
+        //   writing   - true = a new title is being written now; false = that ended.
+        // A session the page does not list costs one lookup. UI thread only. Throws what the XAML edits and the title reads throw
+        // (the caller contains it).
+        void _SessionsNoteRetitle(const std::wstring& sessionId, bool writing);
+        // Agentmaster (AI_TITLES.md §13): the element that shows a listed row's title — its text with the folder-color rule under
+        // it, never the AI list's evidence line below. Found by the mark the table render leaves on it.
+        //   sessionId - the session.
+        //   returns   - the element (its Opacity rests at 1.0), or null when the session is not in the table now, or its row shows
+        //               the in-place title editor.
+        // UI thread only. Throws winrt::hresult_error when the tree is being torn down.
+        winrt::Windows::UI::Xaml::FrameworkElement _SessionsRowTitleElement(const std::wstring& sessionId) const;
+        // Agentmaster (AI_TITLES.md §13): the title pulses of the table's rows, by session. Every render drops them with the rows
+        // they belonged to and makes the ones its new rows need. Empty nearly always.
+        std::unordered_map<std::wstring, std::shared_ptr<AgentTitlePulse>> _sessionsTitlePulses;
+        // Agentmaster (AI_TITLES.md §13): a session got a new title while the page was hidden, so its table is stale. Any render
+        // pays it; the page's return with the Manager renders for it (the overlay's onRestore).
+        bool _sessionsTitlesDirty{ false };
         void _PersistEditedSessionTitle(const std::wstring& sessionId, const std::wstring& title); // the persistence core: SetStoredSessionTitle (pure on-disk row) or _RenameClaudeSession (registry-known: registry + tab + the Engine observer mirrors to the store), then reflect into _sessionsRows/_sessionsEntries
         void _ArmSessionsRenameTimer(const std::wstring& sessionId); // (re)start the slow-double-click timer for this row
         void _DisarmSessionsRenameTimer(); // stop the timer + clear the armed id (a fast double-tap / a different row / a key-nav move / page hide)
@@ -4994,7 +5056,16 @@ namespace winrt::TerminalApp::implementation
         // flash ring from the census in place (_SidePanelRefreshIndicators(false)): no snapshot, no re-sort, only the
         // cards whose ring changed are written. No-op before the panel is built. UI thread. Never throws.
         void _SidePanelNoteUnreadChanged();
-        // Agentmaster (SIDE_PANEL.md §2g): re-derive the two status-icon indicators that change WITHOUT a registry notify,
+        // Agentmaster (AI_TITLES.md §13): the side panel's half of _OnAiRetitleChanged — the title of the session's card pulses while
+        // the AI writes a new one, on a session card, a closed row and the AI view's result card alike. One that began patches the
+        // pulse in place; one that ended updates the list NOW (its new title and the pulse's end in one pass, past the throttle a
+        // registry change waits out). A collapsed panel, or a list the AI view covers, only takes the pulse and stays owed the rest.
+        //   sessionId - the session whose retitle began or ended.
+        //   writing   - true = a new title is being written now; false = that ended.
+        // No-op before the panel is built. UI thread only. Throws what the list update throws (the caller contains it).
+        void _SidePanelNoteRetitle(const std::wstring& sessionId, bool writing);
+        // Agentmaster (SIDE_PANEL.md §2g): re-derive the two status-icon indicators that change WITHOUT a registry notify — and
+        // the title's PULSE (AI_TITLES.md §13: the AI is writing the session a new title), which changes without one too —
         // and write only the cards whose value moved — no snapshot of the fleet, no re-sort, no reorder:
         //   - the FLASH RING of every row, from the process-wide unread census (CurrentUnreadSessionIds): a tab visit,
         //     a Mark Unread or another window's flash bookkeeping changes it with no registry change;
@@ -5003,7 +5074,7 @@ namespace winrt::TerminalApp::implementation
         //     the tab strip runs (_ScanCacheWarmTabs) on the same ~2.5 s tick. Rows without a card keep the value of the
         //     last list update (every update recomputes all rows; a row a scroll realizes is re-read on the next tick).
         // Both patch the stored row model AND its realized card, so a row realized later shows the patched value.
-        // `rereadCacheWarm`: true from the periodic tick, false from the unread notification. No-op before the panel is
+        // `rereadCacheWarm`: true from the periodic tick, false from the unread and the retitle notifications. No-op before the panel is
         // built, while a realize pass runs (it is marked dirty instead) or with no rows. UI thread only. Never throws: a
         // failure is logged (Rule #18) and the list reset + marked dirty, like every other card-list edit.
         void _SidePanelRefreshIndicators(bool rereadCacheWarm);

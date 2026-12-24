@@ -33,6 +33,7 @@
 #include "AgentMaster/SessionRegistry.h"
 #include "AgentMaster/SessionScanner.h"
 #include "AgentMaster/SessionStore.h" // Agentmaster (FAVORITES.md): IsSessionFavorite for the tab context-menu Favorite item
+#include "AgentMaster/SessionTitler.h" // Agentmaster (AI_TITLES.md §13): AiRetitleInProgress — the tab menu's Rename Automatically is grayed while one runs
 #include "AgentMaster/StartupTiming.h" // Agentmaster: [startup] phase timing for _OnFirstLayout
 #include "AgentMaster/Splash.h" // Agentmaster: dismiss the launch splash once the first window is laid out
 #include "AgentCatchLog.h" // Agentmaster: AgentLogCaughtException — the fail-open per-tab guards in the settings/theme reload loops
@@ -2978,6 +2979,18 @@ namespace winrt::TerminalApp::implementation
             page->_OpenTagEditorForTab(*tab);
         });
 
+        // Agentmaster (AI_TITLES.md §13): context-menu "Rename Automatically" -> the AI writes THIS tab's session a new title; the
+        // tab's title pulses until it is in. A tab whose session went away while the menu was open does nothing. Noexcept.
+        hostingTab.AutoRenameRequested([weakTab, weakThis]() {
+            auto page{ weakThis.get() };
+            auto tab{ weakTab.get() };
+            if (!page || !tab)
+            {
+                return;
+            }
+            page->_RenameSessionAutomatically(page->_ClaudeSessionForTab(*tab), L"tab menu");
+        });
+
         // Agentmaster (SESSION_NOTES.md §3a): context-menu "Set Note… (F3)" / "Edit Note… (F3)" -> open the note editor card for
         // THIS tab's managed session, under the tab. No-op on a non-session tab (the item is hidden there — see the flyout
         // Opening handler below). Contained (Rule #18): a failed open costs this click, never the window.
@@ -3271,7 +3284,10 @@ namespace winrt::TerminalApp::implementation
         tab.SetAgentOpenInExplorerVisible(isSession); // Agentmaster: "Open In Explorer" is session-only too (opens the session's EFFECTIVE work dir — inferred → cwd — like the overlay Open Path)
         tab.SetAgentFavoriteState(isSession, isSession && ::Agentmaster::IsSessionFavorite(sid)); // Agentmaster (FAVORITES.md): session-only; label reflects the current star
         tab.SetAgentTagVisible(isSession); // Agentmaster (bookmark tags): "Tag" is session-only too
-        // Agentmaster (SESSION_NOTES.md §3a): "Set Note… (F3)" right under Rename — session-only; its label says
+        // Agentmaster (AI_TITLES.md §13): "Rename Automatically" right under Rename — a Claude session only (a title is written
+        // from a Claude Code conversation), grayed while a new title for it is on its way.
+        tab.SetAgentAutoRenameState(isSession && !isCodex, isSession && !::Agentmaster::AiRetitleInProgress(sid));
+        // Agentmaster (SESSION_NOTES.md §3a): "Set Note… (F3)" right under the renames — session-only; its label says
         // "Edit Note…" once the session has a note (one record-cache read per open, like the ★ above).
         tab.SetAgentNoteState(isSession, isSession && !::Agentmaster::GetSessionNote(sid).text.empty());
         // Agentmaster (SIDE_PANEL.md §2l "The tab menu's Filter"; the user's request of 2026-11-14): "Filter ▸"

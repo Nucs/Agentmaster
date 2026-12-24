@@ -160,6 +160,8 @@ models and presets, the fork carries the unsent prompt, the tag filter chips. 0.
    submenu; a re-click toggles one off; Clear filters drops all.
 
 **Edge cases**
-- **E1 Rename a never-managed on-disk session** → stored in the session store; shown after a restart.
+- **E1 Rename a never-managed on-disk session** → stored in the session store; shown after a restart. **Rename Automatically**,
+  right below Edit Title (2026-12-24, NOT BUILT), does the same with a title the AI writes; the row's title pulses until then
+  (TCM-12 phase 4, E5).
 - **E2 Rename while the session runs in another window** → that window's tab title follows.
 - **E3 Filter facets after a restart** → gone; hidden sessions stay hidden.

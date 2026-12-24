@@ -1054,6 +1054,14 @@ beside the panel, the code keeps its hover host for such cards (`_SidePanelArmCa
 `_SidePanelApplyCardTipMode`), and the log line above still names it. Why that card never opens was not looked into: it
 is not wanted. Whether to remove the unused host and reword the line is the owner's call.
 
+> **2026-12-24 — a likely cause, found while building something else, not fixed.** The rich card's host
+> (`AgentSessionToolTipHost`) adds a `Loaded` handler to its card and refuses to touch the tooltip while the card's `IsLoaded()` is
+> false — and an element's first `Loaded` handler, added while it is on screen, makes that answer false until the element
+> leaves the tree and comes back (CLAUDE.md, Gotcha; `tools/xaml-title-pulse-probe`). So a card that is on screen when **Sum** is
+> switched off (the test) gets a host that skips every later update, while a card made with Sum off already (the user's
+> window at its start) is hosted before it enters the tree and works. A tab is not affected: its item had `Loaded` handlers from
+> the start. Whether that alone keeps the card from opening was not tested.
+
 > **2026-11-19 — the user's own hover DOES open it** ("when we hover (while Sum is off) then to the right of the sidemenu
 > shows the tooltip"), and the user asked for its wheel: moved onto the open card, the pointer keeps it open, but the
 > wheel did nothing there (the tab's card the same). The card's ToolTip is hit-testable since then and reads the wheel

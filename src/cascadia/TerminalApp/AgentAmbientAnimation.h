@@ -9,6 +9,8 @@
 // run as Windows.UI.Composition animations, never as XAML storyboards or as a timer that flips a XAML property.
 // Since SIDE_PANEL.md §2g the side panel's cards carry the tab's whole status icon (AgentStatusGlyph), so the
 // crown and the ring's blink run on those cards too — through these same classes, with the same parameters.
+// A session's TITLE pulses too while the AI writes a new one for it (AgentTitlePulse, AI_TITLES.md §13), on its tab, its
+// side-panel cards and its Sessions row.
 //
 // WHY: XAML draws a frame on EVERY display refresh while ANY storyboard runs, and each frame walks the
 // window's whole composition tree on the UI thread. On the 555-tab release (0.6.8.15, measured 2026-10-04,
@@ -59,6 +61,7 @@
 
 #include <array>
 #include <chrono>
+#include <memory> // std::shared_ptr / enable_shared_from_this — AgentTitlePulse's stable identity for its weak-capturing handlers
 #include <vector>
 
 #include "AgentMaster/AiToggleSignal.h" // ::Agentmaster::AiToggleSignal — the look AgentAiToggleSignal::Show draws (pure, tiny)
@@ -231,6 +234,88 @@ namespace winrt::TerminalApp::implementation
     //   returns - the loop, NOT started; nothing composition-side exists until its first Start().
     //   throws  - std::bad_alloc only (the key-frame list is copied into the loop).
     AgentOpacityLoop AgentMakeCacheWarmGlow(const winrt::Windows::UI::Xaml::UIElement& anchor, winrt::Windows::UI::Xaml::UIElement glow);
+
+    // The pulse of a session's TITLE while the AI writes a new one for it (AI_TITLES.md §13 — Rename Automatically, and
+    // Telegram's /retitle; the user's pick of 2026-12-24, "The title pulses"): the old title's Opacity runs 1 -> 0.25 -> 1
+    // every 1.3 s, begun and ended on the still 1, so a pulse that stops leaves the title exactly as it was. Nine key frames of
+    // one cosine period, because a loop here interpolates LINEARLY: with the ends and the middle alone the title would sway
+    // like a triangle wave, where the mock-up they picked eased in and out.
+    inline constexpr std::array<AgentLoopKeyFrame, 9> kAgentTitlePulseKeyFrames{ { { 0.0f, 1.0f },
+                                                                                   { 0.125f, 0.89f },
+                                                                                   { 0.25f, 0.625f },
+                                                                                   { 0.375f, 0.36f },
+                                                                                   { 0.5f, 0.25f },
+                                                                                   { 0.625f, 0.36f },
+                                                                                   { 0.75f, 0.625f },
+                                                                                   { 0.875f, 0.89f },
+                                                                                   { 1.0f, 1.0f } } };
+    inline constexpr std::chrono::milliseconds kAgentTitlePulseCycle{ 1300 };
+    // The title's Opacity while it is being written with Windows' "Animation effects" off: still, but visibly not at rest, so
+    // the wait shows there too.
+    inline constexpr double kAgentTitlePulseStillOpacity = 0.5;
+
+    // The pulse of ONE title element, from the moment it is created until Stop(). It moves only while the element is in the
+    // live tree (not a tab the strip virtualized away, nor a card scrolled out: Loaded / Unloaded) and Windows' animation
+    // effects are on; with them off the title stands at kAgentTitlePulseStillOpacity. Use AgentSetTitlePulse, which
+    // creates one when a title starts being written and drops it when that ends: a title that is never rewritten — nearly every
+    // tab and card — costs nothing, not even a handler.
+    //   - It lives in a std::shared_ptr so its two handlers can hold it WEAKLY: the element owns the handlers and the pulse
+    //     owns the element, and a strong capture would close the cycle that leaked every dropped card (UI_THREAD.md §12).
+    //   - No destructor work: a page can be torn down on a pool thread. Dropped without Stop(), the loop ends with its element
+    //     and the two handlers do nothing.
+    // ⚠ Nothing else may set the element's Opacity while a pulse holds it (AgentOpacityLoop): its still Opacity must be 1.0.
+    // UI thread only.
+    class AgentTitlePulse final : public std::enable_shared_from_this<AgentTitlePulse>
+    {
+    public:
+        // Start pulsing `title`.
+        // Parameters:
+        //   anchor - a container of the same UI thread that is NOT `title` (see AgentCompositorOf); held weakly.
+        //   title  - the element that shows the title; its Opacity is 1.0 at rest. Never null.
+        // Returns: the running pulse (never null). Keep it, and call Stop() before dropping it.
+        // Throws winrt::hresult_error when XAML refuses a handler (a torn-down element), std::bad_alloc. A motion that cannot
+        // start is logged instead (Rule #18): the title then stands still, and the next Loaded tries again.
+        static std::shared_ptr<AgentTitlePulse> Create(const winrt::Windows::UI::Xaml::UIElement& anchor, winrt::Windows::UI::Xaml::FrameworkElement title);
+
+        // One pulse per element: a copy would run two loops on one Opacity.
+        AgentTitlePulse(const AgentTitlePulse&) = delete;
+        AgentTitlePulse& operator=(const AgentTitlePulse&) = delete;
+
+        // End the pulse for good: the title is at its still Opacity 1.0 when this returns, and the handlers are gone. Never
+        // throws (a refusal by a torn-down element is logged). Idempotent.
+        void Stop() noexcept;
+
+    private:
+        // Use Create: the object must live in a std::shared_ptr before its handlers can weak-capture it.
+        AgentTitlePulse() = default;
+
+        // Decide the motion from the live facts (stopped, in the tree, Windows' animation switch) and act on a change only: a
+        // restart would make a running pulse jump. Never throws: a failure is logged and the next call retries it.
+        void _Apply() noexcept;
+
+        // The title, and its loop (AgentOpacityLoop keeps the anchor weakly).
+        winrt::Windows::UI::Xaml::FrameworkElement _title{ nullptr };
+        AgentOpacityLoop _loop;
+        // The Loaded / Unloaded handlers' tokens, for Stop().
+        winrt::event_token _loadedToken{};
+        winrt::event_token _unloadedToken{};
+        // The title is in the live tree. Kept from its events, never asked from IsLoaded alone: this class's own Loaded handler
+        // makes that answer false on a title that was on screen before it (see Create).
+        bool _inTree{ false };
+        bool _running{ false }; // the loop runs now (the change gate)
+        bool _stopped{ false }; // Stop() ran: nothing moves again
+    };
+
+    // Make a title's pulse follow `writing`: creates it when the title starts being written, stops and drops it when that ends,
+    // does nothing while nothing changed. The ONE call every surface makes, so the tab, the side panel's cards and the Sessions
+    // rows pulse alike.
+    // Parameters:
+    //   pulse   - the surface's own slot for this title; null while it stands still.
+    //   anchor  - AgentTitlePulse::Create's.
+    //   title   - AgentTitlePulse::Create's; a null one never pulses.
+    //   writing - the AI is writing a new title for this session now (::Agentmaster::AiRetitleInProgress).
+    // Never throws: a failure is logged (Rule #18) and the title stands still.
+    void AgentSetTitlePulse(std::shared_ptr<AgentTitlePulse>& pulse, const winrt::Windows::UI::Xaml::UIElement& anchor, const winrt::Windows::UI::Xaml::FrameworkElement& title, bool writing) noexcept;
 
     // The flash ring's beat: on for this long, then off for this long — the SAME 600 ms at which the per-window
     // DispatcherTimer it replaces toggled the ring's Visibility (TerminalPage::_OnAgentFlashTick).
