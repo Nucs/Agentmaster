@@ -12,7 +12,7 @@
 //   tick   _ensureVoiceTextTopic (the topic made when missing, checked once per start); _voiceTextPost (a note's words); _voiceTextSync:
 //          whatever does not show what it should is posted or edited, one message at a time, behind everything else
 //   poll   _onVoiceTextTap: the buttons; _handleVoiceTextMessage: an edit from the input box, "say the change", /words; the editor
-//          page's answer (_onVoiceTextSheetData)
+//          page's answer (_onVoiceTextSheetData); an edit or /words written in the chat's "All" view (_takeVoiceTextElsewhere)
 //   send   the answers: _onVoiceTextPosted, _onVoiceTextShown, and the second halves of the steps (a move, a merge, 🚀)
 //   worker _runVoiceTextRewrite (Claude changes a text); the new thread's picker (_holdForNewThread)
 // Everything a tap sets off is queued in its scope (§21.28), so its button spins until the chat shows the change.
@@ -580,6 +580,7 @@ namespace Agentmaster::Msg
         VoiceTextView view;
         uint32_t hash = 0;
         uint32_t base = 0;
+        bool passing = false;
         {
             std::lock_guard lk{ _mtx };
             auto& entries = _state.voiceTextEntries;
@@ -613,9 +614,17 @@ namespace Agentmaster::Msg
                 return;
             }
             e.queued = hash;
+            passing = e.ask != VoiceTextAsk::None || e.unfoldUntilMs != 0;
         }
         try
         {
+            if (passing)
+            {
+                // No record holds a question or an unfolded text. Were the app to end before the next save, the next start would want the
+                // usual look, find it in the record as the one the message shows, and leave the other one standing for good. The save
+                // writes "not known" for a message whose edit is on its way (VoiceTextEntriesToJson).
+                _voiceTextSaveNow();
+            }
             auto self = weak_from_this();
             _editText(messageId, view.html, prio, VoiceTextOutboxKey(messageId), VoiceTextKeyboard(view.rows), [self, messageId, hash, base, endsStep](const TgResult& r) {
                 if (const auto me = self.lock())
@@ -1334,6 +1343,7 @@ namespace Agentmaster::Msg
                     _stateDirty = true;
                 }
             }
+            _voiceTextSaveNow(); // before the message says ✅: a record that did not know would send the words again without asking
             _voiceTextShow(messageId, SendPriority::Final, true); // ✅, still in the tap's scope
             _toastScopeTaps(L"\U0001F680 Sent. Its thread is first in the list and asks for the folder.");
             _log(L"[msg] voice2text: message " + std::to_wstring(messageId) + L" sent to a new session's thread " + std::to_wstring(threadId) + L" (" +
@@ -1393,7 +1403,7 @@ namespace Agentmaster::Msg
             }
             me->_deleteChatMessage(older, SendPriority::Final, {});
         });
-        return L"Tap \x201C" + std::wstring{ kVoiceTextSheetButtonLabel } + L"\x201D below your input box.";
+        return VoiceTextSheetToast();
     }
 
     void MessagingService::_endVoiceTextSheet()
@@ -1437,7 +1447,7 @@ namespace Agentmaster::Msg
         // An edit from the input box first: it starts with the bot's name, and its words may be anything, a "/" or a quote included.
         if (const VoiceTextBoxEdit edit = ReadVoiceTextBoxEdit(text, _linkBot()); edit.isEdit)
         {
-            _takeVoiceTextBoxEdit(edit, text.size(), messageId, threadId);
+            _takeVoiceTextBoxEdit(edit, text.size(), messageId, threadId, VoiceTextChangeFrom::Box, 0);
             return;
         }
         const RemoteCommand cmd = ParseRemoteCommand(text);
@@ -1459,15 +1469,8 @@ namespace Agentmaster::Msg
         }
         if (cmd.name == L"words" || cmd.name == L"icons")
         {
-            const bool words = cmd.name == L"words";
-            {
-                std::lock_guard lk{ _mtx };
-                _state.voiceTextWordButtons = words;
-                _stateDirty = true;
-                _voiceTextTouchLocked(); // every text's message follows, the newest first
-            }
-            _tickCv.notify_all();
-            _reply(threadId, VoiceTextButtonsHtml(words), false, json::Value{}, messageId);
+            _setVoiceTextButtons(cmd.name == L"words");
+            _reply(threadId, VoiceTextButtonsHtml(cmd.name == L"words"), false, json::Value{}, messageId);
             LogNav(L"remote telegram voice2text /" + cmd.name);
             return;
         }
@@ -1484,16 +1487,60 @@ namespace Agentmaster::Msg
         LogNav(L"remote telegram voice2text /" + cmd.name + L" -> help");
     }
 
-    void MessagingService::_takeVoiceTextBoxEdit(const VoiceTextBoxEdit& edit, size_t length, int64_t messageId, int64_t threadId)
+    void MessagingService::_setVoiceTextButtons(bool words)
     {
-        const std::wstring how = edit.marked ? L"marked" : L"marker lost";
+        {
+            std::lock_guard lk{ _mtx };
+            _state.voiceTextWordButtons = words;
+            _stateDirty = true;
+            _voiceTextTouchLocked(); // every text's message follows, the newest first
+        }
+        _voiceTextSaveNow(); // before the first of them does: the next start must want the same look
+        _tickCv.notify_all();
+    }
+
+    bool MessagingService::_takeVoiceTextElsewhere(const json::Value& msg, const std::wstring& text, int64_t threadId, bool newThread)
+    {
+        int64_t topic = 0;
+        {
+            std::lock_guard lk{ _mtx };
+            topic = _state.voiceTextThreadId;
+        }
+        if (topic <= 0 || threadId == topic)
+        {
+            return false;
+        }
+        if (const VoiceTextBoxEdit edit = ReadVoiceTextBoxEdit(text, _linkBot()); edit.marked)
+        {
+            _takeVoiceTextBoxEdit(edit, text.size(), msg.I64At(L"message_id", 0), topic, VoiceTextChangeFrom::Elsewhere, newThread ? threadId : 0);
+            return true;
+        }
+        const RemoteCommand cmd = ParseRemoteCommand(text);
+        if (cmd.kind == RemoteKind::Text || (cmd.name != L"words" && cmd.name != L"icons") || !(threadId == 0 || (newThread && _newThreadUntouched(threadId))))
+        {
+            return false; // in a session's topic, or once a thread's wizard has begun, the message is theirs
+        }
+        _setVoiceTextButtons(cmd.name == L"words");
+        _reply(0, VoiceTextButtonsHtml(cmd.name == L"words"), false); // where it was typed; quoting nothing, since the message may go with its thread
+        LogNav(L"remote telegram voice2text /" + cmd.name + L" (thread " + std::to_wstring(threadId) + L")");
+        if (newThread)
+        {
+            _abortUntouchedNewThread(threadId, L"its only message was /" + cmd.name + L", which is about the voice2text topic");
+        }
+        return true;
+    }
+
+    void MessagingService::_takeVoiceTextBoxEdit(const VoiceTextBoxEdit& edit, size_t length, int64_t messageId, int64_t threadId, VoiceTextChangeFrom from, int64_t openedThread)
+    {
+        const std::wstring how = std::wstring{ edit.marked ? L"marked" : L"marker lost" } + (from == VoiceTextChangeFrom::Elsewhere ? L", from outside the topic" : L"");
         if (length >= kVoiceTextBoxReplyMaxChars)
         {
-            _reply(threadId, VoiceTextEditSplitHtml(), false, json::Value{}, messageId);
+            // The thread it may have opened stays: the message's end comes there next.
+            _reply(threadId, VoiceTextEditSplitHtml(), false, json::Value{}, VoiceTextMessageStays(from) ? messageId : 0);
             LogNav(L"remote telegram voice2text edit (" + how + L") -> refused:split");
             return;
         }
-        VoiceTextChange change{ edit.noteMessageId, edit.base, edit.words, messageId, VoiceTextChangeFrom::Box };
+        VoiceTextChange change{ edit.noteMessageId, edit.base, edit.words, messageId, from, openedThread };
         if (!edit.marked)
         {
             std::lock_guard lk{ _mtx };
@@ -1674,8 +1721,15 @@ namespace Agentmaster::Msg
                 }
             }
         }
-        const std::wstring how = change.from == VoiceTextChangeFrom::Box ? L"the input box" : change.from == VoiceTextChangeFrom::Sheet ? L"the editor" : L"Claude";
+        const std::wstring how = change.from == VoiceTextChangeFrom::Reply ? L"Claude" : change.from == VoiceTextChangeFrom::Sheet ? L"the editor" : L"the input box";
         const std::wstring told = known ? VoiceTextNotChangedHtml(result, change.from) : VoiceTextGoneHtml(change.from);
+        const auto endThread = [this, &change] {
+            if (change.openedThread != 0)
+            {
+                // Telegram opened it for this one message; one the user went on writing in stays (its wizard has begun).
+                _abortUntouchedNewThread(change.openedThread, L"its only message was an edit of a voice2text text");
+            }
+        };
         if (told.empty())
         {
             if (result == VoiceTextChangeResult::Changed)
@@ -1691,13 +1745,14 @@ namespace Agentmaster::Msg
             {
                 _deleteChatMessage(change.messageId, SendPriority::Final, {}); // the text shows its very words now
             }
+            endThread();
             _log(L"[msg] voice2text: the text of voice note " + std::to_wstring(change.noteMessageId) + (result == VoiceTextChangeResult::Changed ? L" changed by " : L" unchanged by ") + how +
                  L" (" + std::to_wstring(change.words.size()) + L" chars)");
             return;
         }
         // Not used. The user's message says what they wanted, so it stays, with the reason under it — but the editor's words are in no message
-        // anyone can read, so they are posted.
-        const bool shown = change.from != VoiceTextChangeFrom::Sheet;
+        // anyone can read, and an edit written in "All" goes with the thread it opened: those are posted.
+        const bool shown = VoiceTextMessageStays(change.from);
         if (change.from == VoiceTextChangeFrom::Reply)
         {
             _react(change.messageId, L""); // the ✍ of an instruction that did nothing
@@ -1711,6 +1766,7 @@ namespace Agentmaster::Msg
                 _sendText(threadId, page, true, SendPriority::Final, L"", json::Value{}, nullptr);
             }
             _deleteChatMessage(change.messageId, SendPriority::Final, {});
+            endThread();
         }
         _log(L"[msg] voice2text: new words from " + how + L" for the text of voice note " + std::to_wstring(change.noteMessageId) + L" were not used (" +
              (!known ? L"it is gone" : result == VoiceTextChangeResult::Empty ? L"no words" : result == VoiceTextChangeResult::Same ? L"nothing to change" : L"it changed meanwhile") + L")");

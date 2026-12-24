@@ -667,9 +667,21 @@ namespace Agentmaster::Msg
     enum class VoiceTextChangeFrom
     {
         Box, // ✏️: the owner's own message holds the words; it is deleted once the text shows them
+        Elsewhere, // ✏️ tapped in the chat's "All" view: the same, but that message opened a thread of its own, and both go in any case
         Sheet, // 📝: Telegram's service message holds them, and shows none of them
         Reply, // "say the change": Claude's words; the owner's message, typed or spoken, is the instruction, and it stays
     };
+
+    /// <summary>
+    /// Whether a refusal may point at the owner's own message: it stays in the chat, and it says what they wanted. Otherwise the words that
+    /// were not used are in no message the owner can read afterwards, and the topic must show them.
+    /// </summary>
+    /// <param name="from">Where the words came from.</param>
+    /// <returns>True for a message of the topic itself.</returns>
+    inline constexpr bool VoiceTextMessageStays(VoiceTextChangeFrom from) noexcept
+    {
+        return from == VoiceTextChangeFrom::Box || from == VoiceTextChangeFrom::Reply;
+    }
 
     /// <summary>What new words did to a text (ChangeVoiceTextWords).</summary>
     enum class VoiceTextChangeResult
@@ -1781,17 +1793,29 @@ namespace Agentmaster::Msg
         return L"\U0001F464 You \x00B7 " + TgClockText(nowMs, nowMs) + L" \x00B7 from " + std::wstring{ kVoiceTextTopicName } + L"\n" + TgEscapeHtml(words);
     }
 
-    /// <summary>The message that carries the editor's button (deleted once the text is back, or after kVoiceTextSheetStaysMs). Telegram HTML.</summary>
+    /// <summary>
+    /// The message that carries the editor's button (deleted once the text is back, or after kVoiceTextSheetStaysMs). Telegram HTML. It says
+    /// where the button stands: the app keeps such a keyboard per topic, and the owner may have tapped 📝 in the "All" view, which shows
+    /// this message too but never the button.
+    /// </summary>
     /// <returns>The text.</returns>
     /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
     inline std::wstring VoiceTextSheetHtml()
     {
-        return L"Tap <b>" + std::wstring{ kVoiceTextSheetButtonLabel } + L"</b> below your input box.";
+        return L"Tap <b>" + std::wstring{ kVoiceTextSheetButtonLabel } + L"</b> below your input box. The button stands only in this topic, not in \x201C" L"All\x201D.";
+    }
+
+    /// <summary>The toast 📝 answers with: the same, over the chat (a callback does not say which view it was tapped in).</summary>
+    /// <returns>The toast.</returns>
+    /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+    inline std::wstring VoiceTextSheetToast()
+    {
+        return L"Tap \x201C" + std::wstring{ kVoiceTextSheetButtonLabel } + L"\x201D below your input box (in the voice2text topic, not in \x201C" L"All\x201D).";
     }
 
     /// <summary>What the bot says when new words were not used, each time with where those words are now. Telegram HTML.</summary>
     /// <param name="result">Why.</param>
-    /// <param name="from">Where the words came from. After a Sheet answer the words follow in messages of their own.</param>
+    /// <param name="from">Where the words came from. Unless VoiceTextMessageStays, the words follow in messages of their own.</param>
     /// <returns>The text; "" when there is nothing to say (Changed, and Same for words the owner wrote themselves).</returns>
     /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
     inline std::wstring VoiceTextNotChangedHtml(VoiceTextChangeResult result, VoiceTextChangeFrom from)
@@ -1805,6 +1829,8 @@ namespace Agentmaster::Msg
             {
             case VoiceTextChangeFrom::Sheet:
                 return L"That text changed after you opened the editor, so what you saved was not used. Here it is, to copy:";
+            case VoiceTextChangeFrom::Elsewhere:
+                return L"That text changed after you started your edit, so the edit was not used. Here it is, to copy:";
             case VoiceTextChangeFrom::Reply:
                 return L"That text changed while Claude was working on it, so Claude's words were not used. Say it again to start from the text as it is now.";
             case VoiceTextChangeFrom::Box:
@@ -1821,7 +1847,7 @@ namespace Agentmaster::Msg
     }
 
     /// <summary>The answer to new words whose text the bot keeps no more. Telegram HTML.</summary>
-    /// <param name="from">Where the words came from. After a Sheet answer the words follow in messages of their own.</param>
+    /// <param name="from">Where the words came from. Unless VoiceTextMessageStays, the words follow in messages of their own.</param>
     /// <returns>The text.</returns>
     /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
     inline std::wstring VoiceTextGoneHtml(VoiceTextChangeFrom from)
@@ -1830,6 +1856,8 @@ namespace Agentmaster::Msg
         {
         case VoiceTextChangeFrom::Sheet:
             return L"The text you edited is not here any more (deleted, or too old). Here is what you saved, to copy:";
+        case VoiceTextChangeFrom::Elsewhere:
+            return L"The text you edited is not here any more (deleted, or too old). Here are your words, to copy:";
         case VoiceTextChangeFrom::Reply:
             return L"That text is not here any more (deleted, or too old), so nothing was changed.";
         case VoiceTextChangeFrom::Box:
@@ -1871,13 +1899,13 @@ namespace Agentmaster::Msg
         return L"\x26A0\xFE0F The text was not changed: " + TgEscapeHtml(why);
     }
 
-    /// <summary>The answer to /words and /icons. Telegram HTML.</summary>
+    /// <summary>The answer to /words and /icons. It names the topic, since both may be typed in the chat's "All" view. Telegram HTML.</summary>
     /// <param name="words">/words; false = /icons.</param>
     /// <returns>The text.</returns>
     /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
     inline std::wstring VoiceTextButtonsHtml(bool words)
     {
-        return words ? L"The buttons have words now. /icons brings the icons back." : L"The buttons are icons now. /words puts words on them.";
+        return words ? L"The voice2text buttons have words now. /icons brings the icons back." : L"The voice2text buttons are icons now. /words puts words on them.";
     }
 
     namespace detail

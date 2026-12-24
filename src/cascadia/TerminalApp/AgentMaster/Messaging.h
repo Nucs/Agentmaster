@@ -4872,9 +4872,10 @@ namespace Agentmaster::Msg
         /// </summary>
         void _voiceTextTouchLocked() noexcept;
         /// <summary>
-        /// Writes the state NOW, not at the tick's pace: called before every call that makes the chat show other words, or takes words out of
-        /// it. A crash right after such a call then finds, at the next start, records that know what every message should show. Without it the
-        /// chat and the records could part for good (a move whose first half was in), and 🚀 would send words the user does not see.
+        /// Writes the state NOW, not at the tick's pace: called before every call that makes the chat show other words, takes words out of it,
+        /// or gives a message a look the next start would not expect (a question, an unfolded text, the ✅, the words of /words). A crash right
+        /// after such a call then finds, at the next start, records that know what every message should show. Without it the chat and the
+        /// records could part for good (a move whose first half was in): 🚀 would send words the user does not see, or send them twice.
         /// </summary>
         /// <remarks>Only the store's changed rows are written (the whole state.json follows at its own pace): a few ms, and a tap is rare.
         /// Never under `_mtx`; `_voiceTextShowMtx` may be held.</remarks>
@@ -4925,7 +4926,8 @@ namespace Agentmaster::Msg
         void _voiceTextSync();
         /// <summary>
         /// Edits ONE text's message to what it should show now; nothing when it shows that, or that very edit is on its way. Queued in the
-        /// caller's tap scope, so a tapped button spins until the change is in (§21.28). Any thread, `_mtx` not held.
+        /// caller's tap scope, so a tapped button spins until the change is in (§21.28). A question or an unfolded text, which no record holds,
+        /// is preceded by a save; a caller that changed the record saves it itself, before this. Any thread, `_mtx` not held.
         /// </summary>
         /// <param name="messageId">The text's message (0 = it has none yet: nothing to edit).</param>
         /// <param name="prio">Final for what the user asked for, WorkLogEdit for what follows by itself.</param>
@@ -5087,9 +5089,30 @@ namespace Agentmaster::Msg
         /// <param name="edit">The edit.</param>
         /// <param name="length">The message's length (one at Telegram's limit was cut in two by the app).</param>
         /// <param name="messageId">The user's message (deleted once its words are used).</param>
-        /// <param name="threadId">The voice2text topic.</param>
+        /// <param name="threadId">The voice2text topic: every answer goes there.</param>
+        /// <param name="from">Box, or Elsewhere for a message outside the topic (nothing in the topic can quote that one).</param>
+        /// <param name="openedThread">The thread that message opened (0 = none): deleted once its words are safe.</param>
         /// <exception cref="std::bad_alloc">If the change or the answer cannot be allocated.</exception>
-        void _takeVoiceTextBoxEdit(const VoiceTextBoxEdit& edit, size_t length, int64_t messageId, int64_t threadId);
+        void _takeVoiceTextBoxEdit(const VoiceTextBoxEdit& edit, size_t length, int64_t messageId, int64_t threadId, VoiceTextChangeFrom from, int64_t openedThread);
+        /// <summary>
+        /// §21.66.8: what belongs to the voice2text topic though it was written OUTSIDE it. ✏️ fills the input box of the view it was tapped
+        /// in, and the chat's "All" view shows the texts too: what is sent from there opens a thread of its own (§21.48), so the edit would
+        /// start a new session with "@bot …" as its prompt. Its marker says whose words it changes, wherever it comes in. /words and /icons
+        /// typed in "All" are taken as well. The thread such a message opened is deleted, as /help's is. Poll thread, `_mtx` not held.
+        /// </summary>
+        /// <param name="msg">The message.</param>
+        /// <param name="text">Its text.</param>
+        /// <param name="threadId">Where it was written (0 = the chat's main view).</param>
+        /// <param name="newThread">No session and no dedicated topic owns that thread.</param>
+        /// <returns>True when it was taken; false for every other message.</returns>
+        /// <exception cref="std::bad_alloc">If the change or an answer cannot be allocated.</exception>
+        /// <remarks>Only a WHOLE marker counts here: no app and no user writes one by themselves, while a message that merely starts with the
+        /// bot's name may well be the first words of a new session.</remarks>
+        bool _takeVoiceTextElsewhere(const json::Value& msg, const std::wstring& text, int64_t threadId, bool newThread);
+        /// <summary>/words and /icons: the look of every text's buttons, saved before the first message changes by it. The messages follow by the
+        /// tick, the newest first. Any thread, `_mtx` not held.</summary>
+        /// <param name="words">Words beside the signs; false = the signs alone.</param>
+        void _setVoiceTextButtons(bool words);
         /// <summary>
         /// "Say the change": a message, typed or spoken, that REPLIES to a text or to the voice note it came from. Claude changes the text by
         /// it (_runVoiceTextRewrite), one instruction after the other; the message wears ✍ meanwhile and 👌 once the text has changed.
@@ -5121,12 +5144,14 @@ namespace Agentmaster::Msg
             std::wstring words;
             int64_t messageId{ 0 }; // the user's message
             VoiceTextChangeFrom from{ VoiceTextChangeFrom::Box };
+            int64_t openedThread{ 0 }; // Elsewhere: the thread that message opened. It goes only once the words are used or posted: a
+                                       // desktop's message lies in it, and while the words wait for a step they are nowhere else
         };
         /// <summary>
         /// Gives a text new words (ChangeVoiceTextWords) and shows them. The message that carried those very words (✏️, 📝) is deleted then:
         /// the text says them now. An instruction ("say the change") stays, with 👌. While a step has the text, the words wait for its end
         /// (`_voiceTextChanges`). Words that cannot be used are never dropped in silence: the topic says why, and shows them when
-        /// nothing else in the chat does. Any thread, `_mtx` not held.
+        /// nothing else in the chat does (VoiceTextMessageStays). Any thread, `_mtx` not held.
         /// </summary>
         /// <param name="change">The words.</param>
         /// <exception cref="std::bad_alloc">If the edit or the answer cannot be allocated.</exception>
@@ -5172,7 +5197,8 @@ namespace Agentmaster::Msg
         std::vector<VoiceTextChange> _voiceTextChanges;
         /// <summary>
         /// §21.66: held while one text's view is worked out AND its edit queued. Two threads that did that side by side could queue the older
-        /// view last, and it would replace the newer one (one outbox key per message). Taken before `_mtx`, never under it.
+        /// view last, and it would replace the newer one (one outbox key per message). Taken before `_stateSaveMtx` (a save may come first) and
+        /// `_mtx`, never under either.
         /// </summary>
         std::mutex _voiceTextShowMtx;
         /// <summary>§21.66: guards the two members below. A LEAF lock.</summary>

@@ -10005,7 +10005,8 @@ Taken as the obvious defaults, without a question:
   `MessagingVoice.h`: `TranscribeForText`, `DecideVoiceNoteRoute`'s `voiceTextThread` and the main view's answer.
 - **Service:** `Messaging.VoiceText.cpp` (its header lists the threads and how no word is lost). The seams:
   - `Messaging.Voice.cpp`: the route, `forText`, the vocabulary, the post or the reply, and the refusals and the failure without 🎤.
-  - `Messaging.Inbound.cpp`: the routing, the taps (`v2t:…`), and the editor's answer (`web_app_data`, which comes without a thread id).
+  - `Messaging.Inbound.cpp`: the routing (also of what was sent from the "All" view: `_takeVoiceTextElsewhere`, asked before the new-thread
+    wizard), the taps (`v2t:…`), and the editor's answer (`web_app_data`, which comes without a thread id).
   - `Messaging.cpp`: the tick calls, the per-start resets, getMe's inline mode, the identity reset, the outbox's hold, probe and gone
     handling, and the directory chip.
   - `MessagingModels.h`: `voiceTextThreadId`, `voiceTextEntries`, `voiceTextWordButtons`, `voiceTextSheetMessageId` /
@@ -10036,8 +10037,9 @@ hooks.log:
 - `[msg] voice2text: message N deleted by its owner`; `… could not be edited (…)`; `… could not be deleted (…); it now says why it is
   empty`.
 - `[nav] remote telegram voice2text <up|down|merge|copy|box|sheet|send|again|del|delyes|keep|undo> msg=N thread=T`; `… edit
-  (marked|marker lost) note=N chars=C`; `… change note=N chars=C` (say the change); `… editor-save chars=C`; `… send msg=N -> new
-  thread T`; `… /words`; `… topic created thread=T`.
+  (marked|marker lost[, from outside the topic]) note=N chars=C`; `… change note=N chars=C` (say the change); `… editor-save chars=C`;
+  `… send msg=N -> new thread T`; `… /words` (`(thread T)` behind it: typed outside the topic); `… topic created thread=T`. An edit or a
+  command that opened a thread is followed by `[msg] new thread T aborted (its only message was …): the thread is deleted`.
 
 voice.log: `[voice] voice2text <engine>: … (the fleet's: F folder(s), T title(s) offered) …`; `[voice] voice2text: a text of N characters
 changed by its owner's instruction to M characters (<model>, T ms)`, or `… not changed: <why>`.
@@ -10122,8 +10124,8 @@ changed by its owner's instruction to M characters (<model>, T ms)`, or `… not
   a search of the bot's inline results and offer no way to send the text. ✏️ then answers with a toast that says so.
 
 **📝 The editor** (`pages/voice2text/`). Telegram opens a page over the chat only as a Mini App, and only one opened from a BOTTOM keyboard
-may give a text back (`WebApp.sendData`). So 📝 posts "Tap 📝 Open the editor below your input box." with that one button
-(`VoiceTextSheetKeyboard`); it goes with the save, at the next 📝, or after 15 minutes.
+may give a text back (`WebApp.sendData`). So 📝 posts "Tap 📝 Open the editor below your input box. The button stands only in this topic,
+not in “All”." with that one button (`VoiceTextSheetKeyboard`); it goes with the save, at the next 📝, or after 15 minutes.
 - The words are in the address behind its `#`, which a browser never sends to the site: GitHub sees that somebody opened the page, and
   never a word. The page's own policy forbids every connection but the load of its own files and Telegram's script.
   In: `#v2t1.<note>.<base>.<UTF-8 in base64url>`. Out: `v2t1:<note>:<base>`, a line break, the words. A new form gets a new tag beside
@@ -10151,10 +10153,28 @@ under "👤 You · HH:MM · from voice2text" → that post held for the new sess
 (`_holdForNewThread`): the folder picker comes under it. Then ✅ and a toast. Nothing else is said in voice2text. While Telegram refuses
 topics for the chat (§21.51) no thread is asked for.
 
+**From the "All" view.** The chat's "All" view shows the texts and their buttons too, and most of the buttons do there what they do in the
+topic. The rest, read in Telegram for Android's source (2026-12-24):
+- **✏️ fills the input box of the view it was pressed in**, and what is sent from "All" opens a thread of its own (§21.48; Android's
+  message comes even without that thread's id). The edit would have started a new session with "@bot …" as its first prompt. So
+  `_takeVoiceTextElsewhere` asks for the marker before the wizard does: a message with a WHOLE marker is that text's edit, wherever it
+  comes in (`VoiceTextChangeFrom::Elsewhere`). ⚠ Only a whole one: words that merely start with the bot's name may be a new session's.
+- The message is deleted, and so is the thread it opened, but only once its words are safe, in the text or posted
+  (`VoiceTextChange::openedThread`): while the text is `busy` they are nowhere else. A thread whose session is already being set up
+  stays (`_abortUntouchedNewThread`). Words that were not used are posted in the topic, to copy, since their message goes.
+- **📝's button never shows in "All"**: the app keeps such a keyboard per topic (`TopicKey`), and a tap does not say which view it was made
+  in. Its message and its toast say where the button stands.
+- **`/words` and `/icons`** typed in "All" are answered there, and the thread they opened is deleted, as /help's is. In a session's topic,
+  or in a thread whose session is being set up, they are that session's.
+- **A reply** needs nothing: sent from "All", it lands in the topic (measured: a reply to a topic's message, sent without a thread).
+
 **How no word is lost.**
 - A record is on disk BEFORE the chat changes by it (`_voiceTextSaveNow`: the state store writes only what changed). Otherwise a crash
   within the save's 1.5 s could leave a message showing words its record does not hold, and 🚀 would send the other ones.
-- `shown` is written as 0 while an edit is on its way, so a message whose edit was cut off is edited again by the next start.
+- `shown` is written as 0 while an edit is on its way, so a message whose edit was cut off is edited again by the next start. A question
+  and an unfolded text are in no record, so `_voiceTextShow` saves before it shows one: the next start would otherwise find the usual look
+  recorded and leave the question standing for good. The ✅ and `/words` are saved before the first message shows them, for the same
+  reason: a ✅ over a record that does not know of it would send the words again without asking. (Found by the crash test, 2026-12-24.)
 - A move and a merge change the records only once Telegram took the NEIGHBOR's edit; until then both texts are `busy`, and a tap on
   either says "tap again in a moment". Refused or cut off: nothing happened.
 - New words that find their text busy wait for the step's end (`_voiceTextChanges`), and then go where the text is.
@@ -10173,12 +10193,13 @@ topics for the chat (§21.51) no thread is asked for.
 **Tests** (m5, `tests_voice_text.cpp`, `tests_voice.cpp`):
 - `TestVoiceTextTopic` (the constants, the records, the plans, the route, the state's round trip) and `TestVoiceTextLook` (the short form,
   the view, the keyboard, the marker, the address; expected values from a second implementation in Python).
-- `TestVoiceTextService`: the real service against a stand-in Telegram, every button, every refusal.
-- `TestVoiceTextCrash`: an app that ends at any step of a post, a move, a merge, an edit, a delete or a 🚀, 48 cases, with the real state
-  file: no word lost, no message left wrong, nothing sent twice.
+- `TestVoiceTextService`: the real service against a stand-in Telegram, every button, every refusal, and the "All" view as Android and as a
+  desktop send from it.
+- `TestVoiceTextCrash`: an app that ends at any step of a post, a move, a merge, an edit (in the topic, from "All"), a delete, a 🚀, each
+  question, an unfolding or `/words`, 96 cases, with the real state file: no word lost, no message left wrong.
 - `TestVoiceTextChat`: 6,000 random deeds, of the owner and of Telegram, beside a plain model of the topic.
 - `TestVoiceRewrite`: the prompts, the command line, the answer's readers.
-- 26 bugs planted in the code: all caught.
+- 44 bugs planted in the code: all caught.
 - The page: `pages/tests/voice2text.test.mjs`, a real Chrome with Telegram's real script, here and on the published site. It pins the
   same address and answer as the C++ side.
 
@@ -10187,9 +10208,13 @@ topics for the chat (§21.51) no thread is asked for.
   an answer of the editor go by the words' own note, never by what is quoted.
 - A post whose answer was lost in a crash is posted twice (the outbox's at-least-once, §21.50). A merged-away message whose delete was lost
   the same way keeps its buttons, which say "I do not keep this text any more".
+- An app that ends in the second after 🚀 can leave a thread that shows the words and asks for nothing (deleted by itself after a day,
+  as every unused one). The text is still in voice2text: its 🚀 or ✅ sends it again.
 - Undo goes one step back (and forth). A merge has none: its lower message is gone.
 - `/words` and `/icons` are not in Telegram's "/" menu, which is one list for every topic. The opening message and `/help` name them.
 - An edit from a phone whose app is offline comes when Telegram delivers it; the base decides then whether it still fits.
+- An edit from "All" that the app cut in two (4,090 characters or more) is refused in the topic. Its end then comes to the thread it
+  opened, as a new session's words: ✖ Cancel there.
 - The look follows one switch for the whole topic, and `/words` changes the older messages one after the other.
 
 **Check after the build** (on the phone; what no test here can see):
@@ -10197,7 +10222,7 @@ topics for the chat (§21.51) no thread is asked for.
 2. 📋 on a short text: "copied" from Telegram itself; paste it elsewhere: the words and nothing else. On a long one: it unfolds, and one tap
    on the words copies them; two minutes later it is short again.
 3. ✏️: the whole text stands in the input box after "@<bot>". Change a word and send: the text changes, the sent message disappears, ↩ Undo
-   stands above the row. ⚠ The one step to watch: that the app fills the box of THIS topic.
+   stands above the row. Then the same from the "All" view: the text changes too, and no message and no new thread stay behind.
 4. 📝, then "📝 Open the editor" below the input box: the page fills the screen. Change something, ✅ Save: the page closes, the text
    changes, and both helper messages disappear.
 5. Reply to a text with a voice note, "make it shorter": ✍, then 👌, and the text is shorter. The recording stays.

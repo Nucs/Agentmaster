@@ -1017,6 +1017,12 @@ namespace Agentmaster::Msg
         // the command left it: the creation never started, and the empty thread is deleted (the user's rule for an aborted
         // creation). A thread with a picker, held messages or a name the user gave it is kept (_abortUntouchedNewThread).
         const bool wizardCandidate = sessionId.empty() && threadId != 0 && threadId != searchThread && threadId != voiceTextThread; // §21.66: never the voice2text topic
+        // §21.66.8: an edit ✏️ began in the chat's "All" view, which came in through a thread of its own (or none), and /words or /icons
+        // typed there. Before the wizard, which would hold "@bot …" as a new session's first prompt. An EDIT of a message asks for nothing.
+        if (!edited && _takeVoiceTextElsewhere(msg, text, threadId, wizardCandidate))
+        {
+            return;
+        }
         if (!edited && IsSearchTabCommand(text))
         {
             if (_jumpToSearchTopic(threadId, msg.I64At(L"message_id", 0)) && wizardCandidate)

@@ -8,7 +8,8 @@
 //                        buttons for every place and state, the view's hash (pinned), the plans, ✏️'s marker, 📝's address, every text.
 //   TestVoiceTextService the REAL MessagingService (messaging_test_peer.h: no thread, no network) against a stand-in for Telegram that
 //                        keeps a chat and checks every call as Telegram does. The test reads what the chat shows and presses only the
-//                        buttons it finds there: move, merge, copy, the three edits, send, delete, undo, /words, and what Telegram may refuse.
+//                        buttons it finds there: move, merge, copy, the three edits, send, delete, undo, /words, the same from the
+//                        chat's "All" view, and what Telegram may refuse.
 //   TestVoiceTextCrash   the same service stopped after each single call of each step: the next start finds every word and shows it.
 //   TestVoiceTextChat    a user who presses anything, in any order, for hundreds of short sessions, beside a plain model of the texts.
 //
@@ -787,6 +788,7 @@ void TestVoiceTextLook()
                                         Msg::VoiceTextNoWordsHtml(),
                                         Msg::VoiceTextNotCorrectedHtml(L"why"),
                                         Msg::VoiceTextSheetHtml(),
+                                        Msg::VoiceTextSheetToast(),
                                         Msg::VoiceTextEditLostHtml(),
                                         Msg::VoiceTextEditSplitHtml(),
                                         Msg::VoiceTextReplyLostHtml(),
@@ -795,7 +797,7 @@ void TestVoiceTextLook()
                                         Msg::VoiceTextButtonsHtml(false),
                                         std::wstring{ Msg::kVoiceTextMergedAwayHtml },
                                         std::wstring{ Msg::kVoiceTextDeletedHtml } };
-        for (const auto from : { VoiceTextChangeFrom::Box, VoiceTextChangeFrom::Sheet, VoiceTextChangeFrom::Reply })
+        for (const auto from : { VoiceTextChangeFrom::Box, VoiceTextChangeFrom::Elsewhere, VoiceTextChangeFrom::Sheet, VoiceTextChangeFrom::Reply })
         {
             said.push_back(Msg::VoiceTextNotChangedHtml(VoiceTextChangeResult::MovedOn, from));
             said.push_back(Msg::VoiceTextNotChangedHtml(VoiceTextChangeResult::Empty, from));
@@ -809,8 +811,22 @@ void TestVoiceTextLook()
         }
         CHECK(clean, "everything the bot says in this topic is there, fits a message and carries no microphone");
         CHECK(Msg::VoiceTextNotChangedHtml(VoiceTextChangeResult::Changed, VoiceTextChangeFrom::Reply).empty() && Msg::VoiceTextNotChangedHtml(VoiceTextChangeResult::Same, VoiceTextChangeFrom::Box).empty() &&
-                  Msg::VoiceTextNotChangedHtml(VoiceTextChangeResult::Same, VoiceTextChangeFrom::Sheet).empty(),
+                  Msg::VoiceTextNotChangedHtml(VoiceTextChangeResult::Same, VoiceTextChangeFrom::Sheet).empty() && Msg::VoiceTextNotChangedHtml(VoiceTextChangeResult::Same, VoiceTextChangeFrom::Elsewhere).empty(),
               "words that were used need no remark, and neither does an edit that changed nothing");
+        bool pointsRight = true;
+        for (const auto from : { VoiceTextChangeFrom::Box, VoiceTextChangeFrom::Elsewhere, VoiceTextChangeFrom::Sheet })
+        {
+            for (const std::wstring& s : { Msg::VoiceTextNotChangedHtml(VoiceTextChangeResult::MovedOn, from), Msg::VoiceTextGoneHtml(from) })
+            {
+                pointsRight = pointsRight && (Msg::VoiceTextMessageStays(from) ? s.find(L"still in your message") != std::wstring::npos : s.back() == L':');
+            }
+        }
+        CHECK(pointsRight && Msg::VoiceTextMessageStays(VoiceTextChangeFrom::Reply), "words that were not used: the answer points at the message that has them, or announces them below");
+        for (const std::wstring& s : { Msg::VoiceTextSheetHtml(), Msg::VoiceTextSheetToast() })
+        {
+            pointsRight = pointsRight && s.find(Msg::kVoiceTextSheetButtonLabel) != std::wstring::npos && s.find(L"topic") != std::wstring::npos && s.find(L"not in \x201C" L"All\x201D") != std::wstring::npos;
+        }
+        CHECK(pointsRight, "the editor's message and toast name its button and say where it stands: the All view never shows it");
         bool distinct = true;
         bool shortEnough = true;
         std::set<std::wstring> toasts;
@@ -823,7 +839,8 @@ void TestVoiceTextLook()
             }
         }
         for (const std::wstring& t : { Msg::VoiceTextMergeToast(VoiceTextNeighborVerdict::TooLong), std::wstring{ Msg::kVoiceTextBusyToast }, std::wstring{ Msg::kVoiceTextUnknownToast },
-                                       Msg::VoiceTextBoxOffToast(true), Msg::VoiceTextBoxOffToast(false), Msg::VoiceTextSendAgainToast(1'700'000'000'000, 1'700'000'000'000 + 86'400'000) })
+                                       Msg::VoiceTextBoxOffToast(true), Msg::VoiceTextBoxOffToast(false), Msg::VoiceTextSheetToast(),
+                                       Msg::VoiceTextSendAgainToast(1'700'000'000'000, 1'700'000'000'000 + 86'400'000) })
         {
             distinct = distinct && toasts.insert(t).second;
             shortEnough = shortEnough && !t.empty() && t.size() <= Msg::kTapToastMaxChars;
@@ -952,10 +969,10 @@ namespace
             bool silent{ false };
         };
         std::map<int64_t, Message> chat; // by id: the order they stand in
-        std::map<int64_t, std::wstring> threads; // the threads the bot opened, and their names
+        std::map<int64_t, std::wstring> threads; // the threads the bot, or a message written in "All", opened, and their names
         std::map<int64_t, std::wstring> reactions; // "" = taken off
         std::map<std::wstring, std::wstring> toasts; // by tap
-        std::set<int64_t> owners; // the owner's own messages, still there
+        std::map<int64_t, int64_t> owners; // the owner's own messages, still there, each with its thread (0 = outside every thread)
         std::vector<std::wstring> calls; // "edit 101", "send", … as they were made
         int64_t nextId{ 1000 };
         /// <summary>An answer in place of Telegram's own; the call then changes nothing. Empty = every call goes through.</summary>
@@ -1088,6 +1105,17 @@ namespace
                 r.result.Set(L"message_thread_id", json::Value::MkNum(static_cast<double>(made)));
                 return r;
             }
+            if (item.method == L"deleteForumTopic")
+            {
+                const int64_t thread = p.I64At(L"message_thread_id", 0);
+                if (threads.erase(thread) == 0)
+                {
+                    return Refused(400, L"Bad Request: message thread not found");
+                }
+                std::erase_if(chat, [thread](const auto& m) { return m.second.thread == thread; }); // what is in it goes with it
+                std::erase_if(owners, [thread](const auto& m) { return m.second == thread; });
+                return Taken(0);
+            }
             if (item.method == L"setMessageReaction")
             {
                 const json::Value* reaction = p.Find(L"reaction");
@@ -1132,7 +1160,7 @@ namespace
         std::shared_ptr<Msg::MessagingService> bot;
         std::shared_ptr<StandInTelegram> tg;
         int taps{ 0 };
-        std::function<bool()> answerLost; // asked for every edit and delete: its answer never comes, and the outbox makes the call again
+        std::function<bool()> answerLost; // asked for every edit and every delete: its answer never comes, and the outbox makes the call again
         std::wstring clipboard; // what the app's copy button copied
         std::wstring inputBox; // what the pencil put into the owner's input box
 
@@ -1165,7 +1193,7 @@ namespace
                                       item->method == L"sendMessage"     ? std::wstring{ L"send" } :
                                                                            item->method;
             Msg::TgResult r = tg->Answer(*item);
-            if (answerLost && (item->method == L"editMessageText" || item->method == L"deleteMessage") && answerLost())
+            if (answerLost && (item->method == L"editMessageText" || item->method == L"deleteMessage" || item->method == L"deleteForumTopic") && answerLost())
             {
                 r = tg->Answer(*item);
             }
@@ -1212,7 +1240,8 @@ namespace
         /// <returns>False after ten seconds.</returns>
         bool WaitFor(const std::function<bool()>& done)
         {
-            for (int i = 0; i < 5000; ++i)
+            const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10); // the clock, not a count: a sleep of 2 ms may take 16
+            while (std::chrono::steady_clock::now() < end)
             {
                 Run();
                 if (done())
@@ -1225,29 +1254,47 @@ namespace
             return false;
         }
 
+        /// <summary>The owner or the bot, as a message names them.</summary>
+        /// <param name="who">The id.</param>
+        /// <param name="isBot">is_bot.</param>
+        /// <returns>The user.</returns>
+        static json::Value Person(int64_t who, bool isBot)
+        {
+            auto o = json::Value::MkObj();
+            o.Set(L"id", json::Value::MkNum(static_cast<double>(who)));
+            o.Set(L"is_bot", json::Value::MkBool(isBot));
+            return o;
+        }
+
+        /// <summary>A message of the owner anywhere in the chat, as Telegram's update brings it.</summary>
+        /// <param name="thread">The thread it names (0 = none).</param>
+        /// <returns>The message, without its content.</returns>
+        json::Value FromOwner(int64_t thread)
+        {
+            const int64_t id = tg->nextId++;
+            tg->owners[id] = thread;
+            auto msg = json::Value::MkObj();
+            msg.Set(L"message_id", json::Value::MkNum(static_cast<double>(id)));
+            if (thread != 0)
+            {
+                msg.Set(L"message_thread_id", json::Value::MkNum(static_cast<double>(thread)));
+            }
+            msg.Set(L"date", json::Value::MkNum(static_cast<double>(std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count())));
+            msg.Set(L"from", Person(777, false));
+            msg.Set(L"chat", Person(777, false));
+            return msg;
+        }
+
         /// <summary>A message of the owner in the topic, as Telegram's update brings it. ⚠ Every message of a topic carries a
         /// reply_to_message: with nothing quoted, it is the topic's creation.</summary>
         /// <param name="quotes">The message it replies to (0 = none).</param>
         /// <returns>The message, without its content.</returns>
         json::Value OwnersMessage(int64_t quotes = 0)
         {
-            const int64_t id = tg->nextId++;
-            tg->owners.insert(id);
-            const auto person = [](int64_t who, bool isBot) {
-                auto o = json::Value::MkObj();
-                o.Set(L"id", json::Value::MkNum(static_cast<double>(who)));
-                o.Set(L"is_bot", json::Value::MkBool(isBot));
-                return o;
-            };
-            auto msg = json::Value::MkObj();
-            msg.Set(L"message_id", json::Value::MkNum(static_cast<double>(id)));
-            msg.Set(L"message_thread_id", json::Value::MkNum(static_cast<double>(kTextThread)));
-            msg.Set(L"date", json::Value::MkNum(static_cast<double>(std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count())));
-            msg.Set(L"from", person(777, false));
-            msg.Set(L"chat", person(777, false));
+            json::Value msg = FromOwner(kTextThread);
             auto quoted = json::Value::MkObj();
             quoted.Set(L"message_id", json::Value::MkNum(static_cast<double>(quotes > 0 ? quotes : kTextThread)));
-            quoted.Set(L"from", person(tg->owners.count(quotes) ? 777 : 1, !tg->owners.count(quotes)));
+            quoted.Set(L"from", Person(tg->owners.count(quotes) ? 777 : 1, !tg->owners.count(quotes)));
             if (quotes <= 0)
             {
                 quoted.Set(L"forum_topic_created", json::Value::MkObj());
@@ -1266,6 +1313,40 @@ namespace
             msg.Set(L"text", json::Value::MkStr(text));
             Peer::Receive(*bot, msg);
             return msg.I64At(L"message_id", 0);
+        }
+
+        /// <summary>Types a message in another thread, or outside every one.</summary>
+        /// <param name="text">The words.</param>
+        /// <param name="thread">The thread (0 = none: an app that opens no thread for a message written in "All").</param>
+        /// <returns>The message's id. Nothing has been called yet.</returns>
+        int64_t TypeIn(const std::wstring& text, int64_t thread)
+        {
+            json::Value msg = FromOwner(thread);
+            msg.Set(L"text", json::Value::MkStr(text));
+            Peer::Receive(*bot, msg);
+            return msg.I64At(L"message_id", 0);
+        }
+
+        /// <summary>
+        /// Types a message in the chat's "All" view. The app opens a thread for it, named after its first words, and says so in a service
+        /// message; then the message comes: a desktop's lies in that thread, one of Telegram for Android names no thread and lies outside.
+        /// </summary>
+        /// <param name="text">The words.</param>
+        /// <param name="desktop">As a desktop does it; false = as Telegram for Android does.</param>
+        /// <returns>The message's id and the thread's. Nothing has been called yet.</returns>
+        std::pair<int64_t, int64_t> TypeInAll(const std::wstring& text, bool desktop)
+        {
+            json::Value opening = FromOwner(0);
+            const int64_t thread = opening.I64At(L"message_id", 0); // a thread bears the id of the message that opened it
+            tg->owners.erase(thread); // that one is Telegram's, not the owner's
+            tg->threads[thread] = text.substr(0, 16);
+            auto created = json::Value::MkObj();
+            created.Set(L"name", json::Value::MkStr(tg->threads[thread]));
+            created.Set(L"is_name_implicit", json::Value::MkBool(true));
+            opening.Set(L"message_thread_id", json::Value::MkNum(static_cast<double>(thread)));
+            opening.Set(L"forum_topic_created", std::move(created));
+            Peer::Receive(*bot, opening);
+            return { TypeIn(text, desktop ? thread : 0), thread };
         }
 
         /// <summary>Records a voice note in the topic, already transcribed.</summary>
@@ -1419,6 +1500,15 @@ namespace
                 }
             }
             return {};
+        }
+
+        /// <summary>How often the bot says exactly this.</summary>
+        /// <param name="html">The message.</param>
+        /// <param name="thread">Where (0 = the chat's main view).</param>
+        /// <returns>The number of messages.</returns>
+        size_t Says(const std::wstring& html, int64_t thread = kTextThread) const
+        {
+            return static_cast<size_t>(std::count_if(tg->chat.begin(), tg->chat.end(), [&](const auto& m) { return m.second.thread == thread && m.second.html == html; }));
         }
 
         /// <summary>The last message of the bot in the topic that is no text ("" = none): what it said.</summary>
@@ -1776,6 +1866,7 @@ void TestVoiceTextService()
         };
         const auto [helper, url] = openPage(ids[0]);
         CHECK(helper > 0 && b.tg->chat[helper].html == Msg::VoiceTextSheetHtml() && PageReads(url.substr(url.rfind(L'.') + 1)) == L"first words", "the editor's button stands below the input box, its page holds the text");
+        CHECK(b.tg->toasts[L"tap" + std::to_wstring(b.taps)] == Msg::VoiceTextSheetToast(), "and the tap says where to look for it");
         const int64_t service = pageSaves(url, L"first words, edited\nin the page");
         CHECK(b.Topic().find(L"first words, edited\nin the page / other words") == 0 && !b.tg->chat.count(helper) && !b.tg->owners.count(service) && b.Wrong().empty(),
               "what the page saves replaces the text; the button and Telegram's service message are gone");
@@ -2079,6 +2170,110 @@ void TestVoiceTextService()
         CHECK(!off.empty() && !HasMicrophone(off) && !noEngine.empty() && !HasMicrophone(noEngine) && HasMicrophone(sessionOff) && off == Msg::WithoutMicrophone(sessionOff),
               "a refused note gets the usual words without the microphone here, and with it in a session's topic");
     }
+
+    // ---- 14. the chat's "All" view: it shows the texts and their buttons too, but what is sent from it opens a thread of its own ----
+    for (const bool desktop : { false, true })
+    {
+        using Msg::VoiceTextChangeFrom;
+        using Msg::VoiceTextChangeResult;
+        VoiceTextBot b;
+        const auto ids = Fill(b, sayAll({ L"we meet on Tuesday", L"two" }));
+        const auto gone = [&b](const std::pair<int64_t, int64_t>& sent) { return b.tg->owners.count(sent.first) == 0 && b.tg->threads.count(sent.second) == 0 && !Peer::HeldIn(*b.bot, sent.second); };
+        b.Press(ids[0], pencil);
+        const std::wstring old = b.inputBox;
+        const std::wstring start = old.substr(0, old.size() - 7);
+        auto sent = b.TypeInAll(start + L"Friday", desktop);
+        b.Settle();
+        CHECK(b.Topic() == L"we meet on Friday / two" && StartsWith(b.Under(ids[0]), L"\x21A9 Undo | ") && b.Wrong().empty(), "an edit sent from the All view changes its text");
+        CHECK(gone(sent) && b.tg->threads.empty() && b.tg->chat.size() == 2, "its message and the thread it opened are gone, and no session was begun");
+        sent = b.TypeInAll(start + L"Monday", desktop);
+        b.Settle();
+        CHECK(b.Topic() == L"we meet on Friday / two" && b.Says(Msg::VoiceTextNotChangedHtml(VoiceTextChangeResult::MovedOn, VoiceTextChangeFrom::Elsewhere)) == 1 &&
+                  b.LastSaid() == L"<code>we meet on Monday</code>" && gone(sent),
+              "a second one from the old words is not used: the topic says so and shows them, since their message goes with its thread");
+        b.Press(ids[1], pencil);
+        const std::wstring late = b.inputBox;
+        b.Press(ids[1], cross);
+        b.Press(ids[1], cross);
+        sent = b.TypeInAll(late + L" more", desktop);
+        b.Settle();
+        CHECK(b.Says(Msg::VoiceTextGoneHtml(VoiceTextChangeFrom::Elsewhere)) == 1 && b.LastSaid() == L"<code>two more</code>" && gone(sent), "and so are the words for a text that was deleted meanwhile");
+        b.Press(ids[0], pencil);
+        sent = b.TypeInAll(b.inputBox.substr(0, b.inputBox.size() - std::wstring{ L"we meet on Friday" }.size()), desktop);
+        b.Settle();
+        CHECK(b.LastSaid() == Msg::VoiceTextNotChangedHtml(VoiceTextChangeResult::Empty, VoiceTextChangeFrom::Elsewhere) && b.Topic() == L"we meet on Friday" && gone(sent), "an edit without words deletes nothing");
+
+        // While a step has the text, the words are nowhere but in their message: it stays, and so does its thread.
+        b.Say(L"three");
+        b.Settle();
+        b.Press(ids[0], pencil);
+        const std::wstring now = b.inputBox;
+        b.Tap(L"v2t:down", ids[0]);
+        const size_t queued = Peer::Queued(*b.bot);
+        sent = b.TypeInAll(now + L" or later", desktop);
+        CHECK(Peer::Queued(*b.bot) == queued && !gone(sent), "while the text is being moved, nothing is thrown away");
+        b.Settle();
+        CHECK(b.Topic() == L"three / we meet on Friday or later" && gone(sent) && b.tg->threads.empty() && b.Wrong().empty(), "then the words go to their text, where it is now, and message and thread go");
+
+        // Cut in two by the app: the rest comes to the same thread.
+        b.Press(b.Texts()[1], pencil);
+        sent = b.TypeInAll(b.inputBox + std::wstring(4090, L'z'), desktop);
+        b.Settle();
+        CHECK(b.LastSaid() == Msg::VoiceTextEditSplitHtml() && b.tg->chat.rbegin()->second.quotes == 0 && !gone(sent) && b.tg->threads.count(sent.second) == 1 && b.Topic() == L"three / we meet on Friday or later",
+              "one the app cut in two is not used, and keeps its thread");
+    }
+    for (const int app : { 0, 1, 2 }) // Telegram for Android, a desktop, an app that opens no thread
+    {
+        VoiceTextBot b;
+        const auto ids = Fill(b, sayAll({ L"one", L"two" }));
+        const auto write = [&b, app](const std::wstring& command) {
+            app == 2 ? b.TypeIn(command, 0) : b.TypeInAll(command, app == 1).first;
+            b.Settle();
+        };
+        write(L"/words");
+        CHECK(b.Under(ids[0]).find(L"Send") != std::wstring::npos && b.Says(Msg::VoiceTextButtonsHtml(true), 0) == 1 && b.LastSaid().empty() && b.tg->threads.empty() && b.Wrong().empty(),
+              "/words typed in the All view does the same, is answered there, and leaves no thread");
+        write(L"/icons");
+        CHECK(b.Under(ids[0]).find(L"Send") == std::wstring::npos && b.Says(Msg::VoiceTextButtonsHtml(false), 0) == 1 && b.LastSaid().empty() && b.tg->threads.empty() && b.Wrong().empty(), "and so does /icons");
+        b.Press(ids[0], pencil);
+        write(b.inputBox + L"!");
+        CHECK(b.Topic() == L"one! / two" && b.tg->threads.empty() && b.Wrong().empty(), "the pencil works there in every app");
+    }
+    {
+        // What is none of the topic's business, and a thread that is more than an edit's.
+        VoiceTextBot b;
+        const auto ids = Fill(b, sayAll({ L"we meet on Tuesday" }));
+        const auto picker = [&b](int64_t thread, size_t messages) {
+            const auto held = Peer::HeldIn(*b.bot, thread);
+            return held && held->size() == messages && b.tg->chat.rbegin()->second.thread == thread && !b.Under(b.tg->chat.rbegin()->first).empty();
+        };
+        const int64_t thread = b.TypeInAll(L"@standin_bot we meet on Tuesday", false).second;
+        CHECK(b.WaitFor([&] { return picker(thread, 1); }) && b.Topic() == L"we meet on Tuesday" && b.LastSaid().empty(), "words without the marker begin a new session, as any words in the All view do");
+        b.Press(ids[0], pencil);
+        const int64_t edit = b.TypeIn(b.inputBox + L" at noon", thread);
+        b.Settle();
+        CHECK(b.Topic() == L"we meet on Tuesday at noon" && b.tg->owners.count(edit) == 0 && b.tg->threads.count(thread) == 1 && picker(thread, 1), "an edit sent into that thread is used, and the session being set up there stays");
+        b.TypeIn(L"/words", thread);
+        b.Settle();
+        CHECK(!Peer::State(*b.bot).voiceTextWordButtons, "a command written there is that session's");
+        SessionInfo s = MakeSession(L"s-1", SessionState::WaitingForInput);
+        s.live = true;
+        s.started = true;
+        b.registry->Upsert(s);
+        Msg::TopicRecord topic;
+        topic.sessionId = L"s-1";
+        topic.threadId = kSessionThread;
+        topic.title = s.title;
+        Peer::AddTopic(*b.bot, topic);
+        b.TypeIn(L"/words", kSessionThread);
+        b.Settle();
+        CHECK(!Peer::State(*b.bot).voiceTextWordButtons && b.registry->Get(L"s-1")->queue.size() == 1, "and so is one in a session's topic");
+        b.Press(ids[0], pencil);
+        b.TypeIn(b.inputBox + L" sharp", kSessionThread);
+        b.Settle();
+        CHECK(b.Topic() == L"we meet on Tuesday at noon sharp" && b.registry->Get(L"s-1")->queue.size() == 1 && b.Wrong().empty(), "an edit pasted into a session's topic changes its text, and the session gets nothing");
+        b.WaitFor([&] { return picker(thread, 2); }); // the worker that set up the thread is done with the bot
+    }
 }
 
 void TestVoiceTextCrash()
@@ -2099,13 +2294,41 @@ void TestVoiceTextCrash()
         std::vector<std::wstring> outcomes; // the topic afterwards: before or after, never anything in between
     };
     const std::wstring before = L"one / two / three";
+    const std::wstring longText = Times(L"Every message must show its own words. ", 9);
+    /// The middle text was something else long before the deed: its message shows that, and the disk knows it.
+    const auto already = [](VoiceTextBot& b, const std::function<void(Msg::VoiceTextWords&)>& change) {
+        Peer::EditState(*b.bot, [&change](Msg::MessagingState& s) { change(s.voiceTextEntries[1].words); });
+        b.Settle();
+        Peer::SaveNow(*b.bot);
+    };
     const std::vector<Deed> deeds{
         { "up", [](VoiceTextBot& b, const std::vector<int64_t>& ids) { b.Tap(L"v2t:up", ids[1]); }, { before, L"two / one / three" } },
         { "down", [](VoiceTextBot& b, const std::vector<int64_t>& ids) { b.Tap(L"v2t:down", ids[1]); }, { before, L"one / three / two" } },
         { "merge", [](VoiceTextBot& b, const std::vector<int64_t>& ids) { b.Tap(L"v2t:merge", ids[1]); }, { before, L"one\ntwo / three" } },
         { "an edit", [](VoiceTextBot& b, const std::vector<int64_t>& ids) { b.Press(ids[1], L"\x270F\xFE0F"); b.Type(b.inputBox + L"!"); }, { before, L"one / two! / three" } },
+        { "an edit from All", [](VoiceTextBot& b, const std::vector<int64_t>& ids) { b.Press(ids[1], L"\x270F\xFE0F"); b.TypeInAll(b.inputBox + L"!", false); }, { before, L"one / two! / three" } },
         { "a new note", [](VoiceTextBot& b, const std::vector<int64_t>&) { b.Say(L"four"); }, { before + L" / four" } },
         { "a delete", [](VoiceTextBot& b, const std::vector<int64_t>& ids) { b.Tap(L"v2t:delyes", ids[1]); }, { before, L"one / three" } },
+        { "a send", [](VoiceTextBot& b, const std::vector<int64_t>& ids) { b.Tap(L"v2t:send", ids[1]); }, { before } },
+        { "a question", [](VoiceTextBot& b, const std::vector<int64_t>& ids) { b.Tap(L"v2t:del", ids[1]); }, { before } },
+        { "the question of a second send",
+          [already](VoiceTextBot& b, const std::vector<int64_t>& ids) {
+              already(b, [](Msg::VoiceTextWords& w) { w.sentMs = 5; });
+              b.Tap(L"v2t:send", ids[1]);
+          },
+          { before } },
+        { "a long text shown whole",
+          [already, &longText](VoiceTextBot& b, const std::vector<int64_t>& ids) {
+              already(b, [&longText](Msg::VoiceTextWords& w) { w.text = longText; });
+              b.Tap(L"v2t:copy", ids[1]);
+          },
+          { L"one / " + Msg::ShortVoiceText(longText) + L" / three" } },
+        { "words on the buttons",
+          [](VoiceTextBot& b, const std::vector<int64_t>&) {
+              b.Type(L"/words");
+              Peer::VoiceTextTick(*b.bot);
+          },
+          { before } },
     };
     const auto readBack = [&file]() -> json::Value {
         std::ifstream in(file, std::ios::binary);
@@ -2119,15 +2342,17 @@ void TestVoiceTextCrash()
     std::wstring wrong;
     for (const auto& deed : deeds)
     {
-        for (int cut = 0; cut < 8 && wrong.empty(); ++cut)
+        for (int cut = 0; cut < 8; ++cut)
         {
             const int calls = cut / 2; // so many calls are through
             const bool half = cut % 2 == 1; // and the next one is made, but its answer never comes
             std::filesystem::remove_all(root, ec);
             std::filesystem::create_directories(file.parent_path(), ec);
             const auto chat = std::make_shared<StandInTelegram>();
+            std::weak_ptr<Msg::MessagingService> ended;
             {
                 VoiceTextBot b{ chat, root.wstring() };
+                ended = b.bot;
                 const auto ids = Fill(b, { L"one", L"two", L"three" });
                 Peer::SaveNow(*b.bot);
                 deed.act(b, ids);
@@ -2140,6 +2365,10 @@ void TestVoiceTextCrash()
                     b.HalfStep();
                 }
                 Peer::NeverSave(*b.bot); // the app is gone: whatever was queued is lost, and nothing more is written
+            }
+            for (int i = 0; i < 2000 && !ended.expired(); ++i)
+            {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1)); // the worker that sets up a sent text's thread still has the bot
             }
             VoiceTextBot next{ chat };
             Peer::Restart(*next.bot, readBack(), false);
@@ -2159,8 +2388,8 @@ void TestVoiceTextCrash()
             const bool one = std::find(deed.outcomes.begin(), deed.outcomes.end(), topic) != deed.outcomes.end();
             if (!one || !next.Wrong().empty())
             {
-                wrong = std::wstring(deed.name, deed.name + strlen(deed.name)) + L" cut after " + std::to_wstring(calls) + (half ? L" and a half" : L"") + L" call(s): " + topic + L" | " +
-                        next.Wrong();
+                wrong += (wrong.empty() ? L"" : L"\n  ") + std::wstring(deed.name, deed.name + strlen(deed.name)) + L" cut after " + std::to_wstring(calls) + (half ? L" and a half" : L"") +
+                         L" call(s): " + topic.substr(0, 80) + L" | " + next.Wrong();
             }
         }
     }
@@ -2169,7 +2398,7 @@ void TestVoiceTextCrash()
     {
         std::wprintf(L"  %s\n", wrong.c_str());
     }
-    CHECK(wrong.empty() && cases == 48, "every step cut off after any of its calls, answered or not, is either done or not done at the next start, and every message shows its own words");
+    CHECK(wrong.empty() && cases == 96, "every step cut off after any of its calls, answered or not, is either done or not done at the next start, and every message shows its own words");
 }
 
 void TestVoiceTextChat()
@@ -2195,6 +2424,7 @@ void TestVoiceTextChat()
         b->answerLost = lost;
         chat->fault = [](const Peer::Item& item) { return item.method == L"createForumTopic" ? std::optional{ Refused(400, L"Bad Request: not here") } : std::nullopt; };
         std::vector<Text> model;
+        size_t cutInTwo = 0; // the edits from "All" that the app cut in two: their threads stay
         const auto find = [&model](int64_t id) { return std::find_if(model.begin(), model.end(), [id](const Text& t) { return t.messageId == id; }); };
         std::wstring story; // what was done, for a failure's sake
         const auto change = [&](int64_t id, const std::wstring& words) {
@@ -2304,8 +2534,18 @@ void TestVoiceTextChat()
                         // The marker is what the box holds before the words; it comes back as it went.
                         const std::wstring words = dice(3) == 0 ? someWords() : read.words + L" more";
                         const std::wstring message = L"@standin_bot " + button.box->substr(0, button.box->size() - read.words.size()) + words;
-                        b->Type(message);
-                        if (message.size() < Msg::kVoiceTextBoxReplyMaxChars)
+                        const bool whole = message.size() < Msg::kVoiceTextBoxReplyMaxChars;
+                        if (dice(3) == 0) // the pencil was pressed in the "All" view
+                        {
+                            b->TypeInAll(message, dice(2) == 0);
+                            cutInTwo += whole ? 0 : 1;
+                            story += L" from All";
+                        }
+                        else
+                        {
+                            b->Type(message);
+                        }
+                        if (whole)
                         {
                             typed = { id, words };
                         }
@@ -2336,7 +2576,15 @@ void TestVoiceTextChat()
             }
             else if (roll < 88)
             {
-                b->Type(dice(2) ? L"/words" : L"/icons");
+                const std::wstring look = dice(2) ? L"/words" : L"/icons";
+                if (dice(3) == 0)
+                {
+                    b->TypeInAll(look, dice(2) == 0);
+                }
+                else
+                {
+                    b->Type(look);
+                }
                 story += L" look";
             }
             else if (roll < 94)
@@ -2365,6 +2613,10 @@ void TestVoiceTextChat()
             if (wrong.empty())
             {
                 wrong = b->Wrong();
+            }
+            if (wrong.empty() && chat->threads.size() != cutInTwo)
+            {
+                wrong = L"a thread that an edit or a command opened is still there";
             }
             if (wrong.empty() && now.size() != model.size())
             {
