@@ -18,6 +18,7 @@
 //     (which falls back to Script when a code point has no explicit extensions — the regex semantics).
 
 #include "ClaudeInvisibleChars.h"
+#include "PendingPaste.h" // UnwrapPastedContent (claude's paste tags, off both sides of a compare)
 
 // sdkddkver.h FIRST: icu.h gates whole sections on NTDDI_VERSION but never includes the header that
 // defines it — without it, the gates (and the enumerator fallbacks below) would depend on whatever
@@ -833,6 +834,20 @@ namespace Agentmaster
 
     std::wstring NormalizePromptTextForCompare(std::wstring_view text)
     {
+        // DELIVERY.md §21: claude hands a collapsed paste back in <pasted_content> tags; the prompt it was has none. Taken off until
+        // nothing changes, because a prompt may QUOTE such tags (a transcript pasted into a prompt): claude's report then has one pair
+        // more than the prompt, and both must end at the same text. Each round shortens the text; the cap is a belt.
+        std::wstring untagged;
+        for (int round = 0; round < 16 && text.find(L"<pasted_content id=") != std::wstring_view::npos; ++round)
+        {
+            std::wstring next = UnwrapPastedContent(text);
+            if (next == text)
+            {
+                break;
+            }
+            untagged = std::move(next);
+            text = untagged;
+        }
         if (!TextNeedsClaudeInvisibleScan(text))
         {
             return std::wstring{ text }; // no CR, no candidate, nothing to compose: the key is the text

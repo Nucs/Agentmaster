@@ -300,6 +300,13 @@ void TestMessaging()
         CHECK(items.size() == 1 && items[0].kind == TopicItemKind::Prompt && items[0].midTurn && items[0].text == L"also update the docs", "a message typed while the turn ran");
     }
     {
+        // DELIVERY.md §21: a collapsed paste stands in claude's tags; the topic shows the words.
+        const auto line = ClassifyTranscriptLine(ParseLine(L"{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"\\n\\n<pasted_content id=\\\"8edc\\\">\\nOne\\nTwo\\nThree\\nFour\\n</pasted_content id=\\\"8edc\\\">\\n\"}}"));
+        CHECK(line.size() == 1 && line[0].kind == TopicItemKind::Prompt && line[0].text == L"One\nTwo\nThree\nFour", "a pasted prompt: without claude's paste tags");
+        const auto queued = ClassifyTranscriptLine(ParseLine(L"{\"type\":\"attachment\",\"attachment\":{\"type\":\"queued_command\",\"commandMode\":\"prompt\",\"prompt\":\"<pasted_content id=\\\"1f82\\\">\\nOne\\nTwo\\nThree\\nFour\\n</pasted_content id=\\\"1f82\\\">\",\"origin\":{\"kind\":\"human\"}}}"));
+        CHECK(queued.size() == 1 && queued[0].midTurn && queued[0].text == L"One\nTwo\nThree\nFour", "the same, typed while the turn ran");
+    }
+    {
         const auto items = ClassifyTranscriptLine(ParseLine(L"{\"type\":\"attachment\",\"attachment\":{\"type\":\"queued_command\",\"commandMode\":\"task-notification\",\"prompt\":\"<task-notification>x</task-notification>\",\"origin\":{\"kind\":\"task-notification\"}}}"));
         CHECK(items.empty(), "a task notification attachment is not the user's message");
     }

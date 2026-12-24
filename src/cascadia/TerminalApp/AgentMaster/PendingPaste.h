@@ -175,6 +175,70 @@ namespace Agentmaster
         return normalized.size() > kClaudePasteInlineMaxChars || ClaudePasteNewlineCount(normalized) > kClaudePasteInlineMaxNewlines;
     }
 
+    // ---- Claude's paste TAGS (DELIVERY.md section 21) -------------------------------------------------
+    //
+    // A message as the user wrote it, without the tags Claude Code puts round a COLLAPSED paste. Claude submits such a paste as
+    //
+    //     \n\n<pasted_content id="8edc">\n ...the paste... \n</pasted_content id="8edc">\n
+    //
+    // (measured on 2.1.355; its changelog names the tags at 2.1.334, and here they came with 2.1.354), so the model can tell pasted
+    // words from typed ones. The UserPromptSubmit hook, the transcript and the request all carry that form: a prompt we delivered comes
+    // back 58 characters longer than it went, and any text compare reads it as another message. The id is four hex digits and stands in
+    // the closing tag too; text typed after the paste follows a second line break; a message typed into a RUNNING turn carries the
+    // tags without the outer line breaks; and tags the paste itself holds come with a backslash after their '<'. Everything claude added
+    // goes, so what is left is the paste where the user put it.
+    // NOT idempotent: a paste that quotes such tags has them again afterwards. A compare takes them off both sides until nothing changes
+    // (NormalizePromptTextForCompare).
+    //   text    -- a submitted message as claude reports it, or any text.
+    //   returns -- the text without claude's tags; unchanged when it holds none, or one that is never closed.
+    //   throws  -- std::bad_alloc on allocation failure only.
+    inline std::wstring UnwrapPastedContent(std::wstring_view text)
+    {
+        constexpr std::wstring_view open = L"<pasted_content id=\"";
+        std::wstring out;
+        size_t from = 0; // what is before it is in `out` already
+        size_t at = 0;
+        while ((at = text.find(open, at)) != std::wstring_view::npos)
+        {
+            const size_t idAt = at + open.size();
+            const size_t idEnd = text.find(L'"', idAt);
+            // The binary knows a second attribute (path="..."), so the tag ends at its '>', on the same line, the paste's own line after it.
+            const size_t tagEnd = idEnd == std::wstring_view::npos ? idEnd : text.find_first_of(L">\n", idEnd);
+            const bool opened = tagEnd != std::wstring_view::npos && idEnd > idAt && text[tagEnd] == L'>' && tagEnd + 1 < text.size() && text[tagEnd + 1] == L'\n';
+            const std::wstring close = opened ? L"\n</pasted_content id=\"" + std::wstring{ text.substr(idAt, idEnd - idAt) } + L"\">" : std::wstring{};
+            const size_t end = opened ? text.find(close, tagEnd + 1) : std::wstring_view::npos;
+            if (end == std::wstring_view::npos)
+            {
+                at = idAt; // no pair: the user's own words about such a tag
+                continue;
+            }
+            size_t cut = at;
+            for (int i = 0; i < 2 && cut > from && text[cut - 1] == L'\n'; ++i)
+            {
+                --cut;
+            }
+            out.append(text.substr(from, cut - from));
+            std::wstring paste{ end > tagEnd + 1 ? text.substr(tagEnd + 2, end - tagEnd - 2) : std::wstring_view{} };
+            for (const std::wstring_view name : { std::wstring_view{ L"pasted_content" }, std::wstring_view{ L"/pasted_content" } })
+            {
+                const std::wstring escaped = L"<\\" + std::wstring{ name };
+                for (size_t e = 0; (e = paste.find(escaped, e)) != std::wstring::npos; ++e)
+                {
+                    paste.erase(e + 1, 1); // the backslash claude put into the paste's own tag
+                }
+            }
+            out += paste;
+            from = end + close.size();
+            for (int i = 0; i < 2 && from < text.size() && text[from] == L'\n'; ++i)
+            {
+                ++from;
+            }
+            at = from;
+        }
+        out.append(text.substr(from));
+        return out;
+    }
+
     // Can the PASTE-CACHE tier answer this marker at all? Both of its tests need a line count: a
     // collapsed marker is matched by its count alone, a truncated one by its content anchors exactly M
     // segments apart. A zero count gives neither test anything honest to check -- every one-line cache

@@ -298,10 +298,103 @@ void TestClaudeInputSanitize()
           "graphemes: the undo budget counts what we typed, never the queued text's UTF-16 units");
 }
 
+namespace
+{
+    // What claude 2.1.355 makes of a collapsed paste (DELIVERY.md 21).
+    //   paste   -- the pasted text (its own tags, if any, already escaped by the caller).
+    //   id      -- the four hex digits.
+    //   returns -- the tagged form without the line breaks claude puts round it.
+    std::wstring Tagged(const std::wstring& paste, const std::wstring& id = L"8edc")
+    {
+        return L"<pasted_content id=\"" + id + L"\">\n" + paste + L"\n</pasted_content id=\"" + id + L"\">";
+    }
+
+    // DELIVERY.md 21: a collapsed paste comes back in <pasted_content> tags. The seven texts below are what the real claude handed its
+    // hook and its transcript on 2026-12-24; before the fix every one of them read as a message we never sent.
+    void PasteTags()
+    {
+        std::wprintf(L"Claude's paste tags, off both sides of every compare (DELIVERY.md 21):\n");
+        const std::wstring four = L"One\nTwo\nThree\nFour";
+        CHECK(UnwrapPastedContent(L"\n\n" + Tagged(four) + L"\n") == four, "tags: a message that is one paste");
+        CHECK(UnwrapPastedContent(L"before \n\n" + Tagged(four, L"92b3") + L"\n\n after") == L"before " + four + L" after", "tags: words typed round the paste keep their place");
+        CHECK(UnwrapPastedContent(L"\n\n" + Tagged(four, L"eb63") + L"\n\n and \n\n" + Tagged(L"A\nB\nC\nD\nE", L"eb63") + L"\n") == four + L" and A\nB\nC\nD\nE", "tags: two pastes of one message (they share the id)");
+        CHECK(UnwrapPastedContent(Tagged(four, L"1f82")) == four, "tags: a message typed into a running turn has them without the outer line breaks");
+        CHECK(UnwrapPastedContent(L"\n\n" + Tagged(L"\nlead\nand\ntrail", L"5221") + L"\n") == L"\nlead\nand\ntrail", "tags: the paste's own first line break is not claude's");
+        CHECK(UnwrapPastedContent(L"\n\n" + Tagged(L"/probe one\ntwo\nthree\nfour", L"5dd5") + L"\n") == L"/probe one\ntwo\nthree\nfour", "tags: a command in a paste");
+        const std::wstring quoting = L"Look:\n" + Tagged(L"inner", L"ab12") + L"\nend";
+        const std::wstring reported = L"\n\n" + Tagged(L"Look:\n<\\pasted_content id=\"ab12\">\ninner\n<\\/pasted_content id=\"ab12\">\nend", L"420e") + L"\n";
+        CHECK(UnwrapPastedContent(reported) == quoting, "tags: a paste that quotes such tags gets them back without claude's backslash");
+
+        CHECK(UnwrapPastedContent(four) == four && UnwrapPastedContent(L"").empty(), "tags: a text without them is unchanged");
+        CHECK(UnwrapPastedContent(L"see <pasted_content id=\"ab12\"> in the log") == L"see <pasted_content id=\"ab12\"> in the log", "tags: the user's own words about a tag stay");
+        const std::wstring open = L"<pasted_content id=\"ab12\">\nnever closed";
+        const std::wstring other = L"<pasted_content id=\"ab12\">\nx\n</pasted_content id=\"cd34\">";
+        CHECK(UnwrapPastedContent(open) == open && UnwrapPastedContent(other) == other, "tags: one that is never closed, or closed under another id, stays");
+        CHECK(UnwrapPastedContent(L"<pasted_content id=\"ab12\" path=\"C:\\x.txt\">\nbody\n</pasted_content id=\"ab12\">") == L"body", "tags: the opening tag's second attribute");
+        CHECK(UnwrapPastedContent(Tagged(L"")).empty() && UnwrapPastedContent(L"<pasted_content id=\"ab12\">\n</pasted_content id=\"ab12\">").empty(), "tags: an empty paste");
+
+        // The compare key: what we sent against what claude reports, in every form.
+        CHECK(NormalizePromptTextForCompare(L"\n\n" + Tagged(four) + L"\n") == NormalizePromptTextForCompare(four), "key: a collapsed prompt equals its echo");
+        CHECK(NormalizePromptTextForCompare(reported) == NormalizePromptTextForCompare(quoting), "key: also when the prompt quotes such tags itself");
+        CHECK(NormalizePromptTextForCompare(four + L" ") != NormalizePromptTextForCompare(L"\n\n" + Tagged(four) + L"\n"), "key: still an exact compare");
+
+        // The registry: the evidence that a long prompt was delivered, and what it records.
+        const int64_t now = NowMsTest();
+        const std::wstring prompt = L"Compare these\nand say which one\nis the best\nand why";
+        const std::wstring echo = L"\n\n" + Tagged(prompt, L"7fab") + L"\n";
+        const auto with = [&](SessionRegistry& reg) {
+            auto s = MakeSession(L"pt", SessionState::WaitingForInput);
+            s.live = true;
+            QueuedPrompt p;
+            p.id = L"p1";
+            p.text = prompt;
+            p.status = PromptStatus::Sent;
+            p.origin = PromptOrigin::Autorun;
+            p.sentAtUnixMs = now;
+            s.queue.push_back(p);
+            reg.Upsert(s);
+        };
+        {
+            SessionRegistry reg;
+            with(reg);
+            reg.OnHookEvent(UPS(L"pt", echo));
+            const auto s = reg.Get(L"pt");
+            CHECK(s && s->queue.size() == 1 && s->queue[0].echoed && s->queue[0].status == PromptStatus::Sent, "push: the tagged echo is the delivered prompt's (was: recorded as typed, then judged lost and sent twice)");
+            reg.NoteExternalPrompt(L"pt", echo, now + 5);
+            CHECK(reg.Get(L"pt")->queue.size() == 1, "push: its transcript line is no second message");
+        }
+        {
+            SessionRegistry reg;
+            with(reg);
+            reg.NoteExternalPrompt(L"pt", echo, now + 5);
+            const auto s = reg.Get(L"pt");
+            CHECK(s && s->queue.size() == 1 && s->queue[0].echoed, "pull: the tagged transcript line vouches for the prompt");
+        }
+        {
+            SessionRegistry reg;
+            with(reg);
+            reg.OnHookEvent(UPS(L"pt", L"a draft " + echo));
+            const auto s = reg.Get(L"pt");
+            CHECK(s && s->queue.size() == 2 && s->queue[0].status == PromptStatus::Failed, "merge: a draft in the box ahead of the prompt is still told");
+            CHECK(s && s->queue.size() == 2 && s->queue[1].text == L"a draft " + prompt && s->queue[1].label.find(L"pasted_content") == std::wstring::npos, "typed: the record has the words, not the tags");
+        }
+        {
+            SessionRegistry reg;
+            auto s = MakeSession(L"pt", SessionState::WaitingForInput);
+            s.live = true;
+            reg.Upsert(s);
+            reg.NoteExternalPrompt(L"pt", echo, now + 5);
+            const auto after = reg.Get(L"pt");
+            CHECK(after && after->queue.size() == 1 && after->queue[0].text == prompt && after->queue[0].label.rfind(L"Compare these", 0) == 0, "typed: from the transcript too, labelled by its first line (was: by the bare tag)");
+        }
+    }
+}
+
 // The registry half of "both sides of every comparison": the push echo, the pull echo, the pull twin's
 // dedupe against a push Typed row, the merge classifier - and the scheduler's Enter-retry draft guard.
 void TestInvisibleEchoAndDedupe()
 {
+    PasteTags();
     std::wprintf(L"Invisible/NFC-insensitive echo, pull-echo, dedupe and draft guard (DELIVERY.md 15):\n");
     const int64_t now = NowMsTest();
     const auto addSent = [&](SessionRegistry& reg, const std::wstring& sid, const std::wstring& pid, const std::wstring& text) {

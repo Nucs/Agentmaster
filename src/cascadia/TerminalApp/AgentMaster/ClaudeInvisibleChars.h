@@ -213,8 +213,9 @@ namespace Agentmaster
     // The COMPARE KEY for prompt text: CRLF/CR and every other line break -> LF, every invisible
     // candidate DROPPED (whether Claude keeps it or not — one side of a comparison may carry it and
     // the other not: our sanitized paste, claude's cleaned submit, the terminal's render), lone
-    // surrogates -> U+FFFD, then NFC. Two texts that differ only in invisible characters, line-break
-    // flavor or canonical composition/order produce the same key. Deliberately NOT trimmed — callers
+    // surrogates -> U+FFFD, then NFC. Claude's <pasted_content> tags round a collapsed paste go first
+    // (DELIVERY.md §21). Two texts that differ only in invisible characters, line-break flavor, those
+    // tags or canonical composition/order produce the same key. Deliberately NOT trimmed — callers
     // that want the trailing-whitespace tolerance use FoldTrimPromptText (SessionModels.h).
     //   text    — any prompt-like text (a queued prompt, a hook/transcript echo, a box read-back).
     //   returns — the normalized key; printable-ASCII-only text (+ TAB/LF) comes back unchanged.

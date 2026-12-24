@@ -1370,3 +1370,48 @@ forgetting the fill. e2e: PQR-K11's known-defect test became
 <id8> (chars=…, verified=collapsed, as="[Pasted text #N]")`, the reaction 👨‍💻, no `[send-verify] FOREIGN`, no 👎. A
 `/steer` of one into a running session with a draft in the box → `[draft-swap] … holding an unsent draft`, the same
 `[delivered]` line, and the draft back in the box.
+
+## 21. Claude Code's paste tags — a delivered long prompt was judged lost (2026-12-24, NOT BUILT yet)
+
+**What changed in Claude Code.** A paste its box collapses (over 800 characters, or more than 2 line breaks) is submitted inside tags, so
+the model can tell pasted words from typed ones. Its changelog names them at 2.1.334; on this PC they came with 2.1.354 on 2026-12-22.
+Measured on 2.1.355 (the real terminal interface, the hook's payload and the transcript):
+
+| what was pasted | what the hook and the transcript say |
+|---|---|
+| the whole message | `⏎⏎<pasted_content id="8edc">⏎`the text`⏎</pasted_content id="8edc">⏎` |
+| a paste between typed words | `before ⏎⏎<pasted_content …>⏎`…`⏎</pasted_content …>⏎⏎ after` |
+| two pastes | each in its own pair, both with the same id |
+| into a running turn (`queued_command`) | the pair without the outer line breaks |
+| a text that quotes such tags | the quoted ones with a backslash: `<\pasted_content …>`, `<\/pasted_content …>` |
+
+The id is four hex digits and stands in the closing tag too. The binary knows a second attribute, `path="…"`, never seen here.
+
+**What it broke.** A send is confirmed by what Claude reports: the echo must equal the prompt (`NormalizePromptTextForCompare`). With the
+tags it is 58 characters longer. So every collapsed prompt that arrived was recorded as typed by somebody else, then judged lost: Failed,
+the runner paused, 👎 with 🔁 Retry in Telegram — and a Retry sent it a second time. The study of 2026-12-24 found 5 of 5 such sends since
+the update; one phone message went to Claude three times.
+
+**The fix.** `UnwrapPastedContent` (PendingPaste.h, pure, beside Claude's other paste rules) takes off what Claude added: the pair, up to two
+line breaks before and after it, and the backslashes. Used:
+
+- in the compare key, on both sides, until nothing changes: a prompt that quotes such tags itself comes back with one pair more than it
+  has. This covers the push echo, the pull echo, the merge verdict and the Telegram mirror's match.
+- where a message is recorded in the queue (push and pull), so its text and label are the words. Labels were made of the bare tag.
+- in the Telegram mirror's reader (`ClassifyTranscriptLine`), so a topic shows the words.
+
+A tag that is never closed, or closed under another id, stays: it is the user's own text.
+
+**Tests:** the paste-tags block of `TestInvisibleEchoAndDedupe` (tests_invisible.cpp; the texts are the measured ones), two mirror checks in
+`TestMessaging`. Four planted bugs (the key left alone, one round only, each record raw) were caught. Outside the repository the new key was run
+over the payloads the real Claude Code had handed its hook: every prompt sent as one paste equals its echo, 18 to 850 characters.
+
+**Open:**
+- Other readers of the transcript still show the tags: the summary panels and the hover card, the Sessions page, the CLI, Copy ▸ Transcript.
+- **A slash command long enough to collapse is not run any more** (measured: `/probe one⏎two⏎three⏎four` reached the model as pasted text). It
+  must go in a paste of at most 800 characters and 2 line breaks.
+- To the model a long prompt is pasted material now. Pasting it in pieces small enough to stay inline would end that and the two points
+  above, but the box then holds more than the read-back can see.
+
+**Live check after the build:** a prompt of four lines from Telegram → `[delivered] … verified=collapsed`, then `[ups] … -> echo consumed`
+(its `chars` 58 more than the delivered ones), the reaction 👨‍💻, no `[lost-send]`, no 👎.

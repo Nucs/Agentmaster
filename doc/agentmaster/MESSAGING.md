@@ -10375,8 +10375,8 @@ hooks.log:
 
 - A caption in Hebrew or Arabic is not delivered: no right-to-left prompt is (PQR-K9). It is not the file's doing.
 - A caption of three or more lines, or a prompt over 800 characters, is collapsed by Claude Code, which hands it back in
-  `<pasted_content>` tags since 2.1.354. The delivery checks have to know them, or a prompt that arrived is reported as not delivered:
-  DELIVERY.md §21.
+  `<pasted_content>` tags since 2.1.354. The delivery checks take them off (DELIVERY.md §21; a build without that fix reports such a prompt
+  as not delivered although it arrived). A slash command that long is not run by Claude Code any more.
 - Deleting ONE picture of an album in Telegram changes nothing; deleting the message with the caption takes the prompt out, as for any
   message (§21.57.6).
 - A `/steer` album that waits for an OK goes into the queue when it is given, not into the running turn.

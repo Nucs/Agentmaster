@@ -616,7 +616,7 @@ namespace Agentmaster::Msg
             }
             TopicItem it;
             it.kind = TopicItemKind::Prompt;
-            it.text = text;
+            it.text = UnwrapPastedContent(text); // DELIVERY.md §21: the topic shows the words, not claude's paste tags
             it.tsMs = ts;
             items.push_back(std::move(it));
             return items;
@@ -811,7 +811,7 @@ namespace Agentmaster::Msg
                 {
                     TopicItem it;
                     it.kind = TopicItemKind::Prompt;
-                    it.text = text;
+                    it.text = UnwrapPastedContent(text); // DELIVERY.md §21
                     it.midTurn = true;
                     it.tsMs = detail::IsoToUnixMs(att->StrAt(L"timestamp"));
                     if (it.tsMs == 0)

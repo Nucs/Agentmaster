@@ -1419,8 +1419,8 @@ namespace Agentmaster
                 {
                     QueuedPrompt typed;
                     typed.id = L"typed-" + std::to_wstring(now) + L"-" + std::to_wstring(_typedSeq++);
-                    typed.label = MakeLabel(msg.promptText);
-                    typed.text = msg.promptText;
+                    typed.text = UnwrapPastedContent(msg.promptText); // the words, not claude's paste tags (DELIVERY.md §21): shown, copied, sent again
+                    typed.label = MakeLabel(typed.text);
                     typed.status = PromptStatus::Sent;
                     typed.origin = PromptOrigin::Typed;
                     typed.echoed = true; // it IS the message; no further echo expected
@@ -2620,8 +2620,8 @@ namespace Agentmaster
                 const int64_t now = NowMs();
                 QueuedPrompt typed;
                 typed.id = L"recon-" + std::to_wstring(now) + L"-" + std::to_wstring(_typedSeq++);
-                typed.label = MakeLabel(text);
-                typed.text = text;
+                typed.text = UnwrapPastedContent(text); // DELIVERY.md §21, as at the push record
+                typed.label = MakeLabel(typed.text);
                 typed.status = PromptStatus::Sent;
                 typed.origin = PromptOrigin::Typed;
                 typed.echoed = true; // it IS the message; no further echo expected
