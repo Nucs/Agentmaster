@@ -3929,19 +3929,25 @@ namespace winrt::TerminalApp::implementation
         //       again meanwhile has CLOSED it (ConptyConnection::Close moves even a never-started connection to Closed), and a
         //       start then would spawn a claude no pane shows; a tab torn out into another window keeps it NotConnected and
         //       still starts there. A holder that never exits or a failed append still starts the connection, un-rewound.
-        //       `sessionId` the conversation; `newConn` the held connection; `holders` may be null (nothing to wait for).
+        //       The same wait serves THE BURIED TURN (HOOKS.md "Interrupted turns", situation D: a cut-off turn hidden under rows
+        //       a resume waits at): with no API error to take back, its lines are appended when it is there.
+        //       `sessionId` the conversation; `newConn` the held connection; `holders` may be null (nothing to wait for);
+        //       `apiErrors` false leaves an API error where it is (AppSettings::resumeApiErrorTurns off).
         //       fire_and_forget: every step is guarded, since an escaped exception here is std::terminate (Rule #18).
-        winrt::fire_and_forget _StartAfterApiErrorRewind(std::wstring sessionId, winrt::Microsoft::Terminal::TerminalConnection::ConptyConnection newConn, std::shared_ptr<::Agentmaster::ProcessExitWait> holders);
+        winrt::fire_and_forget _StartAfterApiErrorRewind(std::wstring sessionId, winrt::Microsoft::Terminal::TerminalConnection::ConptyConnection newConn, std::shared_ptr<::Agentmaster::ProcessExitWait> holders, bool apiErrors);
         //   _RewindApiErrorAfterExit — the DEACTIVATE half. The parked connection starts only when the tab is entered, so
         //       nothing is held: wait for the parked claude to exit off the UI thread, then append. A claude woken before the
         //       append is a live holder, and RewindApiErrorTail refuses rather than race it (logged; the next resume retries).
-        //       `seam` names the caller in the log ("deactivate"). Never throws.
-        winrt::fire_and_forget _RewindApiErrorAfterExit(std::wstring sessionId, std::shared_ptr<::Agentmaster::ProcessExitWait> holders, std::wstring seam);
+        //       `seam` names the caller in the log ("deactivate"); `apiErrors` as above, and the buried turn likewise. Never throws.
+        winrt::fire_and_forget _RewindApiErrorAfterExit(std::wstring sessionId, std::shared_ptr<::Agentmaster::ProcessExitWait> holders, std::wstring seam, bool apiErrors);
         //   _RewindApiErrorBeforeRestore — the RESTORE half (_LaunchClaudeSession resuming a restored record: a window
         //       restore, a Sessions-page resume, a reopened closed session). No claude of this window runs the conversation,
         //       so the line is appended synchronously before the connection is built — and only for a record whose last
         //       known state says the turn was in flight or had failed (Error / midTurnAtRestore): a 600-tab window restore
         //       must not read 600 transcripts. Off with AppSettings::resumeApiErrorTurns. Logs every non-trivial outcome.
+        //       With no API error there, a cut-off turn hidden under rows a resume waits at (situation D) is taken back, that
+        //       setting or not, where CLAUDE_CODE_RESUME_INTERRUPTED_TURN is on: the reopened tab then goes on with it, as it
+        //       does with any turn that was cut off.
         void _RewindApiErrorBeforeRestore(const ::Agentmaster::SessionInfo& restored, const ::Agentmaster::AppSettings& settings);
         bool _ForkManagedSessionById(const std::wstring& sourceId, uint32_t insertPosition = -1, const std::wstring& modelOverride = {}, std::wstring* forkedIdOut = nullptr, ::Agentmaster::ForkTurnChoice forkTurn = ::Agentmaster::ForkTurnChoice::Uninterrupted); // Agentmaster (Triage Board / Explorer-tree "Fork session"): fork a managed session by id — the kind-aware fork shared with _DuplicateTab (Claude: `--resume <id> --fork-session`; Codex: `codex fork <rolloutUuid>`; both transcript/rollout-gated -> fresh). Opens the fork in THIS window (window-agnostic: reads the shared registry, no live tab needed). Returns false if the id isn't a known managed session. modelOverride: the launch-model picker's per-LAUNCH `--model <id>` pick from a "Fork session" submenu ("" = Default; Claude only — a codex fork takes no --model). forkedIdOut (optional): receives the NEW session's id ("" when no tab opened: the native-exe gate, a failed launch) — the AI search's fork tool reports it to the model (SESSIONS.md §9.14). forkTurn (HOOKS.md "Interrupted turns"): Interrupted arms the fork stop watch on the new session (a Claude fork only); interactive callers go through _ForkAskingAboutRunningTurn, which asks first
 
@@ -4037,7 +4043,8 @@ namespace winrt::TerminalApp::implementation
             ::Agentmaster::AutoContinueAtRestart autoContinue{ ::Agentmaster::AutoContinueAtRestart::On }; // B: the switch for the restarted claude
             std::wstring autoContinueSource; // B: where that value came from (the dialog names a settings file that turns it off)
             // B: what the user ran after the error (2026-12-15, THE ASIDES — a /login after "Please run /login"), as the dialog
-            // lists it (DescribeAsidesForQuestion; "" = nothing): both answers take the error back, so both move it aside.
+            // lists it (DescribeAsidesForQuestion; "" = nothing): both answers take the error back, so both move it aside. The
+            // same for a cut-off turn hidden under it (situation D, asked as a plain unfinished turn).
             std::wstring asides;
         };
         // Should a restart of `sessionId` ask the third question? Only for a managed CLAUDE session whose restart would
@@ -4111,7 +4118,11 @@ namespace winrt::TerminalApp::implementation
             bool userInterrupt{ false };
             bool duringToolUse{ false }; // C: the Esc came during a tool call
             std::wstring promptText; // C: the prompt sent again (resendsPrompt), its first line
-            // B / C: what the user ran after the source's stop (2026-12-15, THE ASIDES), as the dialog lists it
+            // Situation D (2026-12-24): the source's cut-off turn is hidden under rows a resume waits at (ApiErrorRewind.h's THE
+            // BURIED TURN). The dialog asks as for any unfinished turn, but both answers take back what hides it in the source's
+            // file: "Fork uninterrupted" is TakeBackAndContinue, "Fork interrupted" TakeBackAndInterrupt.
+            bool buriedTurn{ false };
+            // B / C / D: what the user ran after the source's stop (2026-12-15, THE ASIDES), as the dialog lists it
             // (DescribeAsidesForQuestion; "" = nothing): the take-back leaves it out of the fork; the source keeps it.
             std::wstring asides;
         };
@@ -4139,7 +4150,8 @@ namespace winrt::TerminalApp::implementation
         std::wstring _LaunchForkRequest(const ForkLaunchRequest& request, ::Agentmaster::ForkTurnChoice forkTurn);
         // The take-back of a fork (ForkTurnChoice::TakeBackAndContinue / TakeBackAndInterrupt), the half BEFORE the launch: take
         // back what stopped the fork SOURCE's turn — its API error (ApiErrorRewind.h RewindApiErrorTailForForkSource), else the
-        // user's interrupt (RewindInterruptTailForForkSource) — in the source's transcript, a live source claude allowed, since
+        // user's interrupt (RewindInterruptTailForForkSource), else the rows that hide its cut-off turn
+        // (TakeBackBuriedTurnForForkSource) — in the source's transcript, a live source claude allowed (at rest, for the last), since
         // the fork reads the file once, at its start; logs the outcome.
         //   sourceId — the fork source ("" = a source with no transcript: the fork starts fresh, nothing to take back).
         // Returns the environment the fork's launch adds: CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1 (a settings file that sets the

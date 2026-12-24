@@ -2886,8 +2886,9 @@ namespace Agentmaster::Msg
         /// AppSettings::resumeApiErrorTurns): a turn that died on an API error gets the same buttons with the error quoted (their
         /// tokens carry the payload "api-error", for the tap's reply) — both take the error back with the switch set for the
         /// restarted claude; Restart interrupted then stops the continuation with the stop watch's ONE Esc, so a regular
-        /// interrupt replaces the error (the user's rule of 2026-11-06). The hosting window re-plans and applies whichever
-        /// situation it finds.
+        /// interrupt replaces the error (the user's rule of 2026-11-06). Situation D (a cut-off turn hidden under rows a resume
+        /// waits at, ApiErrorRewind.h's THE BURIED TURN) is asked as a plain unfinished turn, naming what the user ran over it.
+        /// The hosting window re-plans and applies whichever situation it finds.
         /// </summary>
         /// <param name="sessionId">The session to restart.</param>
         /// <param name="s">Its record (the title, its state, its folder and fork source for the assessment).</param>
@@ -2909,7 +2910,8 @@ namespace Agentmaster::Msg
         /// on, fork-take-back-and-interrupt ("Fork interrupted": TakeBackAndInterrupt) adds the stop watch, so a regular
         /// interrupt replaces the error. Situation C (2026-11-06): a source whose turn the USER interrupted gets the pair too —
         /// fork-take-back-and-continue ("Fork uninterrupted": the interrupt taken back) and fork-keep-interrupt ("Fork
-        /// interrupted": a plain fork that waits at the interrupt).
+        /// interrupted": a plain fork that waits at the interrupt). Situation D: a source whose cut-off turn is hidden is asked
+        /// in the plain words above, with B's two tokens (both answers take back what hides it, for the fork).
         /// </summary>
         /// <param name="req">The fork request (dir already resolved).</param>
         /// <param name="threadId">The topic.</param>

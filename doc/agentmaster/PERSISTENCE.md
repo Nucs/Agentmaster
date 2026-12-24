@@ -724,6 +724,13 @@ carry none).
 asked again. An ended turn whose background work the restart stopped gets "Resume" from the
 background-work wake (HOOKS.md *Background work a restart stopped — the wake*).
 
+A turn that was cut off AGAIN before its continuation wrote a reply did not go on until 2026-12-24
+(NOT BUILT): it lies hidden under Claude Code's own "Continue from where you left off." row, where every
+later resume waits. On 2026-12-24 five tabs stood like that, woken at every start and idle after it. The
+re-home of a tab that was mid-turn or in Error (`midTurnAtRestore`) now takes back what hides the turn
+before the claude starts (`_RewindApiErrorBeforeRestore` → `TakeBackBuriedTurnForSession`; a no-op for
+every other tab), so the woken tab goes on. HOOKS.md *Interrupted turns*, situation D.
+
 **Claude Code's age bound** (2026-12-05, NOT BUILT; the user's "I have a session that is now stuck in
 error state although it was running before restart … That should also launch when possible").
 Claude Code re-runs an interrupted turn only while the conversation's LAST MESSAGE is younger than

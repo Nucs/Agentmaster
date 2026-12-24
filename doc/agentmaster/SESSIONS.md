@@ -1241,6 +1241,10 @@ call (`SDK_HARNESS.md` §5.1):
   `uninterrupted` = `TakeBackAndContinue` (the window takes the interrupt back in the source's file and
   starts the fork), `interrupted` = a plain fork that waits at the interrupt. The window carries out every
   decided answer through `ForkTurnChoiceForLaunch` (a stray `Ask` forks as before).
+  Situation D (2026-12-24, NOT BUILT): a source whose cut-off turn lies hidden under rows a resume waits at
+  (`ForkTurnFacts::buriedTurn`, HOOKS.md *Interrupted turns*) is refused in the plain words of a turn the fork
+  would continue, and its two answers are situation B's actions (`TakeBackAndContinue`, `TakeBackAndInterrupt`):
+  the window first takes back what hides the turn in the source's file.
 
 **How a call reaches a window** (`AgentMaster/WindowTabTools.h`; `Engine.h`
 `RegisterWindowAgentToolHandler` / `CollectWindowCensus` / `RunWindowTool` / `RunWindowToolOnHost`;

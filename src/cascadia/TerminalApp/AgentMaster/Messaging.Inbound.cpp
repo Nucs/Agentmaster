@@ -3775,6 +3775,7 @@ namespace Agentmaster::Msg
                 //     with the switch and starts it at once).
                 //   C (the user interrupted the source's turn): fork-keep-interrupt ("Fork interrupted") = a plain fork that waits
                 //     at the interrupt, fork-take-back-and-continue ("Fork uninterrupted") = the take-back of the interrupt.
+                //   D (the source's cut-off turn is hidden, asked in A's words): B's two tokens, for the take-back of what hides it.
                 RemoteLaunchRequest req;
                 req.kind = RemoteLaunchRequest::Kind::Fork;
                 req.sessionId = tok.sessionId;
@@ -4858,7 +4859,14 @@ namespace Agentmaster::Msg
             {
                 html += L" \x2014 the last prompt is sent again";
             }
-            html += L".\n\n<b>Restart interrupted</b>: Agentmaster locks the tab and presses Esc the moment the restarted Claude starts running, so it waits for you.\n"
+            html += L".";
+            // Situation D: what the user ran over a hidden cut-off turn goes out of the conversation with the take-back, whichever
+            // answer is picked (the PC dialog's sentence, shortened; nothing for a plain unfinished turn).
+            if (const std::wstring asides = DescribeAsidesForQuestion(outlook.buriedPlan.asides); !asides.empty())
+            {
+                html += L" What you ran after it stopped (" + TgEscapeHtml(asides) + L") goes out of the conversation either way.";
+            }
+            html += L"\n\n<b>Restart interrupted</b>: Agentmaster locks the tab and presses Esc the moment the restarted Claude starts running, so it waits for you.\n"
                     L"<b>Restart uninterrupted</b>: the restarted Claude carries on with the turn.";
         }
         // Single-use buttons (an hour, like every question's): the answer goes to the hosting window as a RestartTurnChoice, so
@@ -4870,7 +4878,7 @@ namespace Agentmaster::Msg
         const std::wstring no = _tokenFor(L"cancel", sessionId, L"", kTokenTtlMsFor(1));
         _reply(threadId, html, false, _buttons({ { { L"\x23F8 Restart interrupted", stop }, { L"\x25B6 Restart uninterrupted", go } }, { { L"Cancel", no } } }));
         LogNav(L"remote telegram restart " + ShortId(sessionId) + (outlook.apiError ? (L" -> asked: a turn that stopped on an API error (" + (outlook.apiErrorPlan.errorKind.empty() ? std::wstring{ L"no kind" } : outlook.apiErrorPlan.errorKind) + L"; " + outlook.autoContinue.source + L")") :
-                                                                                     (L" -> asked: the turn would go on (" + (outlook.turnRunning ? std::wstring{ L"running" } : outlook.tail.tailKind) +
+                                                                                     (L" -> asked: the turn would go on (" + (outlook.turnRunning ? std::wstring{ L"running" } : outlook.tail.tailKind) + (outlook.buriedTurn ? L", hidden" : L"") +
                                                                                       (outlook.reforks ? std::wstring{ L"; re-forks its source" } : std::wstring{}) + (outlook.tail.droppedTool.empty() ? std::wstring{} : (L"; re-runs " + outlook.tail.droppedTool)) + L")")));
         return true;
     }
@@ -4980,12 +4988,21 @@ namespace Agentmaster::Msg
         {
             html += L" \x2014 the <code>" + TgEscapeHtml(outlook.tail.droppedTool) + L"</code> call it was running runs again in the fork";
         }
-        html += L".\n\n<b>Fork interrupted</b>: Agentmaster locks the fork's tab and presses Esc the moment it starts running, so the fork waits for you.\n<b>Fork uninterrupted</b>: the fork runs the turn on its own.";
-        const std::wstring stop = _tokenFor(L"fork-interrupted", req.sessionId, payload, kTokenTtlMsFor(1));
-        const std::wstring go = _tokenFor(L"fork-uninterrupted", req.sessionId, payload, kTokenTtlMsFor(1));
+        html += L".";
+        // Situation D: what the user ran over the source's hidden cut-off turn stays out of the fork, whichever answer is picked
+        // (the PC dialog's sentence, shortened; nothing for a plain unfinished turn).
+        if (const std::wstring asides = DescribeAsidesForQuestion(outlook.buriedPlan.asides); !asides.empty())
+        {
+            html += L" What you ran after it stopped (" + TgEscapeHtml(asides) + L") stays out of the fork either way.";
+        }
+        html += L"\n\n<b>Fork interrupted</b>: Agentmaster locks the fork's tab and presses Esc the moment it starts running, so the fork waits for you.\n<b>Fork uninterrupted</b>: the fork runs the turn on its own.";
+        // Situation D takes B's tokens: whichever answer is tapped, the window first takes back what hides the turn in the source's
+        // file (the fork reads that file once, at its start), and "interrupted" adds the stop watch.
+        const std::wstring stop = _tokenFor(outlook.buriedTurn ? L"fork-take-back-and-interrupt" : L"fork-interrupted", req.sessionId, payload, kTokenTtlMsFor(1));
+        const std::wstring go = _tokenFor(outlook.buriedTurn ? L"fork-take-back-and-continue" : L"fork-uninterrupted", req.sessionId, payload, kTokenTtlMsFor(1));
         const std::wstring no = _tokenFor(L"cancel", req.sessionId, L"", kTokenTtlMsFor(1));
         _reply(threadId, html, false, _buttons({ { { L"\x23F8 Fork interrupted", stop }, { L"\x25B6 Fork uninterrupted", go } }, { { L"Cancel", no } } }));
-        LogNav(L"remote telegram fork " + ShortId(req.sessionId) + L" -> asked (" + (sourceRunning ? std::wstring{ L"running" } : outlook.tail.tailKind) + L")");
+        LogNav(L"remote telegram fork " + ShortId(req.sessionId) + L" -> asked (" + (sourceRunning ? std::wstring{ L"running" } : outlook.tail.tailKind) + (outlook.buriedTurn ? L", hidden" : L"") + L")");
         return true;
     }
 

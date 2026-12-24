@@ -4748,7 +4748,8 @@ namespace Agentmaster
         // error back — "uninterrupted" = TakeBackAndContinue, "interrupted" = TakeBackAndInterrupt (the watch's ONE Esc leaves a
         // regular interrupt where the error was: the user's rule "interrupted keeps but replaces error with regular
         // interrupt"). Situation C (the user's own interrupt): "uninterrupted" = TakeBackAndContinue, "interrupted" = a plain
-        // fork (the interrupt is a regular one already).
+        // fork (the interrupt is a regular one already). Situation D (a cut-off turn hidden under rows a resume waits at): asked
+        // and answered in the plain words, with B's two actions, because the fork must read the source with the turn back in view.
         ForkTurnChoice forkTurn = ForkTurnChoice::Uninterrupted;
         bool turnGiven = false;
         bool turnAboutApiError = false; // the answer was mapped for situation B (the result's sentence says so)
@@ -4775,7 +4776,7 @@ namespace Agentmaster
                 turnGiven = true;
                 turnAboutApiError = facts.apiError;
                 turnAboutUserInterrupt = !facts.apiError && facts.userInterrupt;
-                if (facts.apiError)
+                if (facts.apiError || facts.buriedTurn)
                 {
                     forkTurn = turn == L"uninterrupted" ? ForkTurnChoice::TakeBackAndContinue : ForkTurnChoice::TakeBackAndInterrupt;
                 }
@@ -4968,7 +4969,8 @@ namespace Agentmaster
                 // Say what the user's answer does, so the reply can tell them (the tab is read-only for a few seconds). Worded for
                 // a source that may have finished while the user answered: the watch then finds nothing to stop, and an
                 // uninterrupted fork has nothing to continue.
-                text += forkTurn == ForkTurnChoice::Interrupted ?
+                // ForkTurnArmsStopWatch, not one enumerator: a hidden turn's "interrupted" (TakeBackAndInterrupt) is this answer too.
+                text += ForkTurnArmsStopWatch(forkTurn) ?
                             L" Forked interrupted: its tab stays locked until Agentmaster has stopped the turn the fork continues (one Esc the moment it runs), or has seen that nothing runs; then it waits for the user." :
                             L" Forked uninterrupted: if the source's turn is still unfinished, the fork continues it on its own.";
             }

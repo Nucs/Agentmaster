@@ -542,7 +542,7 @@ namespace winrt::TerminalApp::implementation
             question.rerunTool = outlook.tail.droppedTool;
             question.turnRunning = outlook.turnRunning;
             question.reforks = outlook.reforks;
-            question.tailKind = outlook.tail.tailKind;
+            question.tailKind = outlook.tail.tailKind + (outlook.buriedTurn ? L", hidden" : L"");
             question.apiError = outlook.apiError;
             if (outlook.apiError)
             {
@@ -560,6 +560,9 @@ namespace winrt::TerminalApp::implementation
             else
             {
                 question.resendsPrompt = outlook.tail.verdict == ::Agentmaster::ResumeContinuation::ResendsPrompt;
+                // D: what the user ran over the hidden turn goes with the take-back, whichever answer is picked (empty for a plain
+                // unfinished turn: nothing is taken back there).
+                question.asides = ::Agentmaster::DescribeAsidesForQuestion(outlook.buriedPlan.asides);
             }
             return question;
         }
@@ -581,7 +584,7 @@ namespace winrt::TerminalApp::implementation
         // the same (interrupted = the restarted Claude waits; uninterrupted = it carries on with the turn).
         dialog.Title(winrt::box_value(question.apiError ? L"Restart a session whose turn stopped on an API error?" : L"Restart a session in the middle of a turn?"));
         dialog.Content(winrt::box_value(winrt::hstring{ question.apiError ? ::Agentmaster::ApiErrorTurnQuestionBody(false, question.title, question.errorText, question.resendsPrompt, question.autoContinue, question.autoContinueSource, question.asides) :
-                                                                            ::Agentmaster::RestartTurnQuestionBody(question.title, question.resendsPrompt, question.rerunTool, question.turnRunning) }));
+                                                                            ::Agentmaster::RestartTurnQuestionBody(question.title, question.resendsPrompt, question.rerunTool, question.turnRunning, question.asides) }));
         dialog.PrimaryButtonText(L"Restart interrupted");
         dialog.SecondaryButtonText(L"Restart uninterrupted");
         dialog.CloseButtonText(L"Cancel");
@@ -741,9 +744,10 @@ namespace winrt::TerminalApp::implementation
             question.title = !title.empty() ? title : (src ? src->title : std::wstring{});
             question.rerunTool = outlook.tail.droppedTool;
             question.sourceRunning = sourceRunning;
-            question.tailKind = outlook.tail.tailKind;
+            question.tailKind = outlook.tail.tailKind + (outlook.buriedTurn ? L", hidden" : L"");
             question.apiError = outlook.apiError;
             question.userInterrupt = outlook.userInterrupt;
+            question.buriedTurn = outlook.buriedTurn;
             question.autoContinue = ::Agentmaster::ClassifyAutoContinueAtRestart(outlook.autoContinue.on, outlook.autoContinue.fromSettingsFile);
             question.autoContinueSource = outlook.autoContinue.source;
             if (outlook.apiError)
@@ -766,6 +770,9 @@ namespace winrt::TerminalApp::implementation
             else
             {
                 question.resendsPrompt = outlook.tail.verdict == ::Agentmaster::ResumeContinuation::ResendsPrompt;
+                // D: what the user ran over the source's hidden turn stays out of the fork, whichever answer is picked (empty for a
+                // plain unfinished turn).
+                question.asides = ::Agentmaster::DescribeAsidesForQuestion(outlook.buriedPlan.asides);
             }
             return question;
         }
@@ -826,7 +833,7 @@ namespace winrt::TerminalApp::implementation
             else
             {
                 dialog.Title(winrt::box_value(L"Fork a session in the middle of a turn?"));
-                dialog.Content(winrt::box_value(winrt::hstring{ ::Agentmaster::ForkTurnQuestionBody(question.title, question.resendsPrompt, question.rerunTool, question.sourceRunning) }));
+                dialog.Content(winrt::box_value(winrt::hstring{ ::Agentmaster::ForkTurnQuestionBody(question.title, question.resendsPrompt, question.rerunTool, question.sourceRunning, question.asides) }));
             }
             dialog.PrimaryButtonText(L"Fork interrupted");
             dialog.SecondaryButtonText(L"Fork uninterrupted");
@@ -854,9 +861,11 @@ namespace winrt::TerminalApp::implementation
             //     branch ends in a regular interrupt instead of the error (TakeBackAndInterrupt); uninterrupted lets it run.
             //   C (the user's interrupt): interrupted = a plain fork (the interrupt is regular already); uninterrupted = the
             //     interrupt taken back (TakeBackAndContinue).
+            //   D (a hidden cut-off turn, asked in A's words): both take back what hides it in the source's file, as B, because
+            //     the fork reads that file once, at its start.
             const bool interrupted = result == ContentDialogResult::Primary;
             ::Agentmaster::ForkTurnChoice choice = ::Agentmaster::ForkTurnChoice::Uninterrupted;
-            if (question.apiError)
+            if (question.apiError || question.buriedTurn)
             {
                 choice = interrupted ? ::Agentmaster::ForkTurnChoice::TakeBackAndInterrupt : ::Agentmaster::ForkTurnChoice::TakeBackAndContinue;
             }
@@ -922,11 +931,18 @@ namespace winrt::TerminalApp::implementation
             if (taken.outcome == ::Agentmaster::ApiErrorRewindOutcome::NotNeeded)
             {
                 const auto untaken = ::Agentmaster::RewindInterruptTailForForkSource(sourceId);
-                // Every outcome is logged except a plain "nothing to take back" for both (an API error taken back already shows in
-                // its own line; a source that went on needs no word): Appended names a live source claude, Skipped / Failed why.
-                ::Agentmaster::AppendStateLog(L"hooks.log", untaken.outcome == ::Agentmaster::ApiErrorRewindOutcome::NotNeeded ?
-                                                                (L"[fork-take-back] " + ::Agentmaster::ShortId(sourceId) + L" fork: nothing to take back (no API error, no user interrupt at the source's end)\n") :
-                                                                (::Agentmaster::DescribeInterruptRewind(untaken, sourceId, L"fork") + L"\n"));
+                if (untaken.outcome == ::Agentmaster::ApiErrorRewindOutcome::NotNeeded)
+                {
+                    // Situation D: neither stop, but the source's cut-off turn may be hidden (Claude Code's own continuation row that
+                    // never got a reply, what the user ran over it). DescribeBuriedTurn says "nothing hidden" when it is not: a source
+                    // that went on, or whose stop an earlier fork took back already.
+                    ::Agentmaster::AppendStateLog(L"hooks.log", ::Agentmaster::DescribeBuriedTurn(::Agentmaster::TakeBackBuriedTurnForForkSource(sourceId), sourceId, L"fork") + L"\n");
+                }
+                else
+                {
+                    // Appended names a live source claude, Skipped / Failed say why.
+                    ::Agentmaster::AppendStateLog(L"hooks.log", ::Agentmaster::DescribeInterruptRewind(untaken, sourceId, L"fork") + L"\n");
+                }
             }
             else
             {
@@ -1295,7 +1311,16 @@ namespace winrt::TerminalApp::implementation
                 if (const auto s = _sessionRegistry->GetWithoutQueue(forkId); s && s->stopForkedTurn)
                 {
                     const std::wstring next = ::Agentmaster::ClaudeConversationExists(forkId) ? forkId : s->forkParentId;
-                    const auto continuation = next.empty() ? ::Agentmaster::ResumeContinuationPlan{} : ::Agentmaster::ClassifyResumeContinuationForSession(next);
+                    auto continuation = next.empty() ? ::Agentmaster::ResumeContinuationPlan{} : ::Agentmaster::ClassifyResumeContinuationForSession(next);
+                    if (!next.empty() && continuation.verdict == ::Agentmaster::ResumeContinuation::None)
+                    {
+                        // Situation D: a turn hidden under rows a resume waits at is taken back by the next start's own seam, so that
+                        // start continues it: the intent must still be there for it.
+                        if (const auto buried = ::Agentmaster::PlanBuriedTurnForSession(next); buried.verdict == ::Agentmaster::BuriedTurnVerdict::TakeBack)
+                        {
+                            continuation = buried.resume;
+                        }
+                    }
                     const bool stillContinues = continuation.verdict == ::Agentmaster::ResumeContinuation::ContinuesTurn ||
                                                 continuation.verdict == ::Agentmaster::ResumeContinuation::ResendsPrompt;
                     if (stillContinues)

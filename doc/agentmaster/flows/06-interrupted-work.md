@@ -44,6 +44,9 @@ agentmaster-link mod, with what stopped as a system-reminder (INT-13).
 (it read Running over the dead turn), and is never interrupted: a Sonnet 5.5 judge decides whether the work can just be
 restarted (a dev server — then the restart of INT-12) or not (a build, a test run, an agent — then "Continue" goes to the SAME
 claude through the session link, the work left running) (INT-14).
+**2026-12-24 (NOT BUILT):** a turn that is cut off AGAIN before its continuation wrote a reply (the user's report of session
+`6c43a7ab`: "The resume here via restart session did not work"), or one with a command typed over it, goes on like any other
+cut-off turn: Restart and Fork ask about it, a reopened window's tab continues it by itself (INT-15).
 
 **Test environment rule.** These flows need `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1` in the test machine's
 Claude settings (Appendix A of E2E_TESTING.md) unless a flow says otherwise: without it Claude Code only
@@ -74,6 +77,8 @@ env by itself (INT-11), so the settings line is then needed only by a flow that 
                                                 → a Restart of it asks interrupted / uninterrupted (NOT BUILT)
  a Restart of a RUNNING turn                    its own shutdown cuts the turn; the new claude continues it
                                                 → Restart asks interrupted / uninterrupted (NOT BUILT)
+ cut off again before the continuation          Claude Code alone: waits at its own "Continue from where you left off."
+ wrote a reply; or a command typed over it      → what hides the turn is taken back; then as a cut-off turn (NOT BUILT, INT-15)
  the user pressed Esc during a reply            Claude Code alone: sits at the Esc   → Restart asks; a Fork asks (NOT BUILT, INT-10)
  the user pressed Esc during a tool call        Claude Code alone: sits at the Esc   → Restart asks; a Fork asks (NOT BUILT, INT-10)
  the user pressed Esc before any output         Claude Code alone: resends the prompt (Agentmaster cannot tell)
@@ -745,3 +750,41 @@ on the series' schedule, and the work keeps running. Without a session link the 
 - **E2 The continuation fails again** (the mock drops it too) → a new Error episode, the series' next step (30 s), the judge's
   verdict from its cache (`[no call]`).
 - **E3 A FINISHED turn with a shell running** (no API error) → stays Running (the work goes on); no `[auto-restart]` line.
+
+### INT-15 · A turn that was cut off twice still goes on
+
+> **NOT BUILT** (2026-12-24) · **P0** · **Needs** mock (`bash`, `say`, `delay`), Claude Code 2.1.322+, a kill of the app
+> mid-turn · **Spec** HOOKS.md *Interrupted turns* → situation D
+
+**Promise.** A turn that was cut off, went on after the next start, and was cut off again before Claude had answered goes on
+once more: after a restart of Agentmaster by itself, after Restart session with the usual question. So does a cut-off turn with
+a local command (`/model`, `/reload-plugins`) typed over it. A turn the user stopped with Esc never does.
+
+**Phases**
+1. **Cut twice.** *Do:* `go [[mock bash {"command":"echo one","description":"first"}; delay 60000; say "second"]]` in tab A; when
+   the shell call is done, kill Agentmaster (its claudes end with it); start it again and wait until tab A works again; kill it
+   again within the minute. *Check:* [TR] the last row of tab A's transcript is Claude Code's meta row `Continue from where you
+   left off.`; an app without the fix leaves tab A waiting from here on.
+2. **A reopened window's tab goes on.** *Do:* start Agentmaster. *Expect:* tab A wakes and works by itself; its last messages
+   show no second "Continue …" line and no line of Agentmaster's. *Check:* [LOG] `[buried-turn] <sid8> restore: the cut-off turn is
+   reachable again — past 1 "Continue from where you left off." row(s) that never got a reply …`; [TR] three appended lines (two
+   `system` / `informational` rows under the lost row, then a `last-prompt` line with `"explicit":true`); [MOCK] a request that holds
+   neither note.
+3. **Restart session asks and goes on.** *Do:* phase 1, but start the app with the restore wake held off (another window's tab
+   in front), then Restart session on tab A. *Expect:* "Restart a session in the middle of a turn?"; "Restart uninterrupted" →
+   tab A works by itself; "Restart interrupted" → it starts and one Esc stops it. *Check:* [LOG] `[nav] restart-question <sid8>
+   (stopped mid-turn: tool result, hidden)`, `[buried-turn] <sid8> restart: …`.
+4. **A command on top.** *Do:* a turn cut off once, the switch `CLAUDE_CODE_RESUME_INTERRUPTED_TURN` off for that start, `/model`
+   typed and left with Esc, the switch on again, Restart session. *Expect:* the question names it: "What you ran after it
+   stopped (/model) goes out of the conversation either way". Uninterrupted → the turn goes on, and `/model` is gone from the view.
+5. **A fork.** *Do:* phase 1's session, Fork session → "Fork uninterrupted". *Expect:* the fork goes on; the source stays where it
+   was.
+
+**Edge cases**
+- **E1 The user's Esc** under a command or Claude Code's filler reply → nothing is taken back: `no cut-off turn is hidden …`.
+- **E2 Three times in a row** (phase 1 with a third kill) → goes on again; each lost row is closed once.
+- **E3 The switch off** (a settings file sets it to 0) → no question, no lines: nothing would go on either way.
+- **E4 A fork while the source works on its continuation** → `NOT taken back — claude pid N (busy) works on the source right now`;
+  the fork waits.
+- **E5 An API error or an Esc right after a skill's text or a picture Claude read** → Restart offers "uninterrupted", and the
+  turn goes on (until 2026-12-24 it was taken for a turn that cannot).

@@ -3266,8 +3266,11 @@ namespace winrt::TerminalApp::implementation
         bool reforked = false;
         // Agentmaster (HOOKS.md "API-error turns"): set when the resumed conversation needs the rewind line first — the
         // new connection is then swapped in WITHOUT a Start, and _StartAfterApiErrorRewind starts it after the old claude
-        // (the `rewindHolders`) has exited and the line is appended.
+        // (the `rewindHolders`) has exited and the line is appended. The buried turn (HOOKS.md "Interrupted turns", situation D)
+        // holds the Start the same way: its lines wait for the same exit.
         bool holdStartForRewind = false;
+        // Whether the held Start may take an API error back at all (AppSettings::resumeApiErrorTurns); the buried turn does not ask.
+        bool rewindApiErrors = false;
         std::shared_ptr<::Agentmaster::ProcessExitWait> rewindHolders;
         // Agentmaster (HOOKS.md "Interrupted turns"): set when the user chose to continue the turn they interrupted and the
         // interrupt rewind is still due — the new connection is then swapped in WITHOUT a Start, and _StartAfterInterruptRewind
@@ -3417,6 +3420,7 @@ namespace winrt::TerminalApp::implementation
             // never-messaged fork RE-FORKS its source: an answered question takes the SOURCE's error back for it (the fork's
             // take-back, beside a live source claude) — a restart nobody asked about leaves the source alone, as it always did.
             const bool answeredTurnQuestion = turnChoice == ::Agentmaster::RestartTurnChoice::LetTurnContinue || turnChoice == ::Agentmaster::RestartTurnChoice::StopContinuedTurn;
+            rewindApiErrors = appSettings.resumeApiErrorTurns;
             if (appSettings.resumeApiErrorTurns && !holdStartForInterruptRewind)
             {
                 if (resumed)
@@ -3471,6 +3475,59 @@ namespace winrt::TerminalApp::implementation
                         {
                             connectionEnv.emplace_back(std::wstring{ ::Agentmaster::kClaudeResumeInterruptedTurnEnv }, L"1");
                         }
+                    }
+                }
+            }
+            // Agentmaster (HOOKS.md "Interrupted turns", situation D — THE BURIED TURN; 2026-12-24, session 6c43a7ab: "The resume here
+            // via restart session did not work"). A turn cut off a second time before its continuation wrote a reply ends in Claude
+            // Code's own "Continue from where you left off." row, and a resume waits there: the app's next two starts and the user's
+            // Restart asked nothing and resumed nothing. Taking back what hides the turn makes this restart what a restart of any
+            // cut-off turn is (Claude Code goes on with it by itself), so it is done for EVERY turn choice, "Restart interrupted"
+            // included: the stop watch's Esc needs the turn to run. Only where the switch is on, since with it off nothing would go on
+            // after the take-back either, and never together with one of the holds above: a conversation ends in ONE thing, and the
+            // take-backs of the other two close what would hide the turn again. Planned now, appended once the old claude has exited
+            // (its exit names the hidden end as the leaf again).
+            if (!holdStartForInterruptRewind && !holdStartForRewind && (resumed || (reforked && answeredTurnQuestion)) && ::Agentmaster::ResolveClaudeAutoContinue(dir, connectionEnv).on)
+            {
+                if (resumed)
+                {
+                    const auto buried = ::Agentmaster::PlanBuriedTurnForSession(managedId);
+                    ::Agentmaster::BuriedTurnResult skipped;
+                    skipped.outcome = ::Agentmaster::ApiErrorRewindOutcome::Skipped;
+                    skipped.plan = buried;
+                    if (buried.verdict == ::Agentmaster::BuriedTurnVerdict::TakeBack)
+                    {
+                        rewindHolders = std::make_shared<::Agentmaster::ProcessExitWait>(::Agentmaster::ProcessExitWait::ForSession(managedId));
+                        // A claude in ANOTHER tab running the same conversation is not ended by this restart (the API-error rewind's
+                        // rule, above): the restart goes without the lines.
+                        const auto pids = rewindHolders->Pids();
+                        const auto foreign = std::find_if(pids.begin(), pids.end(), [&](const uint32_t p) { return info->pid != 0 && p != info->pid; });
+                        if (foreign != pids.end())
+                        {
+                            skipped.detail = L"claude pid " + std::to_wstring(*foreign) + L" in another tab also runs this conversation (this restart cannot end it)";
+                            ::Agentmaster::AppendStateLog(L"hooks.log", ::Agentmaster::DescribeBuriedTurn(skipped, managedId, L"restart") + L"\n");
+                            rewindHolders.reset();
+                        }
+                        else
+                        {
+                            holdStartForRewind = true;
+                        }
+                    }
+                    else if (buried.verdict != ::Agentmaster::BuriedTurnVerdict::NotApplicable)
+                    {
+                        // A torn last line, a walk past the biggest window: say why the turn stays hidden (a healthy session says nothing).
+                        skipped.detail = buried.reason;
+                        ::Agentmaster::AppendStateLog(L"hooks.log", ::Agentmaster::DescribeBuriedTurn(skipped, managedId, L"restart") + L"\n");
+                    }
+                }
+                else if (!info->forkParentId.empty())
+                {
+                    // A never-messaged fork RE-FORKS its source, whose hidden turn it then continues. The lines go into the SOURCE's file,
+                    // so only an answered question writes them (the API error's rule, above).
+                    const auto taken = ::Agentmaster::TakeBackBuriedTurnForForkSource(info->forkParentId);
+                    if (taken.outcome != ::Agentmaster::ApiErrorRewindOutcome::NotNeeded)
+                    {
+                        ::Agentmaster::AppendStateLog(L"hooks.log", ::Agentmaster::DescribeBuriedTurn(taken, info->forkParentId, L"restart re-fork of " + ::Agentmaster::ShortId(managedId)) + L"\n");
                     }
                 }
             }
@@ -3559,9 +3616,9 @@ namespace winrt::TerminalApp::implementation
         }
         else if (holdStartForRewind)
         {
-            // The API-error rewind (above): the swap just told the old claude to close; wait for it, append the line,
-            // THEN start — the pane keeps showing the old screen for that second or two.
-            _StartAfterApiErrorRewind(managedId, newConn, rewindHolders);
+            // The API-error rewind or the buried turn (above): the swap just told the old claude to close; wait for it, append
+            // the line(s), THEN start — the pane keeps showing the old screen for that second or two.
+            _StartAfterApiErrorRewind(managedId, newConn, rewindHolders, rewindApiErrors);
         }
         else
         {
@@ -3626,10 +3683,37 @@ namespace winrt::TerminalApp::implementation
         return true;
     }
 
-    // Agentmaster (HOOKS.md "API-error turns"): the RESTART half of the API-error rewind — see TerminalPage.h for the
-    // contract. `this` is never touched after the first suspension: the page can close while the old claude exits (the
-    // fire_and_forget teardown Gotcha), so everything below works on the parameters, the engine and the dispatcher.
-    winrt::fire_and_forget TerminalPage::_StartAfterApiErrorRewind(std::wstring sessionId, TerminalConnection::ConptyConnection newConn, std::shared_ptr<::Agentmaster::ProcessExitWait> holders)
+    // Agentmaster: take back what keeps the next claude of `sessionId` from going on with its turn, once no claude runs the
+    // conversation any more — the ONE step of the restart and the deactivate halves below: the API error the turn died on
+    // (HOOKS.md "API-error turns"; its lines also close a row that would hide the turn again), else the rows that hide a cut-off
+    // turn (HOOKS.md "Interrupted turns", situation D). Both plan again on the file as it is now, the old claude's exit lines
+    // included: it may have ended the turn another way than the caller saw (a shutdown interrupt, which Claude Code continues by
+    // itself, leaves nothing to take back). The callers come here for a hidden turn only where Claude Code's switch is on; one
+    // that shows up only now, behind an API error that is gone, is taken back whatever the switch says: with it off the next
+    // claude waits either way.
+    //   sessionId — the conversation.
+    //   apiErrors — whether an API error may be taken back (AppSettings::resumeApiErrorTurns).
+    //   seam      — the caller, for the log.
+    // Returns the hooks.log line of what was done, or of why nothing was (no "\n"). Throws std::bad_alloc only (the take-backs
+    // themselves never throw). Blocking file I/O: a pool thread's work.
+    static std::wstring TakeBackBeforeNextStart(const std::wstring& sessionId, const bool apiErrors, const std::wstring_view seam)
+    {
+        if (apiErrors)
+        {
+            const auto rewound = ::Agentmaster::RewindApiErrorTailForSession(sessionId);
+            if (rewound.outcome != ::Agentmaster::ApiErrorRewindOutcome::NotNeeded)
+            {
+                return ::Agentmaster::DescribeApiErrorRewind(rewound, sessionId, seam);
+            }
+        }
+        return ::Agentmaster::DescribeBuriedTurn(::Agentmaster::TakeBackBuriedTurnForSession(sessionId), sessionId, seam);
+    }
+
+    // Agentmaster (HOOKS.md "API-error turns"): the RESTART half of the API-error rewind and of the buried turn — see
+    // TerminalPage.h for the contract. `this` is never touched after the first suspension: the page can close while the old
+    // claude exits (the fire_and_forget teardown Gotcha), so everything below works on the parameters, the engine and the
+    // dispatcher.
+    winrt::fire_and_forget TerminalPage::_StartAfterApiErrorRewind(std::wstring sessionId, TerminalConnection::ConptyConnection newConn, std::shared_ptr<::Agentmaster::ProcessExitWait> holders, bool apiErrors)
     {
         const auto dispatcher{ Dispatcher() };
         try
@@ -3640,15 +3724,16 @@ namespace winrt::TerminalApp::implementation
                 // The wait and the append run on a pool thread: an exit can take a few seconds (Windows ends a console
                 // client that ignores CTRL_CLOSE after 5 s), and the UI thread must not stall for it.
                 const uint64_t waitStarted = ::GetTickCount64();
-                ::Agentmaster::ApiErrorRewindResult result;
+                std::wstring line;
                 if (!holders || holders->WaitAll(::Agentmaster::kApiErrorRewindExitWaitMs))
                 {
-                    // RewindApiErrorTailForSession re-plans on the file as it is NOW (the old claude's exit lines included)
-                    // and re-checks that no claude runs the conversation before it appends.
-                    result = ::Agentmaster::RewindApiErrorTailForSession(sessionId);
+                    // Re-plans on the file as it is NOW (the old claude's exit lines included) and re-checks that no claude
+                    // runs the conversation before it appends.
+                    line = TakeBackBeforeNextStart(sessionId, apiErrors, L"restart");
                 }
                 else
                 {
+                    ::Agentmaster::ApiErrorRewindResult result;
                     std::wstring pids;
                     for (const auto pid : holders->Pids())
                     {
@@ -3656,9 +3741,10 @@ namespace winrt::TerminalApp::implementation
                     }
                     result.outcome = ::Agentmaster::ApiErrorRewindOutcome::Skipped;
                     result.detail = L"claude pid " + pids + L" did not exit within " + std::to_wstring(::Agentmaster::kApiErrorRewindExitWaitMs / 1000) + L" s (its exit would undo the line) \x2014 started without the rewind";
+                    line = ::Agentmaster::DescribeApiErrorRewind(result, sessionId, L"restart");
                 }
                 ::Agentmaster::AppendStateLog(L"hooks.log",
-                                              ::Agentmaster::DescribeApiErrorRewind(result, sessionId, L"restart") + L" (waited " +
+                                              line + L" (waited " +
                                                   std::to_wstring(::GetTickCount64() - waitStarted) + L" ms for " + std::to_wstring(holders ? holders->Count() : 0) + L" claude process(es))\n");
             }
             catch (...)
@@ -3689,24 +3775,26 @@ namespace winrt::TerminalApp::implementation
 
     // Agentmaster (HOOKS.md "API-error turns"): the DEACTIVATE half — see TerminalPage.h. Touches no page state at all,
     // so the page closing meanwhile is harmless.
-    winrt::fire_and_forget TerminalPage::_RewindApiErrorAfterExit(std::wstring sessionId, std::shared_ptr<::Agentmaster::ProcessExitWait> holders, std::wstring seam)
+    winrt::fire_and_forget TerminalPage::_RewindApiErrorAfterExit(std::wstring sessionId, std::shared_ptr<::Agentmaster::ProcessExitWait> holders, std::wstring seam, bool apiErrors)
     {
         try
         {
             co_await winrt::resume_background();
             const uint64_t waitStarted = ::GetTickCount64();
-            ::Agentmaster::ApiErrorRewindResult result;
+            std::wstring line;
             if (!holders || holders->WaitAll(::Agentmaster::kApiErrorRewindExitWaitMs))
             {
-                result = ::Agentmaster::RewindApiErrorTailForSession(sessionId);
+                line = TakeBackBeforeNextStart(sessionId, apiErrors, seam);
             }
             else
             {
+                ::Agentmaster::ApiErrorRewindResult result;
                 result.outcome = ::Agentmaster::ApiErrorRewindOutcome::Skipped;
                 result.detail = L"the parked claude did not exit within " + std::to_wstring(::Agentmaster::kApiErrorRewindExitWaitMs / 1000) + L" s (its exit would undo the line)";
+                line = ::Agentmaster::DescribeApiErrorRewind(result, sessionId, seam);
             }
             ::Agentmaster::AppendStateLog(L"hooks.log",
-                                          ::Agentmaster::DescribeApiErrorRewind(result, sessionId, seam) + L" (waited " +
+                                          line + L" (waited " +
                                               std::to_wstring(::GetTickCount64() - waitStarted) + L" ms)\n");
         }
         catch (...)
@@ -3719,7 +3807,7 @@ namespace winrt::TerminalApp::implementation
     // builds the resume connection right after, and a dormant tab can start on its first layout at any moment.
     void TerminalPage::_RewindApiErrorBeforeRestore(const ::Agentmaster::SessionInfo& restored, const ::Agentmaster::AppSettings& settings)
     {
-        if (!settings.resumeApiErrorTurns || restored.id.empty() || restored.kind != ::Agentmaster::AgentKind::Claude)
+        if (restored.id.empty() || restored.kind != ::Agentmaster::AgentKind::Claude)
         {
             return;
         }
@@ -3731,10 +3819,23 @@ namespace winrt::TerminalApp::implementation
         }
         try
         {
-            const auto result = ::Agentmaster::RewindApiErrorTailForSession(restored.id);
-            if (result.outcome != ::Agentmaster::ApiErrorRewindOutcome::NotNeeded)
+            if (settings.resumeApiErrorTurns)
             {
-                ::Agentmaster::AppendStateLog(L"hooks.log", ::Agentmaster::DescribeApiErrorRewind(result, restored.id, L"restore") + L"\n");
+                const auto result = ::Agentmaster::RewindApiErrorTailForSession(restored.id);
+                if (result.outcome != ::Agentmaster::ApiErrorRewindOutcome::NotNeeded)
+                {
+                    ::Agentmaster::AppendStateLog(L"hooks.log", ::Agentmaster::DescribeApiErrorRewind(result, restored.id, L"restore") + L"\n");
+                    return; // an API error ends this conversation: its take-back also closes what would hide the turn again
+                }
+            }
+            // HOOKS.md "Interrupted turns", situation D: a turn that two stops in a row cut (the PC went down, the app came back and
+            // continued it, the PC went down again) is hidden under Claude Code's own continuation row, and the reopened tab would
+            // wait there for good. Only where the switch is on, because only there does a restored claude go on by itself; read
+            // last, so a healthy record costs no settings reads.
+            if (::Agentmaster::PlanBuriedTurnForSession(restored.id).verdict == ::Agentmaster::BuriedTurnVerdict::TakeBack &&
+                ::Agentmaster::ResolveClaudeAutoContinue(restored.workingDir, ::Agentmaster::ResolveSessionEnv(settings, restored.workingDir)).on)
+            {
+                ::Agentmaster::AppendStateLog(L"hooks.log", ::Agentmaster::DescribeBuriedTurn(::Agentmaster::TakeBackBuriedTurnForSession(restored.id), restored.id, L"restore") + L"\n");
             }
         }
         catch (...)
@@ -3918,9 +4019,11 @@ namespace winrt::TerminalApp::implementation
         const bool isCodex = (info->kind == ::Agentmaster::AgentKind::Codex);
         bool reforked = false;
         std::wstring parkMode; // what the parked connection will do when started: "resume" / "re-fork" / "fresh (same id)" — for the log
-        // Agentmaster (HOOKS.md "API-error turns"): the claude processes the API-error rewind must outlive, opened before
-        // the swap ends the parked claude; null when no rewind is due.
+        // Agentmaster (HOOKS.md "API-error turns"): the claude processes the API-error rewind (or the buried turn's lines) must
+        // outlive, opened before the swap ends the parked claude; null when nothing is due.
         std::shared_ptr<::Agentmaster::ProcessExitWait> rewindHolders;
+        // Whether that wait may take an API error back at all (AppSettings::resumeApiErrorTurns); the buried turn does not ask.
+        bool rewindApiErrors = false;
 
         // Build the DORMANT successor connection — _RestartManagedSession's construction (resume-gated;
         // a transcript-less session relaunches fresh under the SAME id, so the tab keeps its session, where
@@ -3985,6 +4088,7 @@ namespace winrt::TerminalApp::implementation
             // gets the rewind line once the claude being parked has exited (_RewindApiErrorAfterExit), so the tab wakes
             // into the interrupted turn. Gated on the record's state (a batch park of hundreds of tabs reads no transcript
             // for the healthy ones); planned now while that claude still runs, its handles opened before the swap.
+            rewindApiErrors = appSettings.resumeApiErrorTurns;
             if (parkMode == L"resume" && appSettings.resumeApiErrorTurns &&
                 (info->state == ::Agentmaster::SessionState::Error || info->midTurnAtRestore))
             {
@@ -4001,6 +4105,19 @@ namespace winrt::TerminalApp::implementation
                     skipped.detail = plan.reason;
                     ::Agentmaster::AppendStateLog(L"hooks.log", ::Agentmaster::DescribeApiErrorRewind(skipped, sid, L"deactivate") + L"\n");
                 }
+            }
+            // HOOKS.md "Interrupted turns", situation D: a parked session whose turn is hidden under Claude Code's own continuation row
+            // would wait when its tab is entered again, where every other cut-off turn goes on. The states whose turn the park cuts
+            // count too (Running, NeedsApproval): a continuation that has not written a reply yet (a question still open, a first
+            // message still streaming) dies with the park, and its row is then the conversation's end. Two small reads for such a
+            // session, none for the idle ones a batch park is mostly made of.
+            const bool cutOrFailed = info->state == ::Agentmaster::SessionState::Error || info->state == ::Agentmaster::SessionState::Running ||
+                                     info->state == ::Agentmaster::SessionState::NeedsApproval || info->midTurnAtRestore;
+            if (parkMode == L"resume" && !rewindHolders && cutOrFailed &&
+                ::Agentmaster::PlanBuriedTurnForSession(sid).verdict == ::Agentmaster::BuriedTurnVerdict::TakeBack &&
+                ::Agentmaster::ResolveClaudeAutoContinue(dir, spec.env).on)
+            {
+                rewindHolders = std::make_shared<::Agentmaster::ProcessExitWait>(::Agentmaster::ProcessExitWait::ForSession(sid));
             }
         }
         if (!newConn)
@@ -4095,8 +4212,9 @@ namespace winrt::TerminalApp::implementation
         }
         if (rewindHolders)
         {
-            // The swap just told the parked claude to close: append the API-error rewind once it has (off the UI thread).
-            _RewindApiErrorAfterExit(sid, rewindHolders, L"deactivate");
+            // The swap just told the parked claude to close: append the API-error rewind, or the buried turn's lines, once it
+            // has (off the UI thread).
+            _RewindApiErrorAfterExit(sid, rewindHolders, L"deactivate", rewindApiErrors);
         }
 
         // Retire the replaced host BEFORE the record names the new one (SessionRegistry::RetireHostToken):

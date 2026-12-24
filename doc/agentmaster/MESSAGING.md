@@ -5772,6 +5772,14 @@ the PC, so the bot asks in the topic and passes the answer on:
   dialog's sentence shortened: "What you ran after it (/login) goes too: the continued turn won't see it." (the restart
   question), "… goes with it either way." (situation B's restart), "… stays out of the fork either way." (situation B's
   fork), "… stays out of the fork." (situation C).
+- **A cut-off turn Claude Code no longer sees** (2026-12-24, NOT BUILT; HOOKS.md "Interrupted turns", situation D). A turn
+  cut off a second time before its continuation wrote a reply, or one with a command typed over it, asked nothing here and
+  resumed nothing. Both questions now find it (`AssessRestartContinuation` / `AssessForkContinuation`, `buriedTurn`) and ask in
+  the words of a turn that would go on, plus "What you ran after it stopped (/model) goes out of the conversation either way."
+  / "… stays out of the fork either way." when something was. The restart keeps its two tokens: the window takes back what
+  hides the turn for either answer. The fork uses situation B's (`fork-take-back-and-interrupt`, `fork-take-back-and-continue`),
+  because the lines go into the SOURCE's file before the fork reads it. Logs: `… -> asked: the turn would go on (tool result,
+  hidden)`, `… fork <sid8> -> asked (tool result, hidden)`.
 - **Fork** — `/forksession`, the card's ⑂ Fork (which runs `/forksession`) and the Search topic's ⑂ pick build their
   `RemoteLaunchRequest` with `forkTurn = Ask`; `_requestLaunch` resolves it before the request leaves the bot:
   `_askForkTurnBeforeLaunch` posts "⑂ <title> is in the middle of a turn …" (naming a tool call the fork would run

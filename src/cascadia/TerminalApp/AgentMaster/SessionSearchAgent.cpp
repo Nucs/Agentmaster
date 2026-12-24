@@ -2020,6 +2020,7 @@ namespace Agentmaster
             facts.apiError = outlook.apiError;
             facts.errorText = outlook.apiError ? outlook.apiErrorPlan.errorText : std::wstring{};
             facts.userInterrupt = outlook.userInterrupt;
+            facts.buriedTurn = outlook.buriedTurn;
             // What the fork's continuation does first: B and C read their take-back's target (a prompt is sent again), A the tail.
             facts.resendsPrompt = outlook.apiError ? outlook.apiErrorPlan.targetKind == L"prompt" :
                                                      (outlook.userInterrupt ? outlook.interruptPlan.targetKind == L"prompt" : outlook.tail.verdict == ResumeContinuation::ResendsPrompt);
@@ -2028,7 +2029,7 @@ namespace Agentmaster
             LogAgent(L"tool fork " + ShortId(sessionId) +
                      (outlook.ask ? (outlook.apiError ? std::wstring{ L": the source's last turn stopped on an API error - the user's answer is needed" } :
                                                         (outlook.userInterrupt ? std::wstring{ L": the user interrupted the source's last turn - the user's answer is needed" } :
-                                                                                 (L": the fork would continue a turn (" + (facts.sourceRunning ? std::wstring{ L"running" } : outlook.tail.tailKind) + L") - the user's answer is needed"))) :
+                                                                                 (L": the fork would continue a turn (" + (facts.sourceRunning ? std::wstring{ L"running" } : outlook.tail.tailKind) + (outlook.buriedTurn ? L", hidden" : L"") + L") - the user's answer is needed"))) :
                                     (L": no turn to ask about (" + outlook.why + L")")));
             return facts;
         };

@@ -50,6 +50,11 @@ namespace Agentmaster
         // takes it back. "uninterrupted" = TakeBackAndContinue (the interrupt taken back in the source's file, the fork carries
         // on); "interrupted" = a plain fork (Uninterrupted: the interrupt is a regular one already). Never set with apiError.
         bool userInterrupt{ false };
+        // Situation D (2026-12-24): the source's cut-off turn is hidden under rows a resume waits at (ApiErrorRewind.h's THE BURIED
+        // TURN). The question is the plain one (wouldContinue), but BOTH answers take back what hides it in the source's file, as
+        // B's do: "uninterrupted" = TakeBackAndContinue, "interrupted" = TakeBackAndInterrupt. An answer mapped without this fact
+        // would fork a conversation that waits. Never set with apiError or userInterrupt.
+        bool buriedTurn{ false };
     };
 
     /// <summary>
@@ -229,7 +234,8 @@ namespace Agentmaster
         // Uninterrupted (the default — today's behavior) lets it run; TakeBackAndContinue (the "uninterrupted" of a source
         // stopped by an API error or the user's interrupt) makes the window take the source's stop back, launch the fork with
         // the switch and start it at once; TakeBackAndInterrupt (an API-errored source's "interrupted") does that and arms the
-        // watch. Ask is never sent: a window that sees it forks Uninterrupted (ForkTurnChoiceForLaunch).
+        // watch; a source whose cut-off turn is hidden (ForkTurnFacts::buriedTurn) takes these two as well. Ask is never sent: a
+        // window that sees it forks Uninterrupted (ForkTurnChoiceForLaunch).
         ForkTurnChoice forkTurn{ ForkTurnChoice::Uninterrupted };
     };
 

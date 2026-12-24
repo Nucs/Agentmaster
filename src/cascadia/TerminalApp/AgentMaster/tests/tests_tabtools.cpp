@@ -467,8 +467,8 @@ namespace
         // ---- fork: the turn question (HOOKS.md "Interrupted turns", the user's request of 2026-11-06) ----
         // A toolset of its own whose forkTurn callback says the RUNNING kS2 would continue its turn in a fork (re-running a
         // Bash call), that kS5's last turn stopped on an API error (situation B), that the user interrupted kS3's last turn
-        // (situation C, its prompt would be sent again), and that every other session would not. It shares `opens` with the
-        // main toolset, so counts are relative.
+        // (situation C, its prompt would be sent again), that kS4's cut-off turn is hidden (situation D), and that every other
+        // session would not. It shares `opens` with the main toolset, so counts are relative.
         {
             ++generation; // a fresh request: the caps of the blocks above do not count here
             std::vector<std::wstring> asked; // the ids the fake forkTurn was asked about
@@ -493,6 +493,11 @@ namespace
                     facts.wouldContinue = true;
                     facts.userInterrupt = true;
                     facts.resendsPrompt = true;
+                }
+                else if (sessionId == kS4)
+                {
+                    facts.wouldContinue = true;
+                    facts.buriedTurn = true;
                 }
                 else
                 {
@@ -560,6 +565,17 @@ namespace
                 t = turnFork->handler(Args(L"{\"id\":\"" + kS3 + L"\",\"window\":\"1\",\"turn\":\"interrupted\"}"));
                 CHECK(!t.isError && opens.size() == before + 7 && opens.back().second.forkTurn == ForkTurnChoice::Uninterrupted && t.text.find(L"waits at the source's interrupt") != std::wstring::npos,
                       "fork turn C: \"interrupted\" -> a plain fork (Uninterrupted: the interrupt is a regular one already, nothing would run to stop)");
+                // Situation D: kS4's cut-off turn is hidden: asked in the plain words, but both answers take back what hides it.
+                ++generation;
+                t = turnFork->handler(Args(L"{\"id\":\"" + kS4 + L"\",\"window\":\"1\"}"));
+                CHECK(t.isError && t.text.find(L"Not forked yet") == 0 && t.text.find(L"stopped in the middle of a turn") != std::wstring::npos && t.text.find(L"turn:\"interrupted\"") != std::wstring::npos && opens.size() == before + 7,
+                      "fork turn D: a source whose cut-off turn is hidden -> refused with the plain question, nothing opened");
+                t = turnFork->handler(Args(L"{\"id\":\"" + kS4 + L"\",\"window\":\"1\",\"turn\":\"uninterrupted\"}"));
+                CHECK(!t.isError && opens.size() == before + 8 && opens.back().second.forkTurn == ForkTurnChoice::TakeBackAndContinue && t.text.find(L"Forked uninterrupted") != std::wstring::npos,
+                      "fork turn D: \"uninterrupted\" -> TakeBackAndContinue (a plain fork would wait)");
+                t = turnFork->handler(Args(L"{\"id\":\"" + kS4 + L"\",\"window\":\"1\",\"turn\":\"interrupted\"}"));
+                CHECK(!t.isError && opens.size() == before + 9 && opens.back().second.forkTurn == ForkTurnChoice::TakeBackAndInterrupt && t.text.find(L"Forked interrupted: its tab stays locked") != std::wstring::npos,
+                      "fork turn D: \"interrupted\" -> TakeBackAndInterrupt, and the result says that the tab stays locked until the turn is stopped");
             }
             const HarnessTool* turnResume = FindTool(turnServers, L"tabs", L"resume");
             if (turnResume)

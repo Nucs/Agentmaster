@@ -989,17 +989,19 @@ to 256 MiB, only while it needs more):
 | Verdict | When | Result |
 |---|---|---|
 | `NotApplicable` | the tail holds no `"isApiErrorMessage":true` (one byte scan, no JSON); the active branch ends in a real message; the conversation went on after the error (since 2026-12-15, NOT BUILT, never because of a local command, a `!` line or a resume's transcript-only notice: those asides are stepped over, *Interrupted turns* → *The asides*); an already rewound file | nothing |
-| `Rewind` | the active branch's end — past the asides after the error — is an API-error row; above it only the failed response's own rows (one `message.id`), bookkeeping rows, earlier error rows, Claude Code's `Continue from where you left off.` rows and asides typed during the turn, down to a user row | the marker line |
+| `Rewind` | the active branch's end — past the asides after the error — is an API-error row; above it only the failed response's own rows (one `message.id`), bookkeeping rows, earlier error rows, Claude Code's `Continue from where you left off.` rows and asides typed during the turn, down to a user row | the marker line (and, since 2026-12-24, NOT BUILT, two notes under a lost row that would come back below it: *Interrupted turns*, situation D) |
 | `RefusalError` | the error is a refusal, a DLP denial or a safety-monitor block | never retried |
 | `UnknownShape` | two different responses above the error with no user row between, an error at the root | left alone |
 | `NeedMoreHistory` | the walk left the bytes read | read more |
 | `TornTail` | the file does not end with a newline | nothing appended |
 
-The target is the nearest user row. Its kind goes to the log: `tool result` and `prompt` continue the
-turn; `meta` (a slash command's skill text), `compact summary` and `local command` (since 2026-12-15: the aside a
-response answered — the older fallback called such a row a `prompt`) are rewound but Claude Code will not continue
-them by itself, so neither the questions nor the automatic restart promise a continuation for them
-(`ApiErrorTakeBackContinues`).
+The target is the nearest user row. Its kind goes to the log: `tool result`, `prompt`, `meta`, `compact summary` or
+`local command` (since 2026-12-15: the aside a response answered). Whether a resume goes on from it is the resume
+classifier's answer since 2026-12-24 (NOT BUILT; *Interrupted turns* → situation D, *Where a take-back ends*), no longer the
+kind's: it does from a tool result, a prompt, a skill's text or the note under a picture (both `meta`), and the output of a
+`!` line a response answered; it does not from another meta row (a slash command's expanded text), a compaction summary, a
+local command. Where it does not, the error is still taken back, but neither the questions nor the automatic restart promise
+a continuation (`ApiErrorRewindPlan::continues`, `ApiErrorTakeBackContinues`).
 
 **The seams** (`TerminalPage.AgentSessions.cpp`; each reads `AppSettings::resumeApiErrorTurns` fresh):
 
@@ -1048,7 +1050,7 @@ second run writes nothing, untouched torn / healthy / refusal files, the window 
 behavior — Claude Code continuing after the line, and the exit re-stamp — was measured on a throwaway
 session with the ConPTY driver (skill `claude-wrap-ConPTY`); the app's seams are not yet run live.
 
-### Interrupted turns — the restart and fork questions (2026-10-22; the restart of a turn that would go on, 2026-11-06; the asides after a stop, 2026-12-15, NOT BUILT)
+### Interrupted turns — the restart and fork questions (2026-10-22; the restart of a turn that would go on, 2026-11-06; the asides after a stop, 2026-12-15; a cut-off turn Claude Code no longer sees, 2026-12-24, NOT BUILT)
 
 **The request** (the user, 2026-10-22): "When restarting a session and user has interrupted the session, ask
 user if he/she would like to uninterrupt (we edit the session transcripts on disk before restart). This is
@@ -1095,8 +1097,8 @@ cut batch's results between the interrupt and the reply. The first other user ro
 | Verdict | When |
 |---|---|
 | `NotApplicable` | no `[Request interrupted by user` bytes in the tail (one scan, no JSON); the branch ends elsewhere (past the asides); a SHUTDOWN interrupt (Claude Code continues it); the conversation went on (a typed prompt, a prompt command, a reply — never an aside); already rewound |
-| `Rewind` | the target is a prompt (resent) or a tool result Claude Code continues |
-| `WouldNotContinue` | the target is a meta row (a slash command's expanded text), a compaction summary, a local command's echo (a boundary command, or the aside a reply answered), or a tool result the user denied (all "doesn't want to" results, `backgroundedByTurnAbort`, `toolDenialEndsTurn` in its batch) — a rewind would only hide the reply, so nothing is offered |
+| `Rewind` | the target is a prompt (resent), or a row the resume classifier goes on from: a tool result; since 2026-12-24 (NOT BUILT) also a skill's text, the note under a picture, the output of a `!` line a reply answered |
+| `WouldNotContinue` | the target is any other meta row (a slash command's expanded text), a compaction summary, a local command's echo (a boundary command, or a `!` line under the older caveat), or a tool result the user denied (all "doesn't want to" results, `backgroundedByTurnAbort`, `toolDenialEndsTurn` in its batch) — a rewind would only hide the reply, so nothing is offered |
 | `UnknownShape` | two replies above the interrupt, a refused response, an earlier interrupt, the root, a parent cycle |
 | `NeedMoreHistory` / `TornTail` | as the API-error planner's |
 
@@ -1128,8 +1130,9 @@ UI command that doesn't touch the agent. We need that and others fixed".
   active leaf over bookkeeping rows and asides to the branch's real end, which must be the interrupt / the API error; a
   real message written after it still means the conversation went on. On the way up from the stop, asides typed DURING the
   turn are stepped over to the turn's own user row — unless a reply sits right above them (or nothing does): then the reply
-  below them ANSWERED them (Claude Code 2.1.220 replied to a `!` line), the lowest aside is the target, and nothing is
-  offered (`local command`). A command typed between two rows of ONE reply (same `message.id`) is stepped over.
+  below them ANSWERED them (a `!` line), the lowest aside is the target (`local command`), and the resume classifier says
+  whether a resume answers it again: a `!` line's output, yes (since at least 2.1.322); under the older caveat, no, and nothing
+  is offered. A command typed between two rows of ONE reply (same `message.id`) is stepped over.
 - **Never an aside:** an echo whose command ends or moves the conversation (`IsConversationBoundaryCommand`: `/clear`,
   `/reset`, `/new`, `/compact`, `/resume`, `/rewind`, `/branch`, `/fork`, `/bg`, ASCII case ignored, in either form — a user
   row or the older strata's `system/local_command` row), a prompt command (an echo with a meta child that is not a caveat:
@@ -1158,8 +1161,8 @@ UI command that doesn't touch the agent. We need that and others fixed".
   `/resume` (and its `/status`, still bookkeeping), a wake notification, `<bash-notification>`, a real message on another
   branch; inside the turn: a `/model` while the reply streamed, a command between two rows of one reply, a reply that
   answered a `!` line; the API-error side: the sign-in error behind `/login` (and the automatic restart's gate says
-  Restart), a `!` line, a prompt after `/login`, `/compact`, a response that answered a `!` line (the gate says
-  WouldNotContinue); the words of every question with and without asides.
+  Restart), a `!` line, a prompt after `/login`, `/compact`, a response that answered a `!` line (the gate says Restart;
+  WouldNotContinue under the older caveat); the words of every question with and without asides.
 
 **The restart question.** `_restartPaneConnection` (the tab menu's "Restart session", the `restartConnection`
 action, a dead pane's Enter) and the Manager's Restart ask first when the pane hosts a managed CLAUDE session whose
@@ -1240,14 +1243,16 @@ turn a crash cut off. Before this, such a restart asked nothing and the turn sim
 stuck at "API Error: Server error mid-response. The response above may be incomplete.": "I want restart/fork to also be
 able to tackle this error as part of interrupted/uninterrupted choice. removing this error on a starting tab should
 auto-continue". That transcript's tail (2.1.310): a tool result, a THINKING-ONLY half-response, the error row (`error:
-"server_error"`, `truncatedAfterOutput`, `streamCutCause`) and its `turn_duration`. The classifier steps over the error and
-stops at the half-response: a FINISHED turn (`None`, "reply") — so situation A asks nothing, a fork waits at the error, and
-only the API-error take-back (*API-error turns*) lets anything continue. The compiled planner, run read-only on the real
-file: `Rewind` onto the tool result `62d92b21`, 1 half-response row, the take-back continues.
+"server_error"`, `truncatedAfterOutput`, `streamCutCause`) and its `turn_duration`. A half-response that holds text or a call
+is a FINISHED turn to Claude Code's resume (`None`, "reply"): situation A asks nothing, a fork waits at the error, and only the
+API-error take-back (*API-error turns*) lets anything continue. One of THINKING alone, as here, is stepped over with the error
+(measured on 2.1.322 and 2.1.355, 2026-12-24: the resume goes on by itself), and the question is still asked as B, ahead of A
+(`partialRows` > 0), because the user should hear about the error and the new claude starts without it. The compiled planner,
+run read-only on the real file: `Rewind` onto the tool result `62d92b21`, 1 half-response row, the take-back continues.
 - **When it asks** (`AssessRestartContinuation` / `AssessForkContinuation` with `considerApiError` =
   `AppSettings::resumeApiErrorTurns`, after situation A said no): the conversation the restart resumes (own / re-forked
   source) or the fork's source ends in an API error whose take-back lands on a row Claude Code continues from
-  (`ApiErrorTakeBackContinues`: a tool result, a prompt) — whatever the switch says, because "uninterrupted" sets it for that
+  (`ApiErrorTakeBackContinues`) — whatever the switch says, because "uninterrupted" sets it for that
   one start (a settings file that turns it OFF still wins: the take-back happens and the next message continues; the
   question says so). The setting off = no API error is taken back anywhere = nothing offered.
 - **The dialogs** (`ApiErrorTurnQuestionBody`): "Restart a session whose turn stopped on an API error?" / "Fork a session
@@ -1302,20 +1307,92 @@ resume, so situation A says no).
   watch (nothing would run).
 - After the take-back the source's tail reads as a continuable tail (the prompt sent again): the next fork gets situation A.
 
+**Situation D — a cut-off turn Claude Code no longer sees: THE BURIED TURN (2026-12-24, NOT BUILT).** The user's report: "The
+resume here via restart session did not work: 6c43a7ab-437e-4a5f-a0a3-d3afe076ded8" (Claude Code 2.1.355). The PC had gone
+down hard four times that day (Windows started at 16:05, 18:31, 19:02 and 19:31, each after an unclean stop).
+- **What happened** (local times). 18:45:51, after a start of Agentmaster: the tab woke and went on with its cut-off turn.
+  Claude Code wrote its own meta row `Continue from where you left off.`, Claude asked a question (18:46:01), and two minutes
+  later Agentmaster and its claudes ended again with the question open. The next starts (19:20, 19:33) resumed a claude that
+  waited, and the user's Restart (20:45:53) logged `[restart-question] 6c43a7ab not asked: the turn is finished (meta: the
+  branch ends at a meta row)` and did the same.
+- **Why.** Claude Code writes that meta row BEFORE it goes on, a reply's rows only when one of its messages has ended, and an
+  open question's row only with the answer. A stop inside the first message leaves the conversation ending at the meta row, and
+  a resume waits there: it is a finished turn to Claude Code, and so it was to the classifier here. In the transcripts of 30
+  days on this PC, 10 of 218 such rows never got a reply.
+- **Other rows bury a turn the same way:** a local command typed over it (`e1aada0a` and `6efb4353` had stood under a
+  `/reload-plugins` since 2026-12-15), Claude Code's filler reply `No response requested.`, a thinking row whose response never
+  came. The user's own interrupt does not: that turn was stopped on purpose, and nothing here starts it again. (A filler reply
+  on top of an interrupt still keeps the FIRST question from being asked: 1 of 789 transcripts, left as it is.)
+- **⚠ The rewinds' line alone does not free it: the loader puts the row back.** Claude Code does not judge the chain of parents
+  above the row a `last-prompt` line names. Its loader builds a LIST from it (read in 2.1.322's bundle: `A7t`, `pWo`, `mye`,
+  `dWo`; measured on it and on 2.1.355) and the resume judges the end of that list. Into the list go, besides the chain: the
+  other rows of every response on it and their results (parallel calls); for a response that called a tool, every DEAD-END
+  chain of side rows (an attachment, a system row but `compact_boundary`, a meta user row without a result) that hangs from the
+  response, its results or a side row of the batch; and the bookkeeping rows below the named message. The lost meta row is such
+  a dead end: it comes back to the end, and the resume waits at it again, with a plain marker and with an explicit one.
+- **What the loader leaves out is a dead-end row with TWO rows below it** (it does not choose between them). So the take-back
+  CLOSES each lost row with two notes and then writes the rewinds' line, in one append (three lines, ~1.4 KB):
+
+  ```text
+  {"parentUuid":"<the lost row>",…,"type":"system","subtype":"informational","content":"Agentmaster: nothing had answered the row above when the turn was taken up again from the step before it.",…}
+  {"parentUuid":"<the lost row>",…,"type":"system","subtype":"informational","content":"Agentmaster: this second note keeps Claude Code from putting that row back at the end of the conversation.",…}
+  {"type":"last-prompt","lastPrompt":…,"leafUuid":"<the message the turn goes on from>","explicit":true,"sessionId":…}
+  ```
+
+  The lost row and its notes are then no longer part of the loaded conversation: the user does not see them, the model never
+  gets them, nothing is deleted. ⚠ One note is not enough (the row comes back, note and all). Where nothing would come back (a
+  command, the filler, a thinking row on top) the marker is written alone. Two other ends work too and were not taken: a faked
+  shutdown interrupt and a faked reply under the lost row, because the Prompt Queue Runner's hold, the Telegram topic and the
+  background-work wake would read them as real ones.
+- **The planner** (`PlanBuriedTurn`, `ApiErrorRewind.{h,cpp}`) stands on the classifier: Claude Code first (a tail it goes on
+  from is left alone), then the leaf itself with what comes back closed, then down past the rows that hide, asking the
+  classifier again above each. The first row it goes on from is the target. Any other row ends the walk: nothing to take back.
+- **It is situation A made true again, not a new choice.** With `CLAUDE_CODE_RESUME_INTERRUPTED_TURN` on, a cut-off turn goes on
+  by itself; so does one that lies under something. Only with the switch on, therefore, and asked in A's words
+  (`RestartTurnQuestionBody`, `ForkTurnQuestionBody`; what the user ran over the turn is named, since it goes with it).
+
+  | Seam | What it does |
+  |---|---|
+  | "Restart session" (`_RestartManagedSession`) | the third question ("Restart interrupted / uninterrupted"), then for EVERY answer, and for a restart nobody asked about, the lines once the old claude has exited: the held Start of the API-error rewind (`TakeBackBeforeNextStart`). "Interrupted" needs them too: the stop watch's Esc has to meet a running turn. |
+  | "Deactivate" (state Error, Running, Needs approval, or `midTurnAtRestore`) | the lines after the parked claude's exit, so the tab goes on when it is entered |
+  | A restored resume (`_RewindApiErrorBeforeRestore`; state Error or `midTurnAtRestore`) | the lines before the connection is built: the restore wake's tabs go on |
+  | A fork, a never-messaged fork's re-fork | both answers take back what hides the turn in the SOURCE's file (`TakeBackAndContinue`, `TakeBackAndInterrupt`; `TakeBackBuriedTurnForForkSource`), beside a source claude at rest. ⚠ Refused beside one that works: its next rows hang from the hidden end, and a kill before it named its leaf again would leave them on a dead branch. |
+  | Telegram, the AI search's fork tool | the same questions and tokens (MESSAGING.md §21.37, SESSIONS.md §9.14) |
+- **Where a take-back ends** (`EndTakeBackAt`, shared by the API-error and the interrupt planner). Both end at a step too, so both
+  ask the same two things: would a lost row come back below the target (it is closed in the same append), and does a resume go
+  on from there at all (the classifier's answer, not the row's kind). A skill's text and the note under a picture are meta rows
+  a turn does go on from; before, an API error or an Esc right under one was "not continued": 2 of 77 stops in 30 days.
+- **Measured** (`tools/interrupt-probe/buried_probe.py`, the README there): 71 shapes on 2.1.355 and on 2.1.322, each resumed as
+  it is and taken back; Claude Code did what the classifier said in every one, and no note reached the model. Copies of the
+  five sessions that stood like this on 2026-12-24 waited 40 s as they were, and went on about 4 s after their start once
+  taken back.
+- **Limits.** A turn older than Claude Code's age bound still waits (the restore wake lifts the bound: PERSISTENCE.md §14). A
+  fork of a source that works on its continuation right now waits. Claude Code older than 2.1.322 was not measured.
+
 **The switch ships with Agentmaster (2026-11-06, NOT BUILT; the user: "Check if env var for auto resume is coming with
 agentmaster").** It did not: on this machine it worked only through the user's own `~/.claude/settings.json`. Agentmaster now
 seeds `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1` once into the Global env (ENV_VARS.md §8 v3), so every managed claude — a restore
 wake, a Reactivate, a Restart, a fork — continues a cut-off turn by itself. The questions still add it to their one start
 (for a user who deleted the line), and a Claude Code settings FILE that sets it off still wins over every environment.
 
-**The classifier** (`ClassifyResumeContinuation`, a mirror of `bfo` from the active leaf): system / progress rows,
-transient API errors and queued task notifications are stepped over; an assistant tool_use at the tail is a call in
-flight — DROPPED and named (the fork runs it again), with a thinking-only row right above it; any other assistant
-row = finished (a reply's text above a dropped call included). A user tail: compaction summary, user interrupt,
-local command, meta row, denied / backgrounded tool result = finished; a shutdown interrupt and a tool result continue
-the turn; a plain prompt is resent. An attachment tail continues from the first user row above it (even a meta one —
-`bfo`'s attachment branch) unless a reply comes first. A leaf from Claude Code's own rewind (`rewound: true`) = none.
-Not mirrored: the special tool cards (`vMt`), a max-turns ending, the `n` flag of `MR(n)`.
+**The classifier** (`ClassifyResumeContinuation`) mirrors what Claude Code's resume does with a conversation: 2.1.291's `bfo`
+first, 2.1.322's and 2.1.355's rules since 2026-12-24 (NOT BUILT). It judges the end of the LIST the loader builds from the
+active leaf (`LoadConversation`, situation D), not of the chain of parents.
+- **From the end up:** system / progress rows, transient API errors, queued task notifications and a thinking row whose response
+  never said anything are stepped over. A call with no result is DROPPED and named (the restarted claude or the fork runs it
+  again), with the text and thinking rows of its response. Any other assistant row = finished.
+- **A user row there:** a compaction summary, a user interrupt, a local command, a meta row, a denied / backgrounded tool result
+  = finished. A tool result, a shutdown interrupt, a `!` line's output (not under the older caveat) continue the turn. With a
+  dropped call on the way, a summary, a local command and a meta row continue it too.
+- **A meta row that came with a step** (`turnCompanion`, or `sourceToolUseID`: a skill's text, the note under a picture) is
+  judged by the result or the prompt it belongs to.
+- **A plain prompt** is sent again; with anything under it (its own attachments, a picture's note, an API error) it is continued.
+- **An attachment at the end** continues from the first user row above it (even a meta one) unless a reply comes first.
+- A leaf from Claude Code's own rewind (`rewound: true`) = none.
+- **The bytes read** are 256 KiB, then 2, 16 and 256 MiB. A window that holds no row of the conversation asks for the next one:
+  2.1.35x writes a request's last message as one `api-request-blob` line after the last row, up to 280,828 bytes here, and the
+  first window used to be read as "nothing there" by all of the planners.
+- Not mirrored: the special tool cards (`vMt`), a max-turns ending, the `n` flag of `MR(n)`, the age bound.
 
 **The fork stop watch** ("Fork interrupted", and since 2026-11-06 "Restart interrupted"; `TerminalPage.AgentTurns.cpp`,
 the pure rule `DecideForkTurnStop` in `AgentMaster/InterruptedTurns.h`):
@@ -1334,7 +1411,7 @@ the pure rule `DecideForkTurnStop` in `AgentMaster/InterruptedTurns.h`):
 - At the end the lock is released; a fork-carry fill (the source's unsent prompt, PENDING_INPUT.md §11) that the watch
   held is re-anchored so the continued turn it stopped is not read as "the user drove the fork"; the intent is kept
   only while the fork's next start would still continue a turn (its own transcript, else its source's — a fork with
-  no transcript re-forks).
+  no transcript re-forks; a hidden turn counts, since that start takes back what hides it).
 - ⚠ A fork taken while its source RAN A TOOL re-runs that call (probe e3b): the Esc lands within one 100 ms tick of
   the heartbeat, which stops a long call, but a call that finishes in that window has run.
 - A tab torn out into another window ends the watch ("gone"); the intent stays for the next start.
@@ -1357,12 +1434,19 @@ Situation B: `[nav] restart-question <sid8> (an API error: server_error)`, then 
 restart interrupted | restart uninterrupted (an API error)`. The fork's `[nav] fork-question <src8> (<origin>; an API error:
 server_error | the user's interrupt)`, `fork-answer <src8> -> fork uninterrupted (take-back-and-continue) | fork interrupted
 (take-back-and-interrupt | uninterrupted)`, `[api-error-rewind] <src8> fork: rewound past "…" … (claude pid N still runs the
-source: it never re-reads its file, …)` or, situation C, `[interrupt-rewind] <src8> fork: took back …`, or `[fork-take-back]
-<src8> fork: nothing to take back (no API error, no user interrupt at the source's end)`; `[nav] fork-start <fork8> started in
+source: it never re-reads its file, …)` or, situation C, `[interrupt-rewind] <src8> fork: took back …`, or, for neither, the
+buried turn's line (below); `[nav] fork-start <fork8> started in
 place (the source's stop was taken back: the turn goes on now)`; the done line's words (`ForkTurnNavSuffix`): `(fork
 interrupted)`, `(fork uninterrupted, after the take-back of the source's stop)`, `(fork interrupted, after the take-back of the
-source's API error: a regular interrupt replaces it)`; a re-fork restart's `[api-error-rewind] <src8> restart re-fork of
+source's stop: a regular interrupt replaces it)`; a re-fork restart's `[api-error-rewind] <src8> restart re-fork of
 <sid8>: …`.
+Situation D: the questions' `[nav]` lines read `(stopped mid-turn: tool result, hidden)`; then `[buried-turn] <sid8> restart |
+deactivate | restore | fork: the cut-off turn is reachable again — past 1 "Continue from where you left off." row(s) that never
+got a reply (the last at <ts>), 2 row(s) beside the conversation (/model), to <target8> (tool result); the marker, and two notes
+under each of 1 row(s) that would come back, at byte N; the restarted claude continues the turn`; `NOT taken back — <why>; the
+turn stays hidden under …`; `no cut-off turn is hidden at the end of the conversation`. A healthy session logs nothing. An
+API-error or interrupt line that closed rows says so after its byte: `, after two notes under each of 1 lost row(s) that would
+have come back`.
 
 **Tests.** `TestInterruptedTurns` (`tests_rewind.cpp`): the planner on the probes' shapes and every refusal, the
 classifier, the switch's precedence on scratch settings files, the session front doors (a scratch
@@ -1384,7 +1468,13 @@ situation A; `ForkInterruptQuestionBody`'s three switch states; the fork tool's 
 `ForkTurnChoiceForLaunch` and `ForkTurnNavSuffix`; the first question's words by its buttons' names. The shipped switch
 (ENV_VARS.md §8 v3): `ApplyEnvDefaults` at every version (`tests_spawn_sched.cpp`), and `ResolveClaudeAutoContinue` reading it
 on through the spawn env. Every new check was proven able to fail by a planted-defect run (the watch rule, the B mapping, the
-v3 entry, C's assessment). The live behavior was measured with the
+v3 entry, C's assessment). Situation D (2026-12-24): `TestMeasuredTails` (every tail shape the live probe
+measured, under a step and under an attachment), `TestLoadedConversation` (what the loader puts back, and what two rows below
+keep out), `TestBuriedTurnPlanner` (the five real sessions' shapes, the three lines member for member, one note alone refused by
+the mirror, the walk's limits, short windows), `TestWhereTheRewindsEnd` (the API-error and the interrupt take-back on ten
+targets, each checked by classifying the text they append), `TestBuriedTurnSeams` (the questions, a live holder, the fork
+source at rest and at work, the switch off, the log's words) and the fork tool's mapping (`TestTabsServer`). 77 planted bugs, all
+caught. The live behavior was measured with the
 probes above (`tools/interrupt-probe/interrupt_probe.py`), and then the COMPILED planner, linked into a probe from
 the harness's objects (`rewind_probe.exe`, `build_rewind_probe.bat` + `cpp_probe.py`), was run on transcripts the
 real claude wrote: an Esc during a reply (planned to the

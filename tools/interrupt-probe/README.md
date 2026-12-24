@@ -2,7 +2,8 @@
 
 The measurements behind [`doc/agentmaster/HOOKS.md`](../../doc/agentmaster/HOOKS.md) *Interrupted turns*
 (2026-10-22): the Restart question ("Continue the interrupted turn?"), the Fork question ("Fork interrupted /
-uninterrupted") and the fork stop watch all rest on what these probes showed on Claude Code **2.1.291**.
+uninterrupted") and the fork stop watch all rest on what these probes showed on Claude Code **2.1.291**. `buried_probe.py` (2026-12-24, below) checks the
+resume classifier and the take-backs on **2.1.322** and **2.1.355**.
 **Re-run them after a Claude Code update.** A changed result means the planner or the classifier must change
 (below).
 
@@ -48,8 +49,16 @@ same byte.
 
 ## The compiled planner (`rewind_probe.cpp` + `cpp_probe.py`)
 
-`rewind_probe.exe` runs the app's own `PlanInterruptRewind` / `RewindInterruptTail` /
-`ClassifyResumeContinuation` (`src/cascadia/TerminalApp/AgentMaster/ApiErrorRewind.cpp`) on a transcript file.
+`rewind_probe.exe` runs the app's own planners, take-backs and `ClassifyResumeContinuation`
+(`src/cascadia/TerminalApp/AgentMaster/ApiErrorRewind.cpp`) on a transcript file:
+
+| Mode | Runs | Writes |
+|---|---|---|
+| `plan` / `apply` | `PlanInterruptRewind` / `RewindInterruptTail` (the user's Esc) | `apply` |
+| `error-apply` | `RewindApiErrorTail` (a turn that died on an API error) | yes |
+| `classify` | `ClassifyResumeContinuation` (what a resume would do) | no |
+| `buried-plan` / `buried-apply` | `PlanBuriedTurn` / `TakeBackBuriedTurn` (a cut-off turn hidden under rows a resume waits at) | `buried-apply` |
+
 It links against the objects of a built m5 harness:
 
 1. Build the harness from a COPY of the engine folder, so the source tree stays clean and the build writes to Q:
@@ -58,7 +67,9 @@ It links against the objects of a built m5 harness:
    (the copy's), and the variable gives it this checkout's cmark and WebView2 trees, which a copy lacks. Its
    scratch-profile isolation stays as it is, and `--compile-only` stops before the run.
 2. `tools\interrupt-probe\build_rewind_probe.bat Q:\tmp\am-m5\AgentMaster\tests Q:\tmp\am-interrupt-probe\bin`
-   (the objects must come from the same sources as this checkout's `ApiErrorRewind.h`).
+   (the objects must come from the same sources as this checkout's `ApiErrorRewind.h`). The script puts the engine's objects
+   into one library first, so the linker takes only what the probe reaches; `sqlite3.lib` and `cmark.lib` come from the
+   checkout's `obj\x64\vcpkg`, or from the checkout `AM_REPO_ROOT` names.
 3. With the mock running:
 
 ```bash
@@ -71,7 +82,36 @@ MSYS_NO_PATHCONV=1 python -I tools/interrupt-probe/cpp_probe.py 48461 "Q:\tmp\am
 | `c2` | Esc inside the second tool call → `plan` + `apply` → resume | planned to the first result past one cut result; `Continue from where you left off.` and the turn finished: PASS |
 | `c3` | `classify` a live source inside `sleep 40` | `ContinuesTurn`, `dropped=Bash`: PASS |
 
-⚠ `rewind_probe apply` WRITES to the transcript it is given: only ever point it at a scratch transcript.
+⚠ The three apply modes WRITE to the transcript they are given: only ever point them at a scratch transcript.
+
+## What a resume does with every end of a conversation (`buried_probe.py`)
+
+The check behind HOOKS.md *Interrupted turns*, situation D: a cut-off turn that Claude Code no longer sees, and where every
+take-back ends. It makes ONE real conversation with the mock (a prompt, a finished shell call, the second request in flight,
+killed), then a copy per shape with rows appended by hand in the form real transcripts hold. For each shape it asks
+`rewind_probe.exe` what a resume would do and what Agentmaster would append, and holds the real `claude.exe` to both:
+
+- **as it is:** the resumed claude sends a request by itself exactly where `classify` says so;
+- **taken back:** after the take-back it goes on, or waits, as the log line promises, and no note of Agentmaster's is in any
+  request.
+
+```bash
+MSYS_NO_PATHCONV=1 python -I tools/interrupt-probe/buried_probe.py 48601 "Q:/tmp/am-bp" "Q:/tmp/am-interrupt-probe/bin/rewind_probe.exe" step
+```
+
+It starts its own mock on the port it is given. A last argument names another `claude.exe` (an older build). `BP_POOL` is the
+number of claudes at a time (default 8, each 300 to 400 MB), `BP_ONLY` runs only the shapes whose name holds one of its texts
+("a;b").
+
+| Group | Shapes | 2.1.355 | 2.1.322 |
+|---|---|---|---|
+| `step` | rows directly on the finished step: Claude Code's lost continuation row alone, with a command, a thinking row, a system row or an attachment under it, twice; a lost question beside it; parallel calls; a command, a `!` line, the filler reply; a skill's text, a picture's note | 22 of 22 | 22 of 22 |
+| `noted` | the same rows on an attachment under the step | 22 of 22 | 22 of 22 |
+| `other` | turns that a prompt, a command or a compaction began; finished turns; a turn whose every continuation is cut, three times in a row | 11 of 11 | 11 of 11 |
+| `stops` | an API error and the user's Esc on the step, on a skill's text, a picture's note, an unmarked meta row, a `!` line's answer (with and without the old caveat), and beside a lost continuation | 16 of 16 | 16 of 16 |
+
+Run on 2026-12-24. A resumed claude that goes on sends its request as soon as its input box shows (0.0 s here); the watch is
+5 s. A group takes one to three minutes.
 
 ## The corpus survey (`interrupt_survey.py`)
 
@@ -82,6 +122,10 @@ examples. It is how the planner's shapes were chosen; a new shape after an updat
 ## When a result changes
 
 - The rewind's walk and verdicts: `PlanInterruptImpl` in `ApiErrorRewind.cpp` (shared parse: `ParseBranch`).
-- What a resume or a fork continues: `ClassifyImpl` (a mirror of Claude Code's `bfo` resume classifier).
+- What a resume or a fork continues: `ClassifyTail` / `ClassifyUserTail` (a mirror of Claude Code's resume classifier), on the
+  list `LoadConversation` builds (a mirror of its loader). `buried_probe.py` prints the shape that moved: "as it is" against
+  "predicted".
+- What hides a cut-off turn, and what closes a row that would come back: `PlanBuriedImpl`, `BuildBuriedTurnLines`.
 - The fork stop watch's timing: `DecideForkTurnStop` and its constants in `AgentMaster/InterruptedTurns.h`.
-- The tests: `TestInterruptedTurns` in `AgentMaster/tests/tests_rewind.cpp`; the record: HOOKS.md *Interrupted turns*.
+- The tests: `TestInterruptedTurns` in `AgentMaster/tests/tests_rewind.cpp` (`TestMeasuredTails` holds the shapes above); the
+  record: HOOKS.md *Interrupted turns*.

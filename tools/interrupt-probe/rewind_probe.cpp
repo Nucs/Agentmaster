@@ -6,9 +6,13 @@
 //
 //   rewind_probe plan <transcript> <sid>      PlanInterruptRewind on the whole file (prints the verdict + the line)
 //   rewind_probe apply <transcript> <sid>     RewindInterruptTail: plan, the holder check, the append (exit 0 = appended)
+//   rewind_probe error-apply <transcript> <sid>    RewindApiErrorTail: the same for a turn that died on an API error
 //   rewind_probe classify <transcript>        ClassifyResumeContinuation on the whole file
+//   rewind_probe buried-plan <transcript> <sid>    PlanBuriedTurn on the whole file (prints the verdict + the lines)
+//   rewind_probe buried-apply <transcript> <sid>   TakeBackBuriedTurn: the app's widening reads, the holder check, the append (exit 0 = appended)
 //
-// ⚠ apply WRITES to the transcript it is given: point it only at a scratch transcript (the probes' CLAUDE_CONFIG_DIR).
+// ⚠ The three apply modes WRITE to the transcript they are given: point them only at a scratch transcript (the probes'
+// CLAUDE_CONFIG_DIR).
 #include "ApiErrorRewind.h"
 
 #include <windows.h>
@@ -73,16 +77,36 @@ static const wchar_t* ContinuationName(ResumeContinuation v)
     return L"?";
 }
 
+// The enumerator's name, for the printout.
+//   v: a buried-turn verdict.
+//   returns: its name, or "?" for a value this probe does not know (a newer planner).
+static const wchar_t* BuriedName(BuriedTurnVerdict v)
+{
+    switch (v)
+    {
+    case BuriedTurnVerdict::NotApplicable:
+        return L"NotApplicable";
+    case BuriedTurnVerdict::TakeBack:
+        return L"TakeBack";
+    case BuriedTurnVerdict::NeedMoreHistory:
+        return L"NeedMoreHistory";
+    case BuriedTurnVerdict::TornTail:
+        return L"TornTail";
+    }
+    return L"?";
+}
+
 // Runs one mode on one transcript.
-//   argv[1]: plan | apply | classify;  argv[2]: the transcript;  argv[3]: the session id (plan, apply).
-//   returns: 0 = done (apply: appended), 1 = apply did not append, 2 = a usage error.
+//   argv[1]: plan | apply | error-apply | classify | buried-plan | buried-apply;  argv[2]: the transcript;  argv[3]: the session
+//            id (all but classify).
+//   returns: 0 = done (the apply modes: appended), 1 = nothing was appended, 2 = a usage error.
 //   Throws nothing on purpose: the planner and the rewind report every failure in their results, and an
 //   allocation failure ends the probe the way any small tool ends.
 int wmain(int argc, wchar_t** argv)
 {
     if (argc < 3)
     {
-        std::fwprintf(stderr, L"usage: rewind_probe plan|apply|classify <transcript> [sid]\n");
+        std::fwprintf(stderr, L"usage: rewind_probe plan|apply|error-apply|classify|buried-plan|buried-apply <transcript> [sid]\n");
         return 2;
     }
     const std::wstring mode = argv[1];
@@ -108,12 +132,40 @@ int wmain(int argc, wchar_t** argv)
         std::wprintf(L"%s\n", DescribeInterruptRewind(r, sid, L"probe").c_str());
         return r.outcome == ApiErrorRewindOutcome::Appended ? 0 : 1;
     }
+    if (mode == L"error-apply")
+    {
+        const auto r = RewindApiErrorTail(path, sid);
+        std::wprintf(L"%s\n", DescribeApiErrorRewind(r, sid, L"probe").c_str());
+        return r.outcome == ApiErrorRewindOutcome::Appended ? 0 : 1;
+    }
     if (mode == L"classify")
     {
         // The whole file again (windowIsWholeFile = true), as above.
         const auto c = ClassifyResumeContinuation(ReadAll(path.c_str()), true);
         std::wprintf(L"verdict=%s tail=%s prompt=%s dropped=%s reason=%s\n", ContinuationName(c.verdict), c.tailKind.c_str(), c.promptText.c_str(), c.droppedTool.c_str(), c.reason.c_str());
         return 0;
+    }
+    if (mode == L"buried-plan")
+    {
+        // Counted uuids and a fixed stamp: this mode only prints what the app would write, the same text at every run.
+        int notes = 0;
+        const auto nextUuid = [&notes] {
+            wchar_t uuid[40]{};
+            swprintf_s(uuid, L"00000000-0000-4000-8000-%012d", ++notes);
+            return std::wstring{ uuid };
+        };
+        const auto p = PlanBuriedTurn(ReadAll(path.c_str()), true, sid, nextUuid, L"2026-12-24T00:00:00.000Z");
+        std::wprintf(L"verdict=%s target=%s then=%s tail=%s dropped=%s closed=%zu continueRows=%zu placeholders=%zu thinking=%zu asides=%zu reason=%s\n",
+                     BuriedName(p.verdict), p.targetUuid.c_str(), ContinuationName(p.resume.verdict), p.resume.tailKind.c_str(), p.resume.droppedTool.c_str(),
+                     p.closedRows, p.continuationRows, p.placeholderRows, p.thinkingRows, p.asideRows, p.reason.c_str());
+        std::printf("lines=%s\n", p.lines.c_str()); // UTF-8 bytes, never through the wide stream
+        return 0;
+    }
+    if (mode == L"buried-apply")
+    {
+        const auto r = TakeBackBuriedTurn(path, sid);
+        std::wprintf(L"%s\n", DescribeBuriedTurn(r, sid, L"probe").c_str());
+        return r.outcome == ApiErrorRewindOutcome::Appended ? 0 : 1;
     }
     std::fwprintf(stderr, L"unknown mode: %s\n", mode.c_str());
     return 2;

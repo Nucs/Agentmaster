@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <fstream>
+#include <functional>
 #include <optional>
 #include <sstream>
 
@@ -921,8 +922,20 @@ namespace
                 InterruptRow("i1", "p1", false),
             });
             const auto p = PlanInterruptRewind(bytes, true, sid);
-            CHECK(p.verdict == InterruptRewindVerdict::WouldNotContinue && p.targetUuid == L"b2" && p.targetKind == L"local command" && p.markerLine.empty(),
-                  "asides: a reply that answered a ! line is never stepped past into the finished turn above (not offered)");
+            CHECK(p.verdict == InterruptRewindVerdict::Rewind && p.targetUuid == L"b2" && p.targetKind == L"local command" && ClassifyResumeContinuation(bytes + p.markerLine + "\n", true).verdict == ResumeContinuation::ContinuesTurn,
+                  "asides: a reply that answered a ! line is never stepped past into the finished turn above; a resume answers the line again");
+            // The older form: under the caveat the model is told not to answer the line, and a resume waits at it.
+            const auto old = Join({
+                UserPrompt("u1", "", "x"),
+                Reply("a1", "u1", "msg_A", "done"),
+                Caveat("v1", "a1"),
+                BashIn("b1", "v1", "npx wrangler login"),
+                BashOut("b2", "b1", "logged in"),
+                Partial("p1", "b2", "msg_B", false),
+                InterruptRow("i1", "p1", false),
+            });
+            const auto q = PlanInterruptRewind(old, true, sid);
+            CHECK(q.verdict == InterruptRewindVerdict::WouldNotContinue && q.targetUuid == L"b2" && q.targetKind == L"local command" && q.markerLine.empty(), "asides: under the old caveat nothing would go on from it (not offered)");
         }
     }
 
@@ -957,12 +970,19 @@ namespace
         const auto compacted = Join({ UserPrompt("u1", "", "x"), ApiError("e1", "u1", "API Error: Overloaded", false), Caveat("c1", "e1"), CommandEcho("k1", "c1", "compact"), CommandOut("o1", "k1", "Compacted") });
         CHECK(PlanApiErrorRewind(compacted, true, sid).verdict == ApiErrorRewindVerdict::NotApplicable, "api-error asides: /compact ends the walk");
 
-        // a response that answered a `!` line: its target is that line, which Claude Code never continues — no question, no restart
-        const auto answered = Join({ UserPrompt("u1", "", "x"), Reply("a1", "u1", "msg_A", "done"), BashIn("b1", "a1", "ls"), BashOut("b2", "b1", "a b"), Partial("p1", "b2", "msg_B", false), ApiError("e1", "p1", "API Error: Connection lost mid-response. The response above may be incomplete.", true) });
+        // a response that answered a `!` line: its target is that line, whose output a resume answers again (2.1.322 and later) ...
+        const std::string cut = "API Error: Connection lost mid-response. The response above may be incomplete.";
+        const auto answered = Join({ UserPrompt("u1", "", "x"), Reply("a1", "u1", "msg_A", "done"), BashIn("b1", "a1", "ls"), BashOut("b2", "b1", "a b"), Partial("p1", "b2", "msg_B", false), ApiError("e1", "p1", cut, true) });
         const auto pa = PlanApiErrorRewind(answered, true, sid);
-        CHECK(pa.verdict == ApiErrorRewindVerdict::Rewind && pa.targetUuid == L"b2" && pa.targetKind == L"local command" && !ApiErrorTakeBackContinues(pa),
-              "api-error asides: a response that answered a ! line lands on that line, which promises no continuation");
-        CHECK(DecideConnectionLostRestartFromPlan(pa, 0, AutoRestartHistory{}).verdict == ConnectionLostPlanVerdict::WouldNotContinue, "api-error asides: ...so the automatic restart does not restart it");
+        CHECK(pa.verdict == ApiErrorRewindVerdict::Rewind && pa.targetUuid == L"b2" && pa.targetKind == L"local command" && ApiErrorTakeBackContinues(pa) &&
+                  ClassifyResumeContinuation(answered + pa.markerLine + "\n", true).verdict == ResumeContinuation::ContinuesTurn,
+              "api-error asides: a response that answered a ! line lands on that line, and a resume answers it again");
+        CHECK(DecideConnectionLostRestartFromPlan(pa, 0, AutoRestartHistory{}).verdict == ConnectionLostPlanVerdict::Restart, "api-error asides: ...so the automatic restart restarts it");
+        // ... but not in the older form, whose caveat tells the model not to answer: no question, no restart
+        const auto caveat = Join({ UserPrompt("u1", "", "x"), Reply("a1", "u1", "msg_A", "done"), Caveat("v1", "a1"), BashIn("b1", "v1", "ls"), BashOut("b2", "b1", "a b"), Partial("p1", "b2", "msg_B", false), ApiError("e1", "p1", cut, true) });
+        const auto pc = PlanApiErrorRewind(caveat, true, sid);
+        CHECK(pc.verdict == ApiErrorRewindVerdict::Rewind && pc.targetUuid == L"b2" && !ApiErrorTakeBackContinues(pc) && DecideConnectionLostRestartFromPlan(pc, 0, AutoRestartHistory{}).verdict == ConnectionLostPlanVerdict::WouldNotContinue,
+              "api-error asides: under the old caveat the line promises no continuation, and the automatic restart leaves it alone");
     }
 
     void TestResumeClassifier()
@@ -996,7 +1016,8 @@ namespace
             const auto ct = ClassifyResumeContinuation(thinking, true);
             CHECK(ct.verdict == ResumeContinuation::ResendsPrompt && ct.droppedTool == L"Edit" && ct.promptText == L"think first", "classify: a call's orphan thinking goes with it, and the prompt is resent");
             const auto text = Join({ UserPrompt("u1", "", "x"), Partial("p1", "u1", "msg_1", false), ToolCall("a1", "p1", "msg_1", "toolu_1", "Bash") });
-            CHECK(ClassifyResumeContinuation(text, true).verdict == ResumeContinuation::None, "classify: a reply's text above a dropped call ends the turn");
+            const auto cx = ClassifyResumeContinuation(text, true);
+            CHECK(cx.verdict == ResumeContinuation::ResendsPrompt && cx.droppedTool == L"Bash", "classify: a dropped call takes its own response's text with it, and the prompt is resent");
         }
         // finished turns
         {
@@ -1037,6 +1058,476 @@ namespace
             midWrite += "{\"parentUuid\":\"r1\",\"isSidechain\":false,\"type\":\"assist";
             CHECK(ClassifyResumeContinuation(midWrite, true).verdict == ResumeContinuation::ContinuesTurn, "classify: a partial last line is ignored");
             CHECK(ClassifyResumeContinuation({}, true).verdict == ResumeContinuation::None, "classify: an empty transcript");
+        }
+    }
+
+    // ===== THE BURIED TURN (ApiErrorRewind.h; HOOKS.md "Interrupted turns", situation D) =====
+    //
+    // The shapes are those of the three sessions a day of four unclean Windows restarts left waiting (6c43a7ab, a758e315 and
+    // d2d131c7: 2026-12-24, Claude Code 2.1.355) and of the probe that measured what 2.1.322 and 2.1.355 do with each tail
+    // (tools/interrupt-probe/buried_probe.py), with dummy text.
+    constexpr const wchar_t* kWideSid = L"5e551011-0000-4000-8000-000000000001"; // kSid, for the planners
+    constexpr const wchar_t* kNoteStamp = L"2026-12-24T18:53:44.130Z";
+    // The question tool whose open dialog all three sessions lost (its row is written only once it is answered or cut).
+    constexpr const char* kQuestionTool = "mcp__ask-user-html-question__AskUserHtmlQuestion";
+
+    // A uuid source for the planner's notes: ...d001, ...d002, ... so that every line it writes can be checked member for member.
+    std::function<std::wstring()> CountedUuids()
+    {
+        return [n = 0xd000]() mutable {
+            wchar_t uuid[40]{};
+            swprintf_s(uuid, L"b0e1f2a3-0000-4000-8000-%012x", static_cast<unsigned>(++n));
+            return std::wstring{ uuid };
+        };
+    }
+
+    // Claude Code's own continuation row, with the members 2.1.355 gives it (a note copies its session facts from such a row).
+    std::string Continued(const std::string& uuid, const std::string& parent, const std::string& text = "Continue from where you left off.")
+    {
+        return "{\"parentUuid\":" + Parent(parent) + ",\"isSidechain\":false,\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":" + Q(text) +
+               "}]},\"isMeta\":true,\"rowSource\":\"harness\",\"uuid\":" + Q(uuid) +
+               ",\"timestamp\":\"2026-12-24T16:45:53.000Z\",\"turnPosition\":{\"promptIndex\":3,\"turnIndex\":7},\"userType\":\"external\",\"entrypoint\":\"cli\",\"cwd\":\"K:\\\\source\\\\\xD7\x90\xD7\x91\",\"sessionId\":" + Q(kSid) +
+               ",\"version\":\"2.1.355\",\"gitBranch\":\"main\",\"slug\":\"quiet-river\"}";
+    }
+
+    // Claude Code's filler reply of a resume that had nothing to answer.
+    std::string NoResponse(const std::string& uuid, const std::string& parent)
+    {
+        return "{\"parentUuid\":" + Parent(parent) + ",\"isSidechain\":false,\"type\":\"assistant\",\"message\":{\"id\":\"f1113701\",\"model\":\"<synthetic>\",\"role\":\"assistant\",\"stop_reason\":\"stop_sequence\",\"stop_sequence\":\"\",\"type\":\"message\",\"content\":[{\"type\":\"text\",\"text\":\"No response requested.\"}]}" +
+               Common(uuid, "2026-12-24T16:45:54.000Z") + "}";
+    }
+
+    // The line 2.1.35x keeps beside a request: the request's last message, so it repeats the continuation's words, and it can be
+    // larger than the planners' first window (280,828 bytes in d2d131c7).
+    std::string RequestBlob(size_t bytes)
+    {
+        return std::string{ "{\"type\":\"api-request-blob\",\"sessionId\":\"" } + kSid + "\",\"hash\":\"00ff\",\"message\":{\"role\":\"user\",\"content\":[{\"tool_use_id\":\"toolu_1\",\"type\":\"tool_result\",\"content\":\"" + std::string(bytes, 'x') +
+               "\"},{\"type\":\"text\",\"text\":\"Continue from where you left off.\"}]}}";
+    }
+
+    // The text a skill added to its turn, under the Skill call's result, and the note under a picture Claude read: meta rows that
+    // Claude Code marks as part of the turn they stand in (2.1.35x). `marks` holds the members that do it.
+    std::string CompanionRow(const std::string& uuid, const std::string& parent, const std::string& text, const std::string& marks)
+    {
+        return "{\"parentUuid\":" + Parent(parent) + ",\"isSidechain\":false,\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":" + Q(text) + "}]},\"isMeta\":true" + marks +
+               Common(uuid, "2026-12-24T16:44:00.000Z") + "}";
+    }
+    std::string SkillText(const std::string& uuid, const std::string& parent)
+    {
+        return CompanionRow(uuid, parent, "Base directory for this skill: x", ",\"turnCompanion\":true,\"sourceToolUseID\":\"toolu_s\"");
+    }
+    std::string ImageNote(const std::string& uuid, const std::string& parent)
+    {
+        return CompanionRow(uuid, parent, "[Image: original 735x2400, displayed at 612x2000.]", ",\"turnCompanion\":true");
+    }
+
+    // The summary a compaction starts the conversation again with.
+    std::string CompactSummary(const std::string& uuid, const std::string& parent)
+    {
+        return "{\"parentUuid\":" + Parent(parent) + ",\"isSidechain\":false,\"type\":\"user\",\"isCompactSummary\":true,\"message\":{\"role\":\"user\",\"content\":\"This session is being continued from a previous conversation.\"}" +
+               Common(uuid, "2026-12-24T16:44:00.000Z") + "}";
+    }
+
+    // The system row that marks where a compaction cut the conversation, and an old build's progress row.
+    std::string CompactBoundary(const std::string& uuid, const std::string& parent)
+    {
+        return "{\"parentUuid\":" + Parent(parent) + ",\"isSidechain\":false,\"type\":\"system\",\"subtype\":\"compact_boundary\",\"content\":\"Conversation compacted\"" + Common(uuid, "2026-12-24T16:44:00.000Z") + "}";
+    }
+    std::string ProgressRow(const std::string& uuid, const std::string& parent)
+    {
+        return "{\"parentUuid\":" + Parent(parent) + ",\"isSidechain\":false,\"type\":\"progress\",\"data\":{\"type\":\"hook_progress\"}" + Common(uuid, "2026-12-24T16:44:00.000Z") + "}";
+    }
+
+    // A tool result whose denial ended the turn (toolDenialEndsTurn): Claude Code never goes on from its batch.
+    std::string DenialThatEndsTheTurn(const std::string& uuid, const std::string& parent, const std::string& toolId)
+    {
+        return "{\"parentUuid\":" + Parent(parent) + ",\"isSidechain\":false,\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"content\":\"no\",\"tool_use_id\":" + Q(toolId) +
+               "}]},\"toolUseResult\":{\"stdout\":\"no\"},\"toolDenialEndsTurn\":true" + Common(uuid, "2026-12-24T16:44:00.000Z") + "}";
+    }
+
+    // A system/informational row, the kind of the take-back's notes (the planner's own are checked against the exact text elsewhere).
+    std::string SystemNote(const std::string& uuid, const std::string& parent)
+    {
+        return "{\"parentUuid\":" + Parent(parent) + ",\"isSidechain\":false,\"type\":\"system\",\"subtype\":\"informational\",\"content\":\"a note\",\"isMeta\":false,\"level\":\"info\"" + Common(uuid, "2026-12-24T16:40:00.000Z") + "}";
+    }
+
+    // 6c43a7ab: a finished step, the file-change notes of the next request, and the continuation the app's end cut while Claude's
+    // question was on the screen.
+    std::string BuriedUnderNotes()
+    {
+        return Join({
+            UserPrompt("u0000001", "", "add the component coverage"),
+            ToolCall("a0000001", "u0000001", "msg_1", "toolu_1", "Edit"),
+            ToolResult("r0000001", "a0000001", "toolu_1", "updated"),
+            Attachment("g0000001", "r0000001", "edited_text_file"),
+            Attachment("g0000002", "g0000001", "edited_text_file"),
+            RequestBlob(2400),
+            FileHistorySnapshot(),
+            Continued("c0000001", "g0000002"),
+            LastPrompt("c0000001", "add the component coverage"),
+            CostState(),
+        });
+    }
+
+    // a758e315: the question's own row was written this time; it hangs BESIDE the continuation, from the same note.
+    std::string BuriedBesideLostCall()
+    {
+        return Join({
+            UserPrompt("u0000001", "", "deep dive"),
+            ToolCall("a0000001", "u0000001", "msg_1", "toolu_1", "Edit"),
+            ToolResult("r0000001", "a0000001", "toolu_1", "updated"),
+            Attachment("g0000001", "r0000001", "edited_text_file"),
+            ToolCall("q0000001", "g0000001", "msg_2", "toolu_2", kQuestionTool),
+            Continued("c0000001", "g0000001"),
+            RequestBlob(1100),
+            LastPrompt("c0000001", "deep dive"),
+            CostState(),
+        });
+    }
+
+    // d2d131c7: the question and the sentence before it hang beside the continuation, and one request line fills more than the
+    // planners' first window.
+    std::string BuriedBehindBigLine()
+    {
+        return Join({
+            UserPrompt("u0000001", "", "the article series"),
+            ToolCall("a0000001", "u0000001", "msg_1", "toolu_1", "Write"),
+            ToolResult("r0000001", "a0000001", "toolu_1", "written"),
+            Partial("p0000001", "r0000001", "msg_2", false),
+            ToolCall("q0000001", "p0000001", "msg_2", "toolu_2", kQuestionTool),
+            LastPrompt("q0000001", "the article series"),
+            Continued("c0000001", "r0000001"),
+            RequestBlob(280 * 1024),
+            LastPrompt("c0000001", "the article series"),
+            CostState(),
+        });
+    }
+
+    // What the real claude.exe did with one tail, and what the planner must make of it.
+    struct MeasuredTail
+    {
+        const char* name;
+        std::string bytes;
+        ResumeContinuation verdict; // None = the resumed claude WAITED; the other two = it went on (a request was seen)
+        const wchar_t* target; // the message the take-back points back at; nullptr = nothing to take back here
+        size_t closed{ 0 }; // how many rows get the two notes
+    };
+
+    // The shapes over a finished step that hang from the row `at`: the step's result `r1`, or an attachment under it. A row's own
+    // name says nothing about where it hangs, so the same table is asked twice. `base` holds everything down to `at`.
+    std::vector<MeasuredTail> TailsUnder(const std::string& base, const std::string& at)
+    {
+        const std::string cut = "API Error: Server error mid-response. The response above may be incomplete.";
+        const auto model = [](const std::string& parent) {
+            return Join({ Caveat("v1", parent), CommandEcho("k1", "v1", "model"), CommandOut("o1", "k1", "Kept model as Opus"), LastPrompt("o1") });
+        };
+        return {
+            // ---- API errors: the walk goes past one, and past a response that had only been thinking
+            { "an error before any output", base + Join({ ApiError("e1", at, "API Error: Connection error.", false), LastPrompt("e1") }), ResumeContinuation::ContinuesTurn, nullptr },
+            { "thinking, then the error", base + Join({ Partial("t1", at, "msg_B", true), ApiError("e1", "t1", cut, true), LastPrompt("e1") }), ResumeContinuation::ContinuesTurn, nullptr },
+            { "thinking, the error, its turn_duration", base + Join({ Partial("t1", at, "msg_B", true), ApiError("e1", "t1", cut, true), TurnDuration("w1", "e1"), LastPrompt("w1") }), ResumeContinuation::ContinuesTurn, nullptr },
+            { "thinking and text, then the error", base + Join({ Partial("t1", at, "msg_B", true), Partial("p1", "t1", "msg_B", false), ApiError("e1", "p1", cut, true), LastPrompt("e1") }), ResumeContinuation::None, nullptr },
+            // ---- Claude Code's own continuation row, a dead end the loader puts back
+            { "the continuation", base + Join({ Continued("c1", at), LastPrompt("c1") }), ResumeContinuation::None, L"r1", 1 },
+            { "the continuation, a system row", base + Join({ Continued("c1", at), TurnDuration("w1", "c1"), LastPrompt("w1") }), ResumeContinuation::None, L"r1", 1 },
+            // Under an attachment the two keep each other out (it has two rows below it then), so only the one gone past is closed.
+            { "two continuations side by side", base + Join({ Continued("c1", at), Continued("c2", at), LastPrompt("c2") }), ResumeContinuation::None, L"r1", at == "r1" ? size_t{ 2 } : size_t{ 1 } },
+            { "a rewind's line over the continuation", base + Join({ Continued("c1", at), LastPrompt("c1"), LastPrompt(at, "x", true) }), ResumeContinuation::None, L"r1", 1 },
+            { "an error taken back, the continuation", base + Join({ Partial("t1", at, "msg_B", true), ApiError("e1", "t1", cut, true), LastPrompt("e1"), LastPrompt("r1", "x", true), Continued("c1", at), LastPrompt("c1") }), ResumeContinuation::None, L"r1", 1 },
+            { "the lost question beside the continuation", base + Join({ ToolCall("q1", at, "msg_Q", "toolu_q", kQuestionTool), Continued("c1", at), LastPrompt("c1") }), ResumeContinuation::None, L"r1", 1 },
+            { "a sentence and the lost question beside it", base + Join({ Partial("p1", at, "msg_Q", false), ToolCall("q1", "p1", "msg_Q", "toolu_q", kQuestionTool), Continued("c1", at), LastPrompt("c1") }), ResumeContinuation::None, L"r1", 1 },
+            { "one of two parallel calls lost, the continuation",
+              base + Join({ ToolCall("a2", at, "msg_K", "toolu_k1", "Bash"), ToolCall("a3", "a2", "msg_K", "toolu_k2", "Bash"), ToolResult("r2", "a2", "toolu_k1"), Continued("c1", "r2"), LastPrompt("c1") }), ResumeContinuation::None, L"r2", 1 },
+            // ---- ...and where something hangs from it that is no dead end, the loader leaves it out by itself
+            { "the continuation, thinking", base + Join({ Continued("c1", at), Partial("t1", "c1", "msg_B", true), LastPrompt("t1") }), ResumeContinuation::None, L"r1", 0 },
+            { "the continuation, /model", base + Join({ Continued("c1", at) }) + model("c1"), ResumeContinuation::None, L"r1", 0 },
+            { "the continuation, an attachment", base + Join({ Continued("c1", at), Attachment("g1", "c1", "date"), LastPrompt("g1") }), ResumeContinuation::ContinuesTurn, nullptr },
+            { "the continuation, an attachment, the continuation", base + Join({ Continued("c1", at), Attachment("g1", "c1", "date"), Continued("c2", "g1"), LastPrompt("c2") }), ResumeContinuation::None, L"c1", 1 },
+            { "the continuation, a call without a result", base + Join({ Continued("c1", at), ToolCall("a2", "c1", "msg_B", "toolu_2", "Bash"), LastPrompt("a2") }), ResumeContinuation::ContinuesTurn, nullptr },
+            // ---- the other planners' ends stay theirs
+            { "the continuation, an API error", base + Join({ Continued("c1", at), ApiError("e1", "c1", "API Error: Connection error.", false), LastPrompt("e1") }), ResumeContinuation::None, nullptr },
+            { "the continuation, thinking, an API error", base + Join({ Continued("c1", at), Partial("t1", "c1", "msg_B", true), ApiError("e1", "t1", cut, true), LastPrompt("e1") }), ResumeContinuation::None, nullptr },
+            { "the continuation, the user's Esc", base + Join({ Continued("c1", at), InterruptRow("i1", "c1", false), LastPrompt("i1") }), ResumeContinuation::None, nullptr },
+            // ---- a response that was cut
+            { "thinking alone", base + Join({ Partial("t1", at, "msg_B", true), LastPrompt("t1") }), ResumeContinuation::ContinuesTurn, nullptr },
+            { "text alone", base + Join({ Partial("p1", at, "msg_B", false), LastPrompt("p1") }), ResumeContinuation::None, nullptr },
+            { "text and a call of one response", base + Join({ Partial("p1", at, "msg_B", false), ToolCall("a2", "p1", "msg_B", "toolu_2", "Bash"), LastPrompt("a2") }), ResumeContinuation::ContinuesTurn, nullptr },
+            { "a reply, a call of another response", base + Join({ Partial("p1", at, "msg_B", false), ToolCall("a2", "p1", "msg_C", "toolu_2", "Bash"), LastPrompt("a2") }), ResumeContinuation::None, nullptr },
+            // ---- a skill's text and the note under a picture are judged by the result they belong to; any other meta row is an end
+            { "a skill's text", base + Join({ SkillText("m1", at), LastPrompt("m1") }), ResumeContinuation::ContinuesTurn, nullptr },
+            { "a skill's text, the continuation", base + Join({ SkillText("m1", at), Continued("c1", "m1"), LastPrompt("c1") }), ResumeContinuation::None, L"m1", 1 },
+            { "a picture's note", base + Join({ ImageNote("m1", at), LastPrompt("m1") }), ResumeContinuation::ContinuesTurn, nullptr },
+            { "a picture's note, the continuation", base + Join({ ImageNote("m1", at), Continued("c1", "m1"), LastPrompt("c1") }), ResumeContinuation::None, L"m1", 1 },
+            { "a rewind's line at a picture's note over the continuation", base + Join({ ImageNote("m1", at), Continued("c1", "m1"), LastPrompt("c1"), LastPrompt("m1", "x", true) }), ResumeContinuation::None, L"m1", 1 },
+            { "another meta row", base + Join({ MetaUser("m1", at, "Some meta text."), LastPrompt("m1") }), ResumeContinuation::None, nullptr },
+            // ---- what the user ran over a cut-off turn
+            { "/model", base + model(at), ResumeContinuation::None, L"r1", 0 },
+            { "the placeholder, /model", base + Join({ NoResponse("h1", at) }) + model("h1"), ResumeContinuation::None, L"r1", 0 },
+            { "a ! line", base + Join({ BashIn("b1", at, "git status"), BashOut("b2", "b1", "clean"), LastPrompt("b2") }), ResumeContinuation::ContinuesTurn, nullptr },
+            { "the continuation, a ! line", base + Join({ Continued("c1", at), BashIn("b1", "c1", "git status"), BashOut("b2", "b1", "clean"), LastPrompt("b2") }), ResumeContinuation::ContinuesTurn, nullptr },
+            { "a ! line under the old caveat", base + Join({ Caveat("v1", at), BashIn("b1", "v1", "git status"), BashOut("b2", "b1", "clean"), LastPrompt("b2") }), ResumeContinuation::None, L"r1", 0 },
+            { "a ! line without its output", base + Join({ BashIn("b1", at, "git status"), LastPrompt("b1") }), ResumeContinuation::None, L"r1", 0 },
+        };
+    }
+
+    // Turns that a prompt or a command began over a finished reply, and the finished reply itself.
+    std::vector<MeasuredTail> TailsOverAReply(const std::string& done)
+    {
+        const std::string cut = "API Error: Server error mid-response. The response above may be incomplete.";
+        const std::string echo = UserString("k1", "d1", "<command-message>x</command-message>\\n<command-name>/x</command-name>");
+        const std::string asks = "Do the thing the command asks for.";
+        return {
+            { "a finished reply, the continuation", done + Join({ Continued("c1", "d1"), LastPrompt("c1") }), ResumeContinuation::None, nullptr },
+            { "a prompt, the continuation", done + Join({ UserPrompt("u2", "d1", "second"), Continued("c1", "u2"), LastPrompt("c1") }), ResumeContinuation::None, L"u2", 1 },
+            { "a prompt, an attachment, the continuation", done + Join({ UserPrompt("u2", "d1", "second"), Attachment("g1", "u2", "edited_text_file"), Continued("c1", "g1"), LastPrompt("c1") }), ResumeContinuation::None, L"u2", 1 },
+            { "a prompt, an error before any output", done + Join({ UserPrompt("u2", "d1", "second"), ApiError("e1", "u2", "API Error: Connection error.", false), LastPrompt("e1") }), ResumeContinuation::ContinuesTurn, nullptr },
+            { "a prompt, thinking, the error", done + Join({ UserPrompt("u2", "d1", "second"), Partial("t1", "u2", "msg_B", true), ApiError("e1", "t1", cut, true), LastPrompt("e1") }), ResumeContinuation::ContinuesTurn, nullptr },
+            { "a prompt, thinking", done + Join({ UserPrompt("u2", "d1", "second"), Partial("t1", "u2", "msg_B", true), LastPrompt("t1") }), ResumeContinuation::ResendsPrompt, nullptr },
+            { "a prompt, text, the error", done + Join({ UserPrompt("u2", "d1", "second"), Partial("p1", "u2", "msg_B", false), ApiError("e1", "p1", cut, true), LastPrompt("e1") }), ResumeContinuation::None, nullptr },
+            { "a ! line after a finished reply", done + Join({ BashIn("b1", "d1", "git status"), BashOut("b2", "b1", "clean"), LastPrompt("b2") }), ResumeContinuation::ContinuesTurn, nullptr },
+            { "a finished reply, a picture's note", done + Join({ ImageNote("m1", "d1"), LastPrompt("m1") }), ResumeContinuation::None, nullptr },
+            // ---- a picture pasted into the prompt: its note belongs to the prompt
+            { "a prompt with a picture", done + Join({ UserPrompt("u2", "d1", "second"), ImageNote("m1", "u2"), LastPrompt("m1") }), ResumeContinuation::ContinuesTurn, nullptr },
+            { "a prompt with a picture, the continuation", done + Join({ UserPrompt("u2", "d1", "second"), ImageNote("m1", "u2"), Continued("c1", "m1"), LastPrompt("c1") }), ResumeContinuation::None, L"m1", 1 },
+            // ---- the text a command became: only a lost call says that the turn was at work
+            { "a command's text", done + Join({ echo, MetaUser("m1", "k1", asks), LastPrompt("m1") }), ResumeContinuation::None, nullptr },
+            { "a command's text, a call without a result", done + Join({ echo, MetaUser("m1", "k1", asks), ToolCall("a2", "m1", "msg_B", "toolu_2", "Bash") }), ResumeContinuation::ContinuesTurn, nullptr },
+            { "a command's text, a lost call, the continuation", done + Join({ echo, MetaUser("m1", "k1", asks), ToolCall("a2", "m1", "msg_B", "toolu_2", "Bash"), Continued("c1", "m1"), LastPrompt("c1") }), ResumeContinuation::None, L"a2", 1 },
+            { "a compaction summary, a lost call, the continuation", done + Join({ CompactSummary("s1", "d1"), ToolCall("a2", "s1", "msg_B", "toolu_2", "Bash"), Continued("c1", "s1"), LastPrompt("c1") }), ResumeContinuation::None, L"a2", 1 },
+        };
+    }
+
+    // Every tail the probe resumed on 2.1.322 and 2.1.355 (2026-12-24; the switch on, a scripted model): both builds agreed on each.
+    // The classifier must predict it, and wherever a cut-off turn waits hidden the planner must point back at the message the turn went
+    // on from and close exactly the rows it was measured with.
+    void TestMeasuredTails()
+    {
+        // A finished step under a prompt, then the rows of the case; every exit names its own leaf, as a leaving claude does.
+        const std::string step = Join({ UserPrompt("u1", "", "x"), ToolUse("a1", "u1", "msg_A", "toolu_1"), ToolResult("r1", "a1", "toolu_1") });
+        const auto check = [](const std::vector<MeasuredTail>& tails, const std::string& where) {
+            for (const auto& t : tails)
+            {
+                const std::string name = " - " + std::string{ t.name } + where;
+                CHECK(ClassifyResumeContinuation(t.bytes, true).verdict == t.verdict, ("measured: Claude Code's own resume" + name).c_str());
+                const auto p = PlanBuriedTurn(t.bytes, true, kWideSid, CountedUuids(), kNoteStamp);
+                const bool takesBack = p.verdict == BuriedTurnVerdict::TakeBack;
+                CHECK(takesBack == (t.target != nullptr) && (!t.target || (p.targetUuid == t.target && p.closedRows == t.closed)), ("measured: the take-back" + name).c_str());
+                if (takesBack)
+                {
+                    // With the lines in the file the tail is one Claude Code goes on from, and there is nothing left to take back.
+                    const auto after = t.bytes + p.lines + "\n";
+                    const auto then = ClassifyResumeContinuation(after, true);
+                    CHECK((then.verdict == ResumeContinuation::ContinuesTurn || then.verdict == ResumeContinuation::ResendsPrompt) && then.verdict == p.resume.verdict && then.tailKind == p.resume.tailKind,
+                          ("measured: the lines make it go on" + name).c_str());
+                    CHECK(PlanBuriedTurn(after, true, kWideSid, CountedUuids(), kNoteStamp).verdict == BuriedTurnVerdict::NotApplicable, ("measured: taken back once" + name).c_str());
+                }
+            }
+        };
+        check(TailsUnder(step, "r1"), ", under the step");
+        check(TailsUnder(step + Join({ Attachment("g0", "r1", "edited_text_file") }), "g0"), ", under an attachment");
+        check(TailsOverAReply(step + Join({ Reply("d1", "r1", "msg_D", "All done.") })), "");
+    }
+
+    // The conversation Claude Code's loader builds, where it is not the chain of parents (ApiErrorRewind.cpp's LoadConversation): the
+    // rule that made a lost continuation come back whatever a last-prompt line named.
+    void TestLoadedConversation()
+    {
+        const auto step = Join({ UserPrompt("u1", "", "x"), ToolUse("a1", "u1", "msg_A", "toolu_1"), ToolResult("r1", "a1", "toolu_1") });
+        const auto verdict = [](const std::string& bytes) { return ClassifyResumeContinuation(bytes, true).verdict; };
+        const auto lostUnderStep = step + Join({ Continued("c1", "r1"), LastPrompt("c1") });
+        // The marker alone: explicit or plain, the dead end is put back at the end (6c43a7ab, d2d131c7; both builds).
+        CHECK(verdict(lostUnderStep + Join({ LastPrompt("r1", "x", true) })) == ResumeContinuation::None, "loader: a rewind's line at the finished step does not free the turn, the lost row comes back");
+        // One row below it is not enough, two are.
+        CHECK(verdict(lostUnderStep + Join({ SystemNote("n1", "c1"), LastPrompt("r1", "x", true) })) == ResumeContinuation::None, "loader: with one note under it the lost row still comes back");
+        CHECK(verdict(lostUnderStep + Join({ SystemNote("n1", "c1"), SystemNote("n2", "c1"), LastPrompt("r1", "x", true) })) == ResumeContinuation::ContinuesTurn, "loader: with two notes under it the lost row stays out");
+        // Two notes do nothing where they do not hang from the lost row itself.
+        CHECK(verdict(lostUnderStep + Join({ SystemNote("n1", "r1"), SystemNote("n2", "r1"), LastPrompt("r1", "x", true) })) == ResumeContinuation::None, "loader: notes beside the lost row do not close it");
+        // Only a response that called a tool brings such rows back: under a finished reply the reply stays the end.
+        CHECK(ClassifyResumeContinuation(Join({ UserPrompt("u1", "", "x"), Reply("d1", "u1", "msg_D", "All done."), Continued("c1", "d1"), LastPrompt("c1"), LastPrompt("d1", "x", true) }), true).tailKind == L"reply", "loader: under a reply without a call nothing comes back");
+        // Below a prompt there is no response to bring it back.
+        CHECK(verdict(Join({ UserPrompt("u1", "", "x"), Continued("c1", "u1"), LastPrompt("c1"), LastPrompt("u1", "x", true) })) == ResumeContinuation::ResendsPrompt, "loader: under a prompt nothing comes back");
+        // A lost row under an EARLIER step comes back in its place, not at the end.
+        CHECK(verdict(step + Join({ Continued("c1", "r1"), ToolUse("a2", "r1", "msg_B", "toolu_2"), ToolResult("r2", "a2", "toolu_2"), LastPrompt("r2") })) == ResumeContinuation::ContinuesTurn, "loader: a lost row under an earlier step does not reach the end");
+        // An attachment that hangs beside the lost row comes back too; written after it, it is the end, and an attachment's end goes on.
+        CHECK(verdict(step + Join({ Continued("c1", "r1"), Attachment("g1", "r1", "date"), LastPrompt("r1", "x", true) })) == ResumeContinuation::ContinuesTurn, "loader: an attachment put back after the lost row is the end of the conversation");
+        // A compaction boundary is no side row: what hangs above it is a dead end no longer.
+        CHECK(verdict(step + Join({ Continued("c1", "r1"), CompactBoundary("x1", "c1"), LastPrompt("r1", "x", true) })) == ResumeContinuation::ContinuesTurn, "loader: a compaction boundary below the lost row keeps it out");
+        // `progress` rows are dropped, and what hangs below them hangs one higher.
+        CHECK(verdict(step + Join({ ProgressRow("z1", "r1"), Continued("c1", "z1"), LastPrompt("r1", "x", true) })) == ResumeContinuation::None, "loader: a lost row under a progress row is one under the step");
+        // Calls made in parallel: the first call's result hangs from the first call's row, off the second one's branch.
+        const auto parallel = [](const std::string& first) {
+            return Join({ UserPrompt("u1", "", "x"), ToolCall("a1", "u1", "msg_A", "toolu_1", "Bash"), ToolCall("a2", "a1", "msg_A", "toolu_2", "Bash"), first, ToolResult("r2", "a2", "toolu_2") });
+        };
+        CHECK(verdict(parallel(ToolResult("r1", "a1", "toolu_1"))) == ResumeContinuation::ContinuesTurn, "loader: two finished parallel calls go on");
+        CHECK(verdict(parallel(DenialThatEndsTheTurn("r1", "a1", "toolu_1"))) == ResumeContinuation::None, "loader: a parallel call whose denial ended the turn ends it, though it is not on the last result's branch");
+        // The bytes read begin below the call: what else hangs from its response is unknown, so nothing may be promised.
+        const auto cutWindow = "cut line\n" + Join({ ToolResult("r1", "a1", "toolu_1") });
+        CHECK(ClassifyResumeContinuation(cutWindow, false).verdict == ResumeContinuation::NeedMoreHistory, "loader: a window without the last result's call asks for more");
+        CHECK(ClassifyResumeContinuation("cut line\n" + Join({ UserPrompt("u2", "gone", "y") }), false).verdict == ResumeContinuation::ResendsPrompt, "loader: a prompt needs no more than itself");
+    }
+
+    void TestBuriedTurnPlanner()
+    {
+        const std::wstring sid = kWideSid;
+        const auto plan = [&](const std::string& bytes, bool whole = true) { return PlanBuriedTurn(bytes, whole, sid, CountedUuids(), kNoteStamp); };
+        const auto linesOf = [](const std::string& text) {
+            std::vector<std::string> lines;
+            for (size_t at = 0; at <= text.size();)
+            {
+                const size_t nl = std::min<size_t>(text.find('\n', at), text.size());
+                lines.push_back(text.substr(at, nl - at));
+                at = nl + 1;
+            }
+            return lines;
+        };
+
+        // 6c43a7ab: the lost row is closed, the file-change notes stay with the step; all three lines, member for member
+        {
+            const auto p = plan(BuriedUnderNotes());
+            CHECK(p.verdict == BuriedTurnVerdict::TakeBack && p.targetUuid == L"r0000001" && p.closedRows == 1, "buried: the conversation is pointed back at the finished step, and the lost continuation is closed");
+            CHECK(p.continuationRows == 1 && p.continuationTimestamp == L"2026-12-24T16:45:53.000Z" && p.asideRows == 0 && p.asides.empty() && p.thinkingRows == 0 && p.placeholderRows == 0 && p.reason.empty(),
+                  "buried: one continuation row hid the turn, and the plan says when it was written");
+            CHECK(p.resume.verdict == ResumeContinuation::ContinuesTurn && p.resume.tailKind == L"tool result" && p.resume.droppedTool.empty(), "buried: the turn goes on from the finished step");
+            const auto lines = linesOf(p.lines);
+            CHECK(lines.size() == 3 && p.lines.back() != '\n', "buried: two notes and the marker, one break between two lines, none at the end");
+            const auto note = [](const std::string& text, const std::string& uuid) {
+                return "{\"parentUuid\":\"c0000001\",\"isSidechain\":false,\"type\":\"system\",\"subtype\":\"informational\",\"content\":\"" + text + "\",\"isMeta\":false,"
+                       "\"timestamp\":\"2026-12-24T18:53:44.130Z\",\"uuid\":\"" + uuid + "\",\"level\":\"info\",\"userType\":\"external\",\"entrypoint\":\"cli\",\"cwd\":\"K:\\\\source\\\\\xD7\x90\xD7\x91\",\"sessionId\":\"" +
+                       std::string{ kSid } + "\",\"version\":\"2.1.355\",\"gitBranch\":\"main\",\"slug\":\"quiet-river\"}";
+            };
+            CHECK(lines.size() == 3 && lines[0] == note("Agentmaster: nothing had answered the row above when the turn was taken up again from the step before it.", "b0e1f2a3-0000-4000-8000-00000000d001") &&
+                      lines[1] == note("Agentmaster: this second note keeps Claude Code from putting that row back at the end of the conversation.", "b0e1f2a3-0000-4000-8000-00000000d002"),
+                  "buried: both notes are system/informational rows under the lost row, with its session facts (a non-ASCII folder intact) and a uuid each");
+            CHECK(lines.size() == 3 && lines[2] == "{\"type\":\"last-prompt\",\"lastPrompt\":\"add the component coverage\",\"leafUuid\":\"r0000001\",\"explicit\":true,\"sessionId\":\"" + std::string{ kSid } + "\"}",
+                  "buried: the marker is the older rewinds' line (explicit, not rewound), written last");
+            // Without the second note the lost row would come back: the mirror has to know that, or a weaker take-back would pass here.
+            CHECK(lines.size() == 3 && ClassifyResumeContinuation(BuriedUnderNotes() + lines[0] + "\n" + lines[2] + "\n", true).verdict == ResumeContinuation::None && ClassifyResumeContinuation(BuriedUnderNotes() + lines[2] + "\n", true).verdict == ResumeContinuation::None,
+                  "buried: neither the marker alone nor one note frees 6c43a7ab's turn");
+        }
+        // a758e315: the lost question hangs beside the continuation, from a row the turn goes on from
+        {
+            const auto p = plan(BuriedBesideLostCall());
+            CHECK(p.verdict == BuriedTurnVerdict::TakeBack && p.targetUuid == L"r0000001" && p.closedRows == 1 && p.resume.tailKind == L"tool result" && p.resume.droppedTool.empty(),
+                  "buried: a lost call beside the continuation changes nothing when the row above them is enough");
+        }
+        // e1aada0a and 6efb4353: weeks-old cut-off turns that a /reload-plugins, typed over them, kept from going on (its output is a
+        // system row in this Claude Code); in the first one a resume had put its filler reply there before
+        {
+            const auto step = Join({ UserPrompt("u1", "", "x"), ToolUse("a1", "u1", "m1", "toolu_1"), ToolResult("r1", "a1", "toolu_1") });
+            const auto reload = [](const std::string& over) { return Join({ Caveat("v1", over), CommandEcho("k1", "v1", "reload-plugins"), SystemLocalCommand("s1", "k1", "<local-command-stdout>Reloaded</local-command-stdout>"), LastPrompt("k1") }); };
+            const auto alone = plan(step + Join({ Attachment("g1", "r1", "edited_text_file") }) + reload("g1"));
+            CHECK(alone.verdict == BuriedTurnVerdict::TakeBack && alone.targetUuid == L"r1" && alone.closedRows == 0 && alone.asides == std::vector<std::wstring>{ L"/reload-plugins" } && alone.resume.verdict == ResumeContinuation::ContinuesTurn,
+                  "buried: a command typed over a cut-off turn is taken back, and the turn goes on from its step");
+            const auto filler = Join({ NoResponse("n1", "r1"), Attachment("g1", "n1", "hook_success"), Attachment("g2", "g1", "hook_additional_context") });
+            const auto both = plan(step + filler + reload("g2"));
+            CHECK(both.verdict == BuriedTurnVerdict::TakeBack && both.targetUuid == L"r1" && both.placeholderRows == 1 && both.asides == std::vector<std::wstring>{ L"/reload-plugins" } && both.resume.tailKind == L"tool result",
+                  "buried: so is one typed over Claude Code's filler reply");
+            // f9ce8540: the same rows over the user's own Esc. That turn was stopped on purpose, and nothing may start it again.
+            const auto stopped = plan(step + Join({ InterruptRow("r2", "r1", false) }) + Join({ NoResponse("n1", "r2"), Attachment("g1", "n1", "hook_success"), Attachment("g2", "g1", "hook_additional_context") }) + reload("g2"));
+            CHECK(stopped.verdict == BuriedTurnVerdict::NotApplicable && stopped.lines.empty() && !stopped.reason.empty(), "buried: over the user's interrupt nothing is taken back");
+        }
+        // d2d131c7: the first window holds one long line and no row of the conversation: nobody may answer from it
+        {
+            const auto bytes = BuriedBehindBigLine();
+            const auto window = bytes.substr(bytes.size() - 256 * 1024);
+            CHECK(plan(window, false).verdict == BuriedTurnVerdict::NeedMoreHistory && ClassifyResumeContinuation(window, false).verdict == ResumeContinuation::NeedMoreHistory,
+                  "big line: a window with no conversation row asks for more");
+            CHECK(PlanApiErrorRewind(window, false, sid).verdict == ApiErrorRewindVerdict::NeedMoreHistory && PlanInterruptRewind(window, false, sid).verdict == InterruptRewindVerdict::NeedMoreHistory,
+                  "big line: so do the API-error and the interrupt planners (their stop may lie above it)");
+            const auto p = plan(bytes);
+            CHECK(p.verdict == BuriedTurnVerdict::TakeBack && p.targetUuid == L"r0000001" && p.closedRows == 1 && p.resume.tailKind == L"tool result", "big line: with the rows in view the turn goes on from the finished step");
+            // A window that does hold a reply answers at once: a healthy session costs one small read.
+            const auto healthy = Join({ RequestBlob(100), UserPrompt("u1", "gone", "x"), Reply("a1", "u1", "m1", "ok") });
+            CHECK(PlanApiErrorRewind(healthy, false, sid).verdict == ApiErrorRewindVerdict::NotApplicable && PlanInterruptRewind(healthy, false, sid).verdict == InterruptRewindVerdict::NotApplicable &&
+                      plan(healthy, false).verdict == BuriedTurnVerdict::NotApplicable,
+                  "big line: a window with a reply in it answers without a second read");
+        }
+        // the first response to a prompt was cut, and so was its continuation: the prompt is sent again
+        {
+            const auto p = plan(Join({ UserPrompt("u1", "", "fix the flaky test"), Continued("c1", "u1"), LastPrompt("c1") }));
+            CHECK(p.verdict == BuriedTurnVerdict::TakeBack && p.targetUuid == L"u1" && p.closedRows == 1 && p.resume.verdict == ResumeContinuation::ResendsPrompt && p.resume.promptText == L"fix the flaky test", "buried: a turn with no step yet goes on from its prompt");
+        }
+        // Claude Code's longer wording of the same row (in its bundle, in no transcript yet)
+        {
+            const auto p = plan(Join({ UserPrompt("u1", "", "x"), ToolUse("a1", "u1", "m1", "toolu_1"), ToolResult("r1", "a1", "toolu_1"), Continued("c1", "r1", "Claude Code restarted in the middle of your last turn. Continue from where you left off.") }));
+            CHECK(p.verdict == BuriedTurnVerdict::TakeBack && p.continuationRows == 1 && p.targetUuid == L"r1", "buried: the longer continuation text is the same row");
+        }
+        // what the user ran over the turn is named, oldest first
+        {
+            const auto p = plan(Join({ UserPrompt("u1", "", "x"), ToolUse("a1", "u1", "m1", "toolu_1"), ToolResult("r1", "a1", "toolu_1"), Continued("c1", "r1"), Caveat("v1", "c1"), CommandEcho("k1", "v1", "login"), CommandOut("o1", "k1", "ok"),
+                                       CommandEcho("k2", "o1", "model"), CommandOut("o2", "k2", "Kept"), LastPrompt("o2") }));
+            CHECK(p.verdict == BuriedTurnVerdict::TakeBack && p.targetUuid == L"r1" && p.asides == (std::vector<std::wstring>{ L"/login", L"/model" }) && p.asideRows == 5 && p.continuationRows == 1 && p.closedRows == 0,
+                  "buried: the commands run over the turn are listed in the order they were run, and a lost row with a command under it needs no note");
+        }
+        // a resume that went on after a take-back and was cut again: the closed row stays closed, the new one gets notes of its own
+        {
+            const auto once = plan(BuriedUnderNotes());
+            const auto cutAgain = BuriedUnderNotes() + once.lines + "\n" + Join({ Continued("c0000002", "g0000002"), LastPrompt("c0000002") });
+            CHECK(ClassifyResumeContinuation(cutAgain, true).verdict == ResumeContinuation::None, "buried: a second continuation cut before its first reply hides the turn again");
+            const auto twice = plan(cutAgain);
+            CHECK(twice.verdict == BuriedTurnVerdict::TakeBack && twice.targetUuid == L"r0000001" && twice.closedRows == 1 && twice.continuationRows == 1 && twice.lines.find("c0000002") != std::string::npos && twice.lines.find("c0000001") == std::string::npos,
+                  "buried: the second take-back closes the new row alone");
+            CHECK(ClassifyResumeContinuation(cutAgain + twice.lines + "\n", true).verdict == ResumeContinuation::ContinuesTurn, "buried: and the turn goes on from the same step");
+        }
+        // two lost rows, one off the branch the leaf names: both are closed, and the plan names the newer one's time
+        {
+            std::string older = Continued("c1", "r1");
+            older.replace(older.find("2026-12-24T16:45:53.000Z"), 24, "2026-12-24T14:00:00.000Z");
+            const auto p = plan(Join({ UserPrompt("u1", "", "x"), ToolUse("a1", "u1", "m1", "toolu_1"), ToolResult("r1", "a1", "toolu_1"), older, Continued("c2", "r1"), LastPrompt("c2") }));
+            const auto lines = linesOf(p.lines);
+            CHECK(p.continuationTimestamp == L"2026-12-24T16:45:53.000Z", "buried: of two lost rows the plan names the newer one's time");
+            CHECK(p.verdict == BuriedTurnVerdict::TakeBack && p.closedRows == 2 && p.continuationRows == 2 && lines.size() == 5 && lines[0].find("\"parentUuid\":\"c1\"") != std::string::npos && lines[1].find("\"parentUuid\":\"c1\"") != std::string::npos &&
+                      lines[2].find("\"parentUuid\":\"c2\"") != std::string::npos && lines[3].find("\"parentUuid\":\"c2\"") != std::string::npos,
+                  "buried: two lost rows get two notes each, in file order");
+        }
+        // never past a real message or a decision of the user's
+        {
+            const auto finished = plan(Join({ UserPrompt("u1", "", "x"), Reply("a1", "u1", "m1", "done"), Continued("c1", "a1"), LastPrompt("c1") }));
+            CHECK(finished.verdict == BuriedTurnVerdict::NotApplicable && finished.lines.empty() && !finished.reason.empty(), "buried: a finished reply above the continuation hides no turn, and the plan says so");
+            const auto meta = plan(Join({ UserPrompt("u1", "", "x"), ToolUse("a1", "u1", "m1", "toolu_1"), ToolResult("r1", "a1", "toolu_1"), MetaUser("m1", "r1", "some other meta text") }));
+            CHECK(meta.verdict == BuriedTurnVerdict::NotApplicable && meta.reason.empty(), "buried: any other meta row is a real end");
+            const auto putBack = plan(Join({ UserPrompt("u1", "", "x"), ToolUse("a1", "u1", "m1", "toolu_1"), ToolResult("r1", "a1", "toolu_1"), MetaUser("m1", "r1", "some other meta text"), Continued("c1", "r1"), LastPrompt("c1") }));
+            CHECK(putBack.verdict == BuriedTurnVerdict::NotApplicable && putBack.lines.empty(), "buried: nor is such a row closed when the loader puts it back");
+            const auto typed = plan(Join({ UserPrompt("u1", "", "x"), Reply("a1", "u1", "m1", "done"), UserPrompt("u2", "a1", "Continue from where you left off.") }));
+            CHECK(typed.verdict == BuriedTurnVerdict::NotApplicable, "buried: the same words typed by the user are a prompt (sent again by itself), never stepped over");
+            // ...and a stop under such a prompt is taken back onto the prompt, never past it
+            const auto typedError = Join({ UserPrompt("u1", "", "x"), Reply("a1", "u1", "m1", "done"), UserPrompt("u2", "a1", "Continue from where you left off."), ApiError("e1", "u2", "API Error: Connection error.", false) });
+            const auto typedEsc = Join({ UserPrompt("u1", "", "x"), Reply("a1", "u1", "m1", "done"), UserPrompt("u2", "a1", "Continue from where you left off."), Partial("p1", "u2", "m2", false), InterruptRow("i1", "p1", false) });
+            CHECK(PlanApiErrorRewind(typedError, true, sid).targetUuid == L"u2" && PlanInterruptRewind(typedEsc, true, sid).targetUuid == L"u2", "the same words typed by the user: an API error and an interrupt under them are taken back onto that prompt");
+            const auto compact = plan(Join({ UserPrompt("u1", "", "x"), ToolUse("a1", "u1", "m1", "toolu_1"), ToolResult("r1", "a1", "toolu_1"), Caveat("v1", "r1"), CommandEcho("k1", "v1", "compact"), CommandOut("o1", "k1", "Compacted") }));
+            CHECK(compact.verdict == BuriedTurnVerdict::NotApplicable, "buried: a command that moved the conversation (/compact) is never stepped over");
+            const auto rewound = plan(Join({ UserPrompt("u1", "", "x"), ToolUse("a1", "u1", "m1", "toolu_1"), ToolResult("r1", "a1", "toolu_1"), Continued("c1", "r1"), LastPromptRewound("c1") }));
+            CHECK(rewound.verdict == BuriedTurnVerdict::NotApplicable && rewound.reason.find(L"rewound") != std::wstring::npos, "buried: the user's own rewind is left alone");
+            const auto begins = plan(Join({ Continued("c1", ""), LastPrompt("c1") }));
+            CHECK(begins.verdict == BuriedTurnVerdict::NotApplicable && begins.reason.find(L"begins") != std::wstring::npos, "buried: nothing above the continuation");
+            CHECK(plan({}).verdict == BuriedTurnVerdict::NotApplicable, "buried: an empty transcript");
+        }
+        // another claude wrote to the same file after the marker: which branch is meant is not ours to decide
+        {
+            const auto stuck = Join({ UserPrompt("u1", "", "x"), ToolUse("a1", "u1", "m1", "toolu_1"), ToolResult("r1", "a1", "toolu_1"), Continued("c1", "r1"), LastPrompt("c1") });
+            const auto other = plan(stuck + Join({ Reply("a9", "r1", "m9", "it went on here") }));
+            CHECK(other.verdict == BuriedTurnVerdict::NotApplicable && other.reason.find(L"another branch") != std::wstring::npos, "buried: a conversation that went on beside the marked end is left alone");
+            const auto second = plan(stuck + Join({ Continued("c2", "r1") }));
+            CHECK(second.verdict == BuriedTurnVerdict::TakeBack && second.closedRows == 2 && second.targetUuid == L"r1", "buried: a second continuation that got no reply either is no such thing");
+        }
+        // a torn last line, a cut window, ids
+        {
+            auto torn = BuriedUnderNotes();
+            torn.pop_back();
+            const auto p = plan(torn);
+            CHECK(p.verdict == BuriedTurnVerdict::TornTail && p.lines.empty() && p.targetUuid == L"r0000001", "buried: a file that does not end with a newline gets no line");
+            const auto bytes = BuriedUnderNotes();
+            const size_t at = bytes.find("{\"parentUuid\":\"g0000002\"");
+            CHECK(at != std::string::npos && plan("cut line\n" + bytes.substr(at), false).verdict == BuriedTurnVerdict::NeedMoreHistory, "buried: a window that begins below the turn asks for more");
+            const auto own = PlanBuriedTurn(bytes, true, L"", CountedUuids(), kNoteStamp);
+            size_t named = 0;
+            for (size_t i = own.lines.find(kSid); i != std::string::npos; i = own.lines.find(kSid, i + 1))
+            {
+                ++named;
+            }
+            CHECK(own.verdict == BuriedTurnVerdict::TakeBack && named == 3, "buried: without a session id every line takes the conversation's own");
+            const auto noUuid = PlanBuriedTurn(bytes, true, sid, [] { return std::wstring{}; }, kNoteStamp);
+            CHECK(noUuid.verdict == BuriedTurnVerdict::NotApplicable && noUuid.lines.empty(), "buried: without a uuid for a note nothing is planned (a row closed by one note would come back)");
         }
     }
 
@@ -1192,9 +1683,27 @@ namespace
                 });
                 WriteBytes(erroredPath, erroredTail);
                 const auto tail = ClassifyResumeContinuationForSession(errored);
-                CHECK(tail.verdict == ResumeContinuation::None && tail.tailKind == L"reply", "api error: the thinking-only half-response reads as a finished turn to the classifier (situation A says no)");
-                CHECK(!AssessRestartContinuation(errored, L"", false, project, {}).ask && !AssessForkContinuation(errored, false, project, {}).ask,
-                      "api error: without considerApiError (resumeApiErrorTurns off) neither question is asked");
+                CHECK(tail.verdict == ResumeContinuation::ContinuesTurn && tail.tailKind == L"tool result", "api error: Claude Code goes past the error AND the thinking-only half-response by itself (measured on 2.1.322 and 2.1.355)");
+                const auto plainRestart = AssessRestartContinuation(errored, L"", false, project, {});
+                const auto plainFork = AssessForkContinuation(errored, false, project, {});
+                CHECK(plainRestart.ask && !plainRestart.apiError && plainFork.ask && !plainFork.apiError,
+                      "api error: without considerApiError (resumeApiErrorTurns off) such a turn is asked about as the plain unfinished one it is");
+                {
+                    // A half-response that had WRITTEN something is a finished turn to Claude Code: only the take-back lets it go on.
+                    const std::wstring wrote = L"5e551011-0000-4000-8000-0000000000ba";
+                    WriteBytes(root / L"config" / L"projects" / L"K--x" / (wrote + L".jsonl"), Join({
+                                                                                                   UserPrompt("u0000001", "", "Finish this"),
+                                                                                                   ToolUse("a0000001", "u0000001", "msg_1", "toolu_1"),
+                                                                                                   ToolResult("r0000001", "a0000001", "toolu_1"),
+                                                                                                   Partial("p0000001", "r0000001", "msg_2", false),
+                                                                                                   ApiError("e0000001", "p0000001", "API Error: Server error mid-response. The response above may be incomplete.", true),
+                                                                                                   TurnDuration("t0000001", "e0000001"),
+                                                                                               }));
+                    CHECK(!AssessRestartContinuation(wrote, L"", false, project, {}).ask && !AssessForkContinuation(wrote, false, project, {}).ask,
+                          "api error: after a half-response with text neither question is asked without considerApiError (nothing would go on)");
+                    const auto offered = AssessRestartContinuation(wrote, L"", false, project, {}, true);
+                    CHECK(offered.ask && offered.apiError && !offered.buriedTurn && AssessForkContinuation(wrote, false, project, {}, true).apiError, "api error: ...and with it both offer the take-back");
+                }
                 const auto r = AssessRestartContinuation(errored, L"", false, project, {}, true);
                 CHECK(r.ask && r.apiError && !r.reforks && r.apiErrorPlan.verdict == ApiErrorRewindVerdict::Rewind && r.apiErrorPlan.targetKind == L"tool result" &&
                           r.apiErrorPlan.errorText.find(L"API Error: Server error mid-response") == 0 && r.apiErrorPlan.errorKind == L"server_error",
@@ -1288,8 +1797,10 @@ namespace
                 CHECK(RewindInterruptTailForForkSource(userStopped).outcome == ApiErrorRewindOutcome::NotNeeded && ReadBytes(userStoppedPath) == EscDuringReply() + taken.plan.markerLine + "\n",
                       "fork take-back of a user interrupt: a second one writes nothing (taken back already)");
                 const auto afterC = AssessForkContinuation(userStopped, false, project, {}, true, true);
-                CHECK(afterC.ask && !afterC.userInterrupt && !afterC.apiError && afterC.tail.verdict == ResumeContinuation::ResendsPrompt,
-                      "fork take-back of a user interrupt: once taken back, the next fork's question is situation A (Claude Code sends the prompt again by itself)");
+                // The prompt's own notes (its date, its prompt snapshot) come back below it, so the tail is an attachment: Claude Code
+                // goes on with its own continuation row instead of sending the prompt a second time.
+                CHECK(afterC.ask && !afterC.userInterrupt && !afterC.apiError && afterC.tail.verdict == ResumeContinuation::ContinuesTurn && afterC.tail.tailKind == L"prompt",
+                      "fork take-back of a user interrupt: once taken back, the next fork's question is situation A (Claude Code goes on from the prompt by itself)");
                 CHECK(RewindInterruptTailForForkSource(L"5e551011-0000-4000-8000-0000000000fd").outcome == ApiErrorRewindOutcome::NotNeeded, "fork take-back of a user interrupt: a source with no transcript needs nothing");
             }
 
@@ -1305,6 +1816,251 @@ namespace
             const auto line = DescribeInterruptRewind(r, interrupted, L"restart");
             CHECK(line.find(L"[interrupt-rewind] 5e551011 restart: took back") == 0 && line.find(L"sends the prompt again") != std::wstring::npos, "restart: the log line");
             CHECK(RewindInterruptTailForSession(L"5e551011-0000-4000-8000-0000000000ff").outcome == ApiErrorRewindOutcome::NotNeeded, "restart: no transcript needs nothing");
+        }
+        std::filesystem::remove_all(root, ec);
+    }
+
+    // The buried turn on disk and in the two assessments, against a scratch config dir (as TestAutoContinueSetting's).
+    // Where the two older rewinds end (EndTakeBackAt): whether a resume goes on from the row they point at is the classifier's
+    // answer and not the row's kind, and a lost row that would come back below it is closed in the same append. Every shape is
+    // stopped twice, by an API error and by the user's Esc in the middle of a reply, and what the lines promise is asked of the
+    // classifier again once they stand in the file.
+    void TestWhereTheRewindsEnd()
+    {
+        const std::wstring sid = L"6c43a7ab-0000-4000-8000-0000000000e1";
+        struct Shape
+        {
+            const char* what;
+            std::vector<std::string> over; // the rows on the finished step's result r1
+            std::string top; // the row the stopped reply hangs from: the rewinds' target
+            bool goesOn; // a resume goes on from there
+            size_t closed; // lost rows that would come back below it
+        };
+        const std::vector<Shape> shapes{
+            { "the step", {}, "r1", true, 0 },
+            { "a skill's text", { SkillText("m1", "r1") }, "m1", true, 0 },
+            { "a picture's note", { ImageNote("m1", "r1") }, "m1", true, 0 },
+            { "an unmarked meta row", { MetaUser("m1", "r1", "Some meta text.") }, "m1", false, 0 },
+            { "the step, a lost continuation beside it", { Continued("c1", "r1") }, "r1", true, 1 },
+            { "the step, a continuation with an attachment under it", { Continued("c1", "r1"), Attachment("g1", "c1", "edited_text_file") }, "r1", true, 0 }, // it comes back too, and Claude Code goes on from an attachment by itself
+            { "the step, two lost continuations", { Continued("c1", "r1"), Continued("c2", "r1") }, "r1", true, 2 },
+            { "the step, a continuation closed before", { Continued("c1", "r1"), SystemNote("n1", "c1"), SystemNote("n2", "c1") }, "r1", true, 0 },
+            { "a skill's text, a lost continuation beside it", { SkillText("m1", "r1"), Continued("c1", "m1") }, "m1", true, 1 },
+            { "an unmarked meta row, a lost continuation beside it", { MetaUser("m1", "r1", "Some meta text."), Continued("c1", "m1") }, "m1", false, 0 },
+        };
+        const auto stoppedBy = [](const Shape& s, const std::string& stop, const std::string& stopUuid) {
+            std::string bytes = Join({ UserPrompt("u1", "", "fix the bug"), ToolUse("a1", "u1", "msg_1", "toolu_1"), ToolResult("r1", "a1", "toolu_1") });
+            for (const auto& row : s.over)
+            {
+                bytes += row + "\n";
+            }
+            return bytes + Join({ Partial("p1", s.top, "msg_2", false), stop, LastPrompt(stopUuid) });
+        };
+        const auto lineCount = [](const std::string& lines) { return lines.empty() ? size_t{ 0 } : static_cast<size_t>(std::count(lines.begin(), lines.end(), '\n')) + 1; };
+        const auto resumed = [](const std::string& bytes) { return ClassifyResumeContinuation(bytes, true).verdict; };
+        for (const auto& s : shapes)
+        {
+            const std::string name = s.what;
+            const std::wstring top(s.top.begin(), s.top.end()); // an ASCII id
+            const size_t lines = 1 + 2 * s.closed;
+            const auto expected = s.goesOn ? ResumeContinuation::ContinuesTurn : ResumeContinuation::None;
+
+            const auto error = stoppedBy(s, ApiError("e1", "p1", "API Error: Connection lost mid-response. The response above may be incomplete.", true), "e1");
+            const auto p = PlanApiErrorRewind(error, true, sid);
+            CHECK(resumed(error) == ResumeContinuation::None && p.verdict == ApiErrorRewindVerdict::Rewind && p.targetUuid == top, (name + ", an API error: a resume waits at it, and the take-back points at the row under the failed reply").c_str());
+            CHECK(p.continues == s.goesOn && ApiErrorTakeBackContinues(p) == s.goesOn && p.closedRows == s.closed && lineCount(p.markerLine) == lines, (name + ", an API error: what it promises, and one line plus two notes for every lost row").c_str());
+            CHECK(resumed(error + p.markerLine + "\n") == expected, (name + ", an API error: the promise holds once the lines are written").c_str());
+            // The automatic restart asks the same promise.
+            CHECK(DecideConnectionLostRestartFromPlan(p, L"").verdict == (s.goesOn ? ConnectionLostPlanVerdict::Restart : ConnectionLostPlanVerdict::WouldNotContinue), (name + ", an API error: the automatic restart goes by it").c_str());
+
+            const auto esc = stoppedBy(s, InterruptRow("i1", "p1", false), "i1");
+            const auto q = PlanInterruptRewind(esc, true, sid);
+            CHECK(resumed(esc) == ResumeContinuation::None && q.targetUuid == top && q.verdict == (s.goesOn ? InterruptRewindVerdict::Rewind : InterruptRewindVerdict::WouldNotContinue),
+                  (name + ", the user's Esc: \"uninterrupted\" is offered exactly where the turn would go on").c_str());
+            CHECK(q.closedRows == s.closed && lineCount(q.markerLine) == (s.goesOn ? lines : 0), (name + ", the user's Esc: the same lines").c_str());
+            CHECK(!s.goesOn || resumed(esc + q.markerLine + "\n") == ResumeContinuation::ContinuesTurn, (name + ", the user's Esc: the turn goes on once they are written").c_str());
+
+            // Written lines are never planned again: the stop lies on a dead branch.
+            CHECK(PlanApiErrorRewind(error + p.markerLine + "\n", true, sid).verdict == ApiErrorRewindVerdict::NotApplicable && PlanBuriedTurn(error + p.markerLine + "\n", true, sid, CountedUuids(), L"2026-12-24T18:53:44.130Z").verdict == BuriedTurnVerdict::NotApplicable,
+                  (name + ", an API error: nothing is left to take back").c_str());
+        }
+
+        // Two lost rows: the notes come in the order of the rows they close, the marker last (a line after it would end its hold).
+        {
+            const auto lines = PlanInterruptRewind(stoppedBy(shapes[6], InterruptRow("i1", "p1", false), "i1"), true, sid).markerLine;
+            const auto first = lines.find("{\"parentUuid\":\"c1\"");
+            const auto second = lines.find("{\"parentUuid\":\"c2\"");
+            const auto marker = lines.find("{\"type\":\"last-prompt\"");
+            CHECK(first == 0 && second != std::string::npos && marker != std::string::npos && lines.rfind("{\"parentUuid\":\"c1\"") < second && lines.rfind("{\"parentUuid\":\"c2\"") < marker && lines.find('\n', marker) == std::string::npos,
+                  "rewind's end: the notes in the order of the rows they close, the marker last");
+        }
+
+        // The bytes read hold the target but not the call above it: whether the step goes on is not known yet, so more is read.
+        {
+            // Cut inside the call's own line, which a window then drops as a partial one: the result's row is whole.
+            const auto fromCall = [](const std::string& bytes) { return bytes.substr(bytes.find("toolu_1")); };
+            const auto error = PlanApiErrorRewind(fromCall(stoppedBy(shapes.front(), ApiError("e1", "p1", "API Error: Overloaded", true), "e1")), false, sid);
+            CHECK(error.verdict == ApiErrorRewindVerdict::NeedMoreHistory && error.targetUuid == L"r1" && error.markerLine.empty(), "rewind's end: a step whose call is not in the bytes read asks for more history");
+            const auto esc = PlanInterruptRewind(fromCall(stoppedBy(shapes.front(), InterruptRow("i1", "p1", false), "i1")), false, sid);
+            CHECK(esc.verdict == InterruptRewindVerdict::NeedMoreHistory && esc.targetUuid == L"r1" && esc.markerLine.empty(), "rewind's end: and so does the interrupt's take-back");
+        }
+
+        // The log says that rows were closed, and stays as it always was without any.
+        {
+            ApiErrorRewindResult r;
+            r.outcome = ApiErrorRewindOutcome::Appended;
+            r.appendedAtByte = 77;
+            r.plan = PlanApiErrorRewind(stoppedBy(shapes[4], ApiError("e1", "p1", "API Error: Overloaded", true), "e1"), true, sid);
+            CHECK(DescribeApiErrorRewind(r, sid, L"restart").find(L"line at byte 77, after two notes under each of 1 lost row(s) that would have come back; the resumed claude continues the turn") != std::wstring::npos, "rewind's end: the log names the closed row");
+            r.plan = PlanApiErrorRewind(stoppedBy(shapes[0], ApiError("e1", "p1", "API Error: Overloaded", true), "e1"), true, sid);
+            CHECK(DescribeApiErrorRewind(r, sid, L"restart").find(L"line at byte 77; the resumed claude continues the turn") != std::wstring::npos, "rewind's end: the usual line is unchanged");
+            r.plan = PlanApiErrorRewind(stoppedBy(shapes[3], ApiError("e1", "p1", "API Error: Overloaded", true), "e1"), true, sid);
+            CHECK(DescribeApiErrorRewind(r, sid, L"restart").find(L"line at byte 77; Claude Code will NOT continue a turn that stops at this row") != std::wstring::npos, "rewind's end: and a row nobody goes on from is said to be one");
+            InterruptRewindResult i;
+            i.outcome = ApiErrorRewindOutcome::Appended;
+            i.appendedAtByte = 78;
+            i.plan = PlanInterruptRewind(stoppedBy(shapes[4], InterruptRow("i1", "p1", false), "i1"), true, sid);
+            CHECK(DescribeInterruptRewind(i, sid, L"fork").find(L"line at byte 78, after two notes under each of 1 lost row(s) that would have come back; the fork continues the turn") != std::wstring::npos, "rewind's end: the interrupt's line names it too");
+        }
+    }
+
+    void TestBuriedTurnSeams()
+    {
+        const auto root = ScratchDir() / L"buried";
+        std::error_code ec;
+        std::filesystem::remove_all(root, ec);
+        const auto projects = root / L"config" / L"projects" / L"K--x";
+        std::filesystem::create_directories(projects, ec);
+        std::filesystem::create_directories(root / L"config" / L"sessions", ec);
+        EnvOverride configDir(L"CLAUDE_CONFIG_DIR", (root / L"config").wstring());
+        EnvOverride processEnv(L"CLAUDE_CODE_RESUME_INTERRUPTED_TURN", L"");
+        const std::wstring project = (root / L"project").wstring();
+        if (ResolveClaudeAutoContinue(L"", {}).fromSettingsFile)
+        {
+            std::wprintf(L"  [note] a managed policy file sets the switch here - the buried turn's seams are not checked\n");
+            return;
+        }
+        const auto setSwitch = [&](const char* value) { WriteBytes(root / L"config" / L"settings.json", std::string{ "{\"env\":{\"CLAUDE_CODE_RESUME_INTERRUPTED_TURN\":\"" } + value + "\"}}"); };
+        const auto fileOf = [&](const std::wstring& id) { return projects / (id + L".jsonl"); };
+        // A heartbeat of THIS process naming a conversation, as a claude's own: its exact creation stamp makes it a live holder.
+        const auto beatPath = root / L"config" / L"sessions" / (std::to_wstring(::GetCurrentProcessId()) + L".json");
+        const auto beat = [&](const std::wstring& id, const char* status) {
+            FILETIME created{}, exited{}, kernel{}, user{};
+            ::GetProcessTimes(::GetCurrentProcess(), &created, &exited, &kernel, &user);
+            const uint64_t procStart = (static_cast<uint64_t>(created.dwHighDateTime) << 32) | created.dwLowDateTime;
+            std::string narrow;
+            for (const wchar_t ch : id)
+            {
+                narrow += static_cast<char>(ch); // an ASCII GUID
+            }
+            WriteBytes(beatPath, "{\"pid\":" + std::to_string(::GetCurrentProcessId()) + ",\"sessionId\":\"" + narrow + "\",\"procStart\":\"" + std::to_string(procStart) + "\",\"status\":\"" + status + "\"}");
+        };
+        setSwitch("1");
+
+        // 6c43a7ab's restart: the question it never asked, and the lines
+        {
+            const std::wstring stuck = L"5e551011-0000-4000-8000-0000000000c1";
+            const auto before = BuriedUnderNotes();
+            WriteBytes(fileOf(stuck), before);
+            CHECK(ClassifyResumeContinuationForSession(stuck).verdict == ResumeContinuation::None && PlanBuriedTurnForSession(stuck).verdict == BuriedTurnVerdict::TakeBack, "buried seams: Claude Code would wait at this session, and the planner sees the turn");
+            const auto r = AssessRestartContinuation(stuck, L"", false, project, {}, true);
+            CHECK(r.ask && r.buriedTurn && !r.apiError && !r.reforks && r.conversationId == stuck && r.tail.verdict == ResumeContinuation::ContinuesTurn && r.tail.tailKind == L"tool result",
+                  "buried seams: the restart asks \"interrupted or uninterrupted?\" about the hidden turn");
+            const auto f = AssessForkContinuation(stuck, false, project, {}, true, true);
+            CHECK(f.ask && f.buriedTurn && !f.apiError && !f.userInterrupt && f.tail.tailKind == L"tool result", "buried seams: and so does a fork of it");
+            const auto refork = AssessRestartContinuation(L"5e551011-0000-4000-8000-0000000000c2", stuck, false, project, {}, true);
+            CHECK(refork.ask && refork.buriedTurn && refork.reforks && refork.conversationId == stuck, "buried seams: a never-messaged fork's re-fork asks about its SOURCE's hidden turn");
+            const auto running = AssessRestartContinuation(stuck, L"", true, project, {}, true);
+            CHECK(running.ask && !running.buriedTurn, "buried seams: a turn that runs right now is asked about as one");
+            setSwitch("0");
+            const auto off = AssessRestartContinuation(stuck, L"", false, project, {}, true);
+            CHECK(!off.ask && !off.buriedTurn && off.why.find(L"does not continue a turn by itself") != std::wstring::npos && !AssessForkContinuation(stuck, false, project, {}, true, true).ask,
+                  "buried seams: with the switch off nothing would go on after a take-back either, so nothing is asked");
+            setSwitch("1");
+
+            // beside a live claude a resume's take-back writes nothing (its exit would name the hidden end again)
+            beat(stuck, "idle");
+            const auto refused = TakeBackBuriedTurnForSession(stuck);
+            CHECK(refused.outcome == ApiErrorRewindOutcome::Skipped && ReadBytes(fileOf(stuck)) == before && refused.detail.find(L"still runs this conversation") != std::wstring::npos, "buried seams: refused beside a live claude, nothing written");
+            std::filesystem::remove(beatPath, ec);
+
+            const auto taken = TakeBackBuriedTurnForSession(stuck);
+            const auto after = ReadBytes(fileOf(stuck));
+            CHECK(taken.outcome == ApiErrorRewindOutcome::Appended && taken.appendedAtByte == before.size() && after == before + taken.plan.lines + "\n", "buried seams: exactly the planned lines are appended at the end");
+            std::vector<std::string> uuids;
+            for (size_t i = taken.plan.lines.find("\"uuid\":\""); i != std::string::npos; i = taken.plan.lines.find("\"uuid\":\"", i + 1))
+            {
+                uuids.push_back(taken.plan.lines.substr(i + 8, 37)); // a GUID and its closing quote
+            }
+            CHECK(uuids.size() == 2 && uuids[0] != uuids[1] && uuids[0].back() == '"' && uuids[1].back() == '"' && taken.plan.lines.find("\"timestamp\":\"20") != std::string::npos && taken.plan.lines.find("Z\"") != std::string::npos,
+                  "buried seams: each note gets a uuid of its own, and this moment's timestamp");
+            const auto line = DescribeBuriedTurn(taken, stuck, L"restart");
+            CHECK(line.find(L"[buried-turn] 5e551011 restart: the cut-off turn is reachable again") == 0 && line.find(L"1 \"Continue from where you left off.\" row(s) that never got a reply (the last at 2026-12-24T16:45:53.000Z)") != std::wstring::npos &&
+                      line.find(L"to r0000001 (tool result); the marker, and two notes under each of 1 row(s) that would come back, at byte " + std::to_wstring(before.size())) != std::wstring::npos && line.find(L"the restarted claude continues the turn") != std::wstring::npos,
+                  "buried seams: the log line says what hid the turn, where it goes on and who goes on with it");
+            const auto again = TakeBackBuriedTurnForSession(stuck);
+            CHECK(again.outcome == ApiErrorRewindOutcome::NotNeeded && ReadBytes(fileOf(stuck)) == after, "buried seams: a second take-back writes nothing");
+            CHECK(DescribeBuriedTurn(again, stuck, L"restart") == L"[buried-turn] 5e551011 restart: no cut-off turn is hidden at the end of the conversation", "buried seams: and the log says that nothing is hidden");
+            const auto next = AssessRestartContinuation(stuck, L"", false, project, {}, true);
+            CHECK(next.ask && !next.buriedTurn && next.tail.verdict == ResumeContinuation::ContinuesTurn, "buried seams: once taken back it is a plain unfinished turn (situation A)");
+        }
+
+        // d2d131c7: the turn lies above a line larger than the first window; the file-level reads widen to it
+        {
+            const std::wstring big = L"5e551011-0000-4000-8000-0000000000c3";
+            const auto before = BuriedBehindBigLine();
+            WriteBytes(fileOf(big), before);
+            CHECK(AssessRestartContinuation(big, L"", false, project, {}, true).buriedTurn, "big line: the restart sees the turn above it");
+            const auto taken = TakeBackBuriedTurnForSession(big);
+            CHECK(taken.outcome == ApiErrorRewindOutcome::Appended && taken.plan.targetUuid == L"r0000001" && ReadBytes(fileOf(big)) == before + taken.plan.lines + "\n", "big line: and takes it back");
+            // The older take-backs under such a line: an API error, the user's interrupt.
+            const auto error = projects / L"bigerror.jsonl";
+            const auto errorBytes = IncidentTail() + Join({ RequestBlob(300 * 1024) });
+            WriteBytes(error, errorBytes);
+            const auto re = RewindApiErrorTail(error.wstring(), big);
+            CHECK(re.outcome == ApiErrorRewindOutcome::Appended && re.plan.targetUuid == L"r0000001", "big line: an API error above it is found and taken back");
+            const std::wstring esc = L"5e551011-0000-4000-8000-0000000000c4";
+            WriteBytes(fileOf(esc), EscDuringReply() + Join({ RequestBlob(300 * 1024) }));
+            const auto ri = RewindInterruptTailForSession(esc);
+            CHECK(ri.outcome == ApiErrorRewindOutcome::Appended && ri.plan.targetUuid == L"u0000001", "big line: the user's interrupt above it is found and taken back");
+        }
+
+        // a fork's take-back goes into the SOURCE's file: beside a claude at rest, never beside one that works
+        {
+            const std::wstring source = L"5e551011-0000-4000-8000-0000000000c5";
+            const auto before = BuriedBesideLostCall();
+            WriteBytes(fileOf(source), before);
+            beat(source, "busy");
+            const auto working = TakeBackBuriedTurnForForkSource(source);
+            CHECK(working.outcome == ApiErrorRewindOutcome::Skipped && ReadBytes(fileOf(source)) == before && working.detail.find(L"works on the source right now") != std::wstring::npos, "buried fork: refused while the source's claude works");
+            CHECK(DescribeBuriedTurn(working, source, L"fork").find(L"[buried-turn] 5e551011 fork: NOT taken back") == 0, "buried fork: and the log says why");
+            beat(source, "idle");
+            const auto taken = TakeBackBuriedTurnForForkSource(source);
+            CHECK(taken.outcome == ApiErrorRewindOutcome::Appended && ReadBytes(fileOf(source)) == before + taken.plan.lines + "\n" && taken.detail.find(L"still runs the source") != std::wstring::npos, "buried fork: appended beside a source claude at rest, which the result names");
+            CHECK(DescribeBuriedTurn(taken, source, L"fork").find(L"the fork continues the turn") != std::wstring::npos, "buried fork: the log says that the fork goes on");
+            std::filesystem::remove(beatPath, ec);
+            CHECK(TakeBackBuriedTurnForForkSource(source).outcome == ApiErrorRewindOutcome::NotNeeded, "buried fork: a second fork finds nothing to take back");
+            CHECK(TakeBackBuriedTurnForForkSource(L"5e551011-0000-4000-8000-0000000000fc").outcome == ApiErrorRewindOutcome::NotNeeded && TakeBackBuriedTurnForSession(L"5e551011-0000-4000-8000-0000000000fc").outcome == ApiErrorRewindOutcome::NotNeeded &&
+                      PlanBuriedTurnForSession(L"5e551011-0000-4000-8000-0000000000fc").verdict == BuriedTurnVerdict::NotApplicable,
+                  "buried fork: a session with no transcript needs nothing");
+            CHECK(TakeBackBuriedTurn((projects / L"missing.jsonl").wstring(), source).outcome == ApiErrorRewindOutcome::Failed, "buried: a file that cannot be read is a failure, not a write");
+        }
+
+        // the questions' order: an API error with the user's /login over it stays the API error's question
+        {
+            const std::wstring login = L"5e551011-0000-4000-8000-0000000000c6";
+            WriteBytes(fileOf(login), Join({ UserPrompt("u1", "", "x"), ToolUse("a1", "u1", "m1", "toolu_1"), ToolResult("r1", "a1", "toolu_1"), ApiError("e1", "r1", "Not logged in \xC2\xB7 Please run /login", false), Caveat("v1", "e1"), CommandEcho("k1", "v1", "login"),
+                                             CommandOut("o1", "k1", "Login successful"), LastPrompt("o1") }));
+            const auto r = AssessRestartContinuation(login, L"", false, project, {}, true);
+            const auto f = AssessForkContinuation(login, false, project, {}, true, true);
+            CHECK(r.ask && r.apiError && !r.buriedTurn && f.apiError && !f.buriedTurn && r.apiErrorPlan.asides == std::vector<std::wstring>{ L"/login" }, "questions' order: an API error under a /login is asked about as the API error");
+            const auto noErrors = AssessRestartContinuation(login, L"", false, project, {}, false);
+            CHECK(noErrors.ask && noErrors.buriedTurn && noErrors.buriedPlan.asides == std::vector<std::wstring>{ L"/login" }, "questions' order: with API errors never taken back, the turn under the /login is still offered");
+            // an error, then a continuation that was cut: the API-error planner's walk begins at the continuation, so this one is D's
+            const std::wstring later = L"5e551011-0000-4000-8000-0000000000c7";
+            WriteBytes(fileOf(later), Join({ UserPrompt("u1", "", "x"), ToolUse("a1", "u1", "m1", "toolu_1"), ToolResult("r1", "a1", "toolu_1"), ApiError("e1", "r1", "API Error: Connection error.", false), Continued("c1", "e1"), LastPrompt("c1") }));
+            const auto d = AssessRestartContinuation(later, L"", false, project, {}, true);
+            CHECK(d.ask && d.buriedTurn && !d.apiError && d.buriedPlan.targetUuid == L"e1" && d.tail.verdict == ResumeContinuation::ContinuesTurn, "questions' order: a continuation cut after an error is a hidden turn");
         }
         std::filesystem::remove_all(root, ec);
     }
@@ -1462,6 +2218,15 @@ namespace
         const auto la = ApiErrorTurnQuestionBody(true, L"x", L"Not logged in", false, AutoContinueAtRestart::On, L"", L"/login");
         CHECK(la.find(L"What you ran after the error (/login) stays out of the fork either way; the source keeps it.") != std::wstring::npos && la.find(L"What you ran") < la.find(L"Fork uninterrupted:"),
               "asides texts: the API-error fork question says the source keeps them");
+        // Situation D (2026-12-24): a cut-off turn hidden under what the user ran is asked about in A's words, naming it once.
+        const auto fa = ForkTurnQuestionBody(L"x", false, L"", false, L"/model");
+        CHECK(fa.find(L"What you ran after it stopped (/model) stays out of the fork either way; the source keeps it.") != std::wstring::npos && fa.find(L"What you ran") < fa.find(L"Fork interrupted:"),
+              "asides texts: the plain fork question names them before both answers");
+        const auto ha = RestartTurnQuestionBody(L"x", false, L"", false, L"/login and /model");
+        CHECK(ha.find(L"What you ran after it stopped (/login and /model) goes out of the conversation either way, so the restarted Claude does not see it.") != std::wstring::npos && ha.find(L"What you ran") < ha.find(L"Restart interrupted:"),
+              "asides texts: and so does the plain restart question");
+        CHECK(f.find(L"What you ran") == std::wstring::npos && h.find(L"What you ran") == std::wstring::npos && ForkTurnQuestionBody(L"Build", false, L"Bash", true, L"") == f && RestartTurnQuestionBody(L"Build", false, L"Bash", true, L"") == h,
+              "asides texts: a plain unfinished turn reads as before");
         const auto na = ForkInterruptQuestionBody(L"x", false, true, L"p", AutoContinueAtRestart::On, L"", L"/login");
         CHECK(na.find(L"What you ran after the interrupt (/login) stays out of the fork; the source keeps it.") != std::wstring::npos && na.find(L"What you ran") < na.find(L"Fork interrupted:"),
               "asides texts: the user-interrupt fork question names them inside the uninterrupted answer");
@@ -1474,7 +2239,12 @@ void TestInterruptedTurns()
     TestInterruptAsides();
     TestApiErrorAsides();
     TestResumeClassifier();
+    TestMeasuredTails();
+    TestLoadedConversation();
+    TestBuriedTurnPlanner();
+    TestWhereTheRewindsEnd();
     TestAutoContinueSetting();
+    TestBuriedTurnSeams();
     TestForkTurnStopDecision();
     TestTurnQuestionTexts();
 }

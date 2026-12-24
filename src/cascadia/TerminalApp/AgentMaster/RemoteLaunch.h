@@ -52,7 +52,8 @@ namespace Agentmaster
         // error, situation B, or the user's own interrupt, situation C — and the user's "Fork uninterrupted") makes the window
         // take the stop back in the source's transcript, launch the fork with CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1 and start it
         // at once; TakeBackAndInterrupt (situation B's "Fork interrupted") does that AND arms the stop watch, so the fork's branch
-        // ends in a regular interrupt instead of the error. Ask makes the BOT ask in the topic first (its _requestLaunch resolves
+        // ends in a regular interrupt instead of the error. A source whose cut-off turn is hidden (situation D) takes these two
+        // as well. Ask makes the BOT ask in the topic first (its _requestLaunch resolves
         // it before the request reaches a window; a window that still sees Ask forks Uninterrupted — ForkTurnChoiceForLaunch).
         ForkTurnChoice forkTurn{ ForkTurnChoice::Uninterrupted };
     };

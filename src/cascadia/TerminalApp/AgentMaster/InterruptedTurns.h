@@ -48,14 +48,22 @@
 //     removes error and interrupt so auto-resume works"): the restart of such a turn is the first question; a fork of it
 //     now asks too (ForkInterruptQuestionBody): "Fork uninterrupted" takes the interrupt back in the source's file
 //     (TakeBackAndContinue), "Fork interrupted" is a plain fork (the interrupt is a regular one already).
+//   * SITUATION D — A CUT-OFF TURN CLAUDE CODE NO LONGER SEES (2026-12-24, the user's report "The resume here via restart
+//     session did not work", session 6c43a7ab): the turn was cut off, but the conversation ends in rows a resume waits at, most
+//     often Claude Code's own "Continue from where you left off." that a second stop cut before its reply (ApiErrorRewind.h,
+//     THE BURIED TURN). It is the third question's and the fork question's plain case (a turn that would go on by itself), only
+//     hidden, so it is asked in the same words, and Agentmaster takes back what hides it: every restart of such a conversation
+//     does, for both answers (StopContinuedTurn, LetTurnContinue); a fork's two answers are TakeBackAndInterrupt and
+//     TakeBackAndContinue, because the lines go into the SOURCE's file before the fork reads it.
 //
 // Every value-initialized choice (0) is today's behavior: KeepInterrupted (no transcript edit, no question) and
 // Uninterrupted (no Esc). A caller that never heard of this feature therefore behaves exactly as before.
 //
 // THE ASIDES (2026-12-15, ApiErrorRewind.h): the take-backs now look through what the user ran beside the conversation
 // after the stop (a local slash command such as /login or /model, a `!` shell line) and move it onto the dead branch with
-// the stop, so the continued turn never sees it. The user's pick for `!` lines was "Drop it, named": every question that
-// takes something back NAMES what goes with it (DescribeAsidesForQuestion, the bodies' `asides` parameter).
+// the stop (situation D: with the other rows that hide the turn), so the continued turn never sees it. The user's pick for
+// `!` lines was "Drop it, named": every question that takes something back NAMES what goes with it
+// (DescribeAsidesForQuestion, the bodies' `asides` parameter).
 
 #pragma once
 
@@ -113,6 +121,9 @@ namespace Agentmaster
         // (the restart's own rewind for a resume; the fork-source take-back for a never-messaged fork's re-fork) plus
         // CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1 for this one start (a settings file that sets the switch still wins),
         // so the restarted claude continues the turn by itself.
+        // Situation D (a cut-off turn hidden under rows a resume waits at): the restart takes back what hides the turn, as every
+        // restart of such a conversation does (KeepInterrupted and StopContinuedTurn included: nothing here depends on the
+        // answer), and the restarted claude continues it.
         LetTurnContinue = 4,
     };
 
@@ -139,14 +150,16 @@ namespace Agentmaster
         // right before the launch (ApiErrorRewind.h RewindApiErrorTailForForkSource / RewindInterruptTailForForkSource:
         // the fork reads the file once, at its start, and a live source claude is allowed) — gives the fork's launch
         // CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1 (a settings file that sets the switch still wins), and starts the fork
-        // at once, so it continues the turn by itself.
+        // at once, so it continues the turn by itself. Also "Fork uninterrupted" of a source whose cut-off turn is hidden
+        // (situation D): what hides it is taken back the same way (TakeBackBuriedTurnForForkSource).
         TakeBackAndContinue = 3,
         // "Fork interrupted" when the source's turn died on an API error (situation B — the user's rule of 2026-11-06:
         // "interrupted keeps but replaces error with regular interrupt"). The same take-back, switch and start as
         // TakeBackAndContinue, PLUS the fork stop watch (the persisted intent, the tab locked, ONE Esc the moment the
         // fork's claude runs the turn it continues) — so the fork waits, and its branch ends in Claude Code's own
         // "[Request interrupted by user]" instead of the error. Situation C's "Fork interrupted" is plain Uninterrupted
-        // (the source's interrupt is a regular one already: the fork waits at it).
+        // (the source's interrupt is a regular one already: the fork waits at it). Situation D's is this one: the fork must
+        // run the turn for the Esc to leave it interrupted, not hidden.
         TakeBackAndInterrupt = 4,
     };
 
@@ -194,8 +207,8 @@ namespace Agentmaster
         return L"unknown";
     }
 
-    // Does this fork choice take the source's stop back (an API error, a user interrupt) before the launch — the line in the
-    // source's file, the switch for the fork, the in-place start? Pure; never throws.
+    // Does this fork choice take the source's stop back (an API error, a user interrupt, the rows that hide a cut-off turn)
+    // before the launch — the line in the source's file, the switch for the fork, the in-place start? Pure; never throws.
     //   c — the choice.
     // Returns true for TakeBackAndContinue and TakeBackAndInterrupt.
     inline bool ForkTurnTakesBack(ForkTurnChoice c) noexcept
@@ -215,7 +228,7 @@ namespace Agentmaster
     // The words a fork's [nav] done line (`fork-managed-done`, `sessions fork-done`; LOGGING.md) ends with for the user's turn
     // choice: " (fork interrupted)" — the words that line always carried for the stop watch, kept so a grep of an older log
     // still matches — and the take-backs' own. The take-back's OUTCOME (appended, skipped, failed) is its own line
-    // (`[rewind]` / `[fork-take-back]`, written by the seam); this one records only what the user picked. Pure; never throws
+    // (`[api-error-rewind]` / `[interrupt-rewind]` / `[buried-turn]`, written by the seam); this one records only what the user picked. Pure; never throws
     // beyond allocation.
     //   c        — the choice the fork was launched with.
     //   tookBack — whether the seam ran the take-back: false for a take-back choice on a fork with no source transcript (it
@@ -230,7 +243,7 @@ namespace Agentmaster
         case ForkTurnChoice::TakeBackAndContinue:
             return tookBack ? L" (fork uninterrupted, after the take-back of the source's stop)" : L" (fork uninterrupted; a fresh fork: nothing to take back)";
         case ForkTurnChoice::TakeBackAndInterrupt:
-            return tookBack ? L" (fork interrupted, after the take-back of the source's API error: a regular interrupt replaces it)" :
+            return tookBack ? L" (fork interrupted, after the take-back of the source's stop: a regular interrupt replaces it)" :
                               L" (fork interrupted; a fresh fork: nothing to take back)";
         default:
             return {};
@@ -606,9 +619,12 @@ namespace Agentmaster
     //                 else it continues from the last finished step.
     //   rerunTool   — the source was in this tool call (its name), which the fork re-runs ("" = none known).
     //   sourceRunning — the source is running right now (vs. a turn left unfinished on disk — a crash, an error).
+    //   asides      — situation D: what the user ran over the cut-off turn (DescribeAsidesForQuestion; "" = nothing). Both
+    //                 answers take it back for the fork, so it is said once, before them. Defaulted: a plain unfinished turn
+    //                 has nothing over it.
     // Returns the text (paragraphs separated by a blank line).
     // Throws std::bad_alloc only.
-    inline std::wstring ForkTurnQuestionBody(std::wstring_view title, bool resendsPrompt, std::wstring_view rerunTool, bool sourceRunning)
+    inline std::wstring ForkTurnQuestionBody(std::wstring_view title, bool resendsPrompt, std::wstring_view rerunTool, bool sourceRunning, std::wstring_view asides = {})
     {
         std::wstring s = title.empty() ? std::wstring{ L"This session" } : (L"\x201C" + std::wstring{ title } + L"\x201D");
         s += sourceRunning ? L" is in the middle of a turn." : L" stopped in the middle of a turn.";
@@ -621,7 +637,12 @@ namespace Agentmaster
         {
             s += L" \x2014 the last prompt is sent again";
         }
-        s += L".\n\nFork interrupted: Agentmaster locks the fork's tab and presses Esc the moment the fork starts running, so the fork waits for you.";
+        s += L".";
+        if (!asides.empty())
+        {
+            s += L" What you ran after it stopped (" + std::wstring{ asides } + L") stays out of the fork either way; the source keeps it.";
+        }
+        s += L"\n\nFork interrupted: Agentmaster locks the fork's tab and presses Esc the moment the fork starts running, so the fork waits for you.";
         s += L"\n\nFork uninterrupted: the fork runs the turn on its own";
         s += sourceRunning ? L", beside the original." : L".";
         return s;
@@ -636,10 +657,13 @@ namespace Agentmaster
     //                   known). Claude Code's loader drops a call with no result and goes on from the row before it.
     //   turnRunning   — the turn runs right now (Running / Needs approval: the restart's own shutdown cuts it), vs. a
     //                   turn left unfinished on disk (a crash, an exit, an error before any output).
+    //   asides        — situation D: what the user ran over the cut-off turn (DescribeAsidesForQuestion; "" = nothing). The
+    //                   restart takes it back with whatever else hides the turn, whichever answer is picked, so it is said
+    //                   once, before them. Defaulted: a plain unfinished turn has nothing over it.
     // Returns the text (paragraphs separated by a blank line); the two answers are named as the dialog's buttons are
     // ("Restart interrupted" / "Restart uninterrupted").
     // Throws std::bad_alloc only.
-    inline std::wstring RestartTurnQuestionBody(std::wstring_view title, bool resendsPrompt, std::wstring_view rerunTool, bool turnRunning)
+    inline std::wstring RestartTurnQuestionBody(std::wstring_view title, bool resendsPrompt, std::wstring_view rerunTool, bool turnRunning, std::wstring_view asides = {})
     {
         std::wstring s = title.empty() ? std::wstring{ L"This session" } : (L"\x201C" + std::wstring{ title } + L"\x201D");
         s += turnRunning ? L" is in the middle of a turn." : L" stopped in the middle of a turn.";
@@ -654,7 +678,12 @@ namespace Agentmaster
         {
             s += L" \x2014 the last prompt is sent again";
         }
-        s += L".\n\nRestart interrupted: Agentmaster locks the tab and presses Esc the moment the restarted Claude starts running, so it waits for you.";
+        s += L".";
+        if (!asides.empty())
+        {
+            s += L" What you ran after it stopped (" + std::wstring{ asides } + L") goes out of the conversation either way, so the restarted Claude does not see it.";
+        }
+        s += L"\n\nRestart interrupted: Agentmaster locks the tab and presses Esc the moment the restarted Claude starts running, so it waits for you.";
         s += L"\n\nRestart uninterrupted: the restarted Claude carries on with the turn on its own.";
         return s;
     }

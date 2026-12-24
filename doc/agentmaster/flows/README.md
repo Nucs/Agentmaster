@@ -215,7 +215,8 @@ a failed sign-in ("Not logged in · Please run /login" and its family) is restar
 the login file's time, never its contents — at 30 s … 30 min, waiting for a sign-in while it has not (INT-12 phase 9;
 2026-11-26) · a session whose last turn waited on background work a restart stopped ("Background shell command didn't finish
 before the previous session ended") is sent "Resume" by its window through the agentmaster-link mod, what stopped handed to
-the model as a system-reminder (INT-13; 2026-12-04) · a Search
+the model as a system-reminder (INT-13; 2026-12-04) · a turn cut off again before its continuation wrote a reply, or with a
+command typed over it, goes on after a restart like any cut-off turn (INT-15; 2026-12-24) · a Search
 pick's menu by the session's state: Activate,
 Wake, Go to topic (TGS-05; 380e86d64) · `agentmaster <verb>` answered by an unpackaged install's own exe, and the
 release CLI on the right profile (CLI-02 phase 3, CLI-K2; 4950ece21) · the installer's edge cases (INS-01 E3–E6;
@@ -516,7 +517,7 @@ phase 3 (MRU mode), TAB-05–TAB-09, STA-02's 20-prompt sample, STA-03 E1, E2, E
 (2.1.291 runs every Agent call in the background), E2 (the flash ring), STA-06 E1–E3, STA-07 E2, E3, E6, STA-08 phase 3
 (the host tab closed), E1–E3, STA-09 phase 1 (F-CORP), STA-10 phase 2 (the summary's link), STA-11 phases 1–3,
 STA-12 phase 3, E2, STA-13 E2–E4 (scheduled tasks and teammates are not mocked yet), STA-14 E1, E4, STA-15 E1–E2, STA-16 E1–E2, INT-01 E1–E9,
-INT-02, INT-03, INT-04 phases 2–3 (two windows, several busy tabs), E1–E8, INT-05–INT-07 (NOT BUILT), PQR-03 E3 and
+INT-02, INT-03, INT-04 phases 2–3 (two windows, several busy tabs), E1–E8, INT-05–INT-07 and INT-15 (NOT BUILT), PQR-03 E3 and
 PQR-05 E6 (a Telegram prompt: the fake Telegram is not built), PQR-06 E2 (a delivery in flight: no way to time it
 yet), PQR-07 E6, E8, PQR-08 phase 4 (the badge's mail button has no name on 0.8.0), PQR-09 phase 4 (Ctrl+G's
 editor), E1, PQR-11 E3–E5 (they need fault injection), PQR-12 phase 2 (PQR-K12 is intermittent), E2, E3,
