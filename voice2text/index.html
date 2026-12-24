@@ -1,0 +1,46 @@
+<!doctype html>
+<!-- SPDX-FileCopyrightText: 2026 Eli Belash -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!--
+  Agentmaster: the full-screen editor of the voice2text topic (doc/agentmaster/MESSAGING.md, section 21.66.8), a Telegram Mini App.
+  The bot's button opens it with the text in the address AFTER the '#', which a browser never sends to a site, and Save gives the text
+  back to the bot through Telegram. The policy below is what holds the page to that: it may load this folder's two files and Telegram's
+  own script, and it may connect to nothing (default-src 'none' covers connect-src, frames and images; the one data: image is the empty
+  icon, which keeps the browser from asking the site for one).
+
+  A published page serves every installed Agentmaster at once, older ones too. After a change to editor.css or editor.js raise their
+  "?v=" here: browsers keep a page's files for ten minutes, and a new page with an old script would be a page nobody ever tested.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>voice2text editor</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://telegram.org; style-src 'self'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<meta name="color-scheme" content="dark light">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="editor.css?v=1">
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="editor.js?v=1" defer></script>
+</head>
+<body>
+<!-- Telegram draws the Close button itself, so the page has none: two of them would sit on top of each other. -->
+<main id="editor" hidden>
+  <textarea id="words" dir="auto" spellcheck="false" autocomplete="off" aria-label="The text"></textarea>
+  <p id="note" role="status"></p>
+  <div class="buttons">
+    <button id="copy" type="button">📋 Copy all</button>
+    <button id="save" type="button">✅ Save</button>
+  </div>
+</main>
+<!-- Shown when the page has no text to edit: opened from a browser, or without the part of the address that carries the words. -->
+<main id="about" hidden>
+  <h1>voice2text editor</h1>
+  <p id="why"></p>
+  <p>This page is a part of <a href="https://github.com/Nucs/Agentmaster" target="_blank" rel="noopener">Agentmaster</a>. It sends your words nowhere: they come from Telegram and go back through Telegram.</p>
+</main>
+<noscript>This editor needs JavaScript.</noscript>
+</body>
+</html>
