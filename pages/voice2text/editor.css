@@ -1,0 +1,144 @@
+/* SPDX-FileCopyrightText: 2026 Eli Belash
+   SPDX-License-Identifier: AGPL-3.0-or-later
+
+   The voice2text editor's look: the text takes the whole screen, two big buttons stand under it. The colors are the user's own Telegram
+   theme (Telegram's script sets the --tg-theme-* values and changes them with the theme); the dark ones here show only without it. */
+
+:root {
+  color-scheme: dark light;
+  --back: var(--tg-theme-secondary-bg-color, #141c25);
+  --field: var(--tg-theme-bg-color, #0e1621);
+  --text: var(--tg-theme-text-color, #e9edf1);
+  --quiet: var(--tg-theme-hint-color, #8a97a4);
+  --accent: var(--tg-theme-button-color, #5eb5f7);
+  --on-accent: var(--tg-theme-button-text-color, #0e1621);
+  --wrong: var(--tg-theme-destructive-text-color, #ff7b72);
+  --link: var(--tg-theme-link-color, #5eb5f7);
+  /* Full screen puts the page under the phone's status bar and under Telegram's own Close and menu buttons: both heights stay free. */
+  --top: calc(var(--tg-safe-area-inset-top, 0px) + var(--tg-content-safe-area-inset-top, 0px));
+  --bottom: calc(var(--tg-safe-area-inset-bottom, 0px) + var(--tg-content-safe-area-inset-bottom, 0px));
+}
+
+* {
+  box-sizing: border-box;
+}
+
+/* Fixed, and as tall as the part of the screen the keyboard leaves free (editor.js, fit), so both buttons stay in reach while typing. */
+body {
+  position: fixed;
+  top: var(--shift, 0);
+  left: 0;
+  right: 0;
+  height: var(--height, 100%);
+  margin: 0;
+  background: var(--back);
+  color: var(--text);
+  font: 17px/1.45 system-ui, "Segoe UI", Roboto, sans-serif;
+}
+
+/* A line of a whole monitor's width cannot be read, so the column stays narrow on a big screen. */
+main {
+  height: 100%;
+  max-width: 60rem;
+  margin: 0 auto;
+  padding: calc(var(--top) + 12px) 12px calc(var(--bottom) + 12px);
+}
+
+/* main sets no display of its own above, but the editor's flex would beat the attribute the script hides it with. */
+[hidden] {
+  display: none !important;
+}
+
+#editor {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* 17px: under 16 an iPhone zooms the page in when the field takes the keyboard. */
+textarea {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  resize: none;
+  border: 2px solid transparent;
+  border-radius: 12px;
+  outline: 0;
+  padding: 12px;
+  background: var(--field);
+  color: var(--text);
+  font: inherit;
+  overscroll-behavior: contain;
+}
+
+textarea:focus {
+  border-color: var(--accent);
+}
+
+/* The note keeps its line while it is empty: buttons that jump when a word appears get tapped by mistake. */
+#note {
+  min-height: 1.45em;
+  margin: 0 4px;
+  color: var(--quiet);
+  font-size: 15px;
+}
+
+#note.wrong {
+  color: var(--wrong);
+}
+
+.buttons {
+  display: flex;
+  gap: 10px;
+}
+
+button {
+  flex: 1;
+  min-height: 54px;
+  border: 0;
+  border-radius: 12px;
+  background: rgb(127 137 147 / .28); /* readable on a light and on a dark theme alike */
+  color: var(--text);
+  font: 600 17px/1.2 system-ui, "Segoe UI", Roboto, sans-serif;
+  touch-action: manipulation; /* no wait for a second tap */
+}
+
+#save {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+button:disabled {
+  opacity: .45;
+}
+
+button:focus-visible {
+  outline: 3px solid var(--text);
+  outline-offset: 2px;
+}
+
+/* What a copy without the clipboard permission selects (editor.js, copyByHand): on the page, since a hidden field copies nothing, but
+   out of sight and out of the layout. */
+.offstage {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+}
+
+#about {
+  overflow: auto;
+}
+
+h1 {
+  margin: 0 0 .6em;
+  font-size: 22px;
+}
+
+a {
+  color: var(--link);
+}
