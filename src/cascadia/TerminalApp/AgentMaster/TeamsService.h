@@ -54,6 +54,11 @@
 // titler), /note (the session store's note) and /btw (a side question, answered on a worker thread while the session
 // works). The titler and the side question are reached through seams, so the harness never starts a claude.
 //
+// M16 (TEAMS_CHANNEL.md §15.3, §15.4, §15.10): three calls for the cog and the app layer. ListChannels reads the owner's
+// teams and their channels with each channel's kind (it BLOCKS: a worker thread's call), so the two ids need no typing;
+// TakeOverOffered says when the cog's Take over has something to take; SetPcNotifier takes the app layer's way to show a
+// notification on this PC, which the tick uses once per loss of the sign-in that reads the channel (_pcNoticeStep).
+//
 // Every entry point is no-throw (a failure is logged and the status line says it); every catch logs (Rule #18). Nothing runs
 // on a UI thread: Apply and Stop join the threads, which never wait long (an HTTP call in flight is aborted, and the Azure
 // CLI's run is detached).
@@ -322,6 +327,39 @@ namespace Agentmaster::Teams
         /// <remarks>The owner's click, never the connector's own choice: two installs that each took the channel back by
         /// themselves would post leases for ever.</remarks>
         void RequestTakeOver() noexcept;
+
+        /// <summary>
+        /// Whether the cog offers Take over now (TEAMS_CHANNEL.md §15.3): the connector runs, and another install's lease
+        /// keeps it silent. In every other state the button has nothing to take, so the cog greys it. Never throws.
+        /// </summary>
+        /// <returns>True while this install is silent because another one holds the channel.</returns>
+        /// <remarks>Any thread; the service's short lock only, never a network call.</remarks>
+        bool TakeOverOffered() const noexcept;
+
+        /// <summary>
+        /// The cog's channel list (TEAMS_CHANNEL.md §15.4): the owner's teams and each team's channels with their kinds,
+        /// so the team id and the channel id need no typing. Read with the sources the SAVED settings name (the Azure
+        /// CLI's token is the one that was measured to list them), the router's first choice first; a source that is
+        /// refused is left out and the next one is asked. Works while the connector does not run (no channel is set yet:
+        /// the case the list is for) — it then uses a client of its own for this call. Never throws.
+        /// </summary>
+        /// <returns>The channels in the list's order, or why there is no list (ChannelListResult::problem).</returns>
+        /// <remarks>
+        /// ⚠ BLOCKS: one request for the teams and one per team (at most kChannelListMaxTeams), and before them up to
+        /// kChannelListCliWaitMs for the Azure CLI's token, whose first read is a background run of `az`. Call it from a
+        /// worker thread, never from a UI thread. It reads nothing of the channel's messages and writes nothing anywhere.
+        /// </remarks>
+        ChannelListResult ListChannels() noexcept;
+
+        /// <summary>
+        /// Sets the PC's notifier (TEAMS_CHANNEL.md §15.10): how the connector shows a notification on this PC — a title
+        /// and one text — when it lost the sign-in that reads the channel. Set once per process by the app layer (a
+        /// Windows notification); without one (the test harness, unless a test sets one) nothing is shown at the PC and
+        /// nothing is marked as told. Never throws.
+        /// </summary>
+        /// <param name="notifier">Shows one notification (title, text). Called on the service's tick thread, outside its
+        /// lock; it must not throw (a throw is logged and dropped) and must not call back into the service.</param>
+        void SetPcNotifier(std::function<void(const std::wstring&, const std::wstring&)> notifier) noexcept;
 
     private:
         /// <summary>
@@ -797,6 +835,16 @@ namespace Agentmaster::Teams
         /// <param name="nowMs">The clock (Unix ms).</param>
         /// <exception cref="std::bad_alloc">If a notice cannot be built.</exception>
         void _capabilityStep(int64_t nowMs);
+        /// <summary>
+        /// Tells the owner AT THE PC that the connector lost the sign-in that reads the channel (§15.10): one notification
+        /// per loss, through the notifier the app layer set (SetPcNotifier). It needs no legend and no token that posts,
+        /// so it also tells a loss that the channel's own notice (_capabilityStep) cannot. The loss's end shows nothing —
+        /// it is the owner's own act at this PC — and only clears the mark, so the next loss is told again. Nothing is
+        /// marked while there is no notifier or the app's notifications are off: the loss is then told when a way comes.
+        /// Tick thread, while the install works, AFTER _capabilityStep (which keeps the loss's clock). Never throws.
+        /// </summary>
+        /// <param name="nowMs">The clock (Unix ms).</param>
+        void _pcNoticeStep(int64_t nowMs) noexcept;
         /// <summary>The legend post's answer (on the send thread): keeps its id and journals it, or schedules a new try.</summary>
         /// <param name="r">The answer.</param>
         /// <param name="boardHash">The board the post carried.</param>
@@ -2393,6 +2441,17 @@ namespace Agentmaster::Teams
         int64_t _readLostSinceMs{ 0 };
         /// <summary>Since when no source can edit, in this run (Unix ms; 0 = one can). The tick thread's only.</summary>
         int64_t _editLostSinceMs{ 0 };
+        /// <summary>
+        /// §15.10: how a notification is shown on this PC (SetPcNotifier; empty = no way: nothing is shown and nothing is
+        /// marked as told). Under _mtx; the tick takes a copy and calls it outside the lock.
+        /// </summary>
+        std::function<void(const std::wstring&, const std::wstring&)> _pcNotifier;
+        /// <summary>
+        /// §15.10: the app's master switch for notifications (AppSettings::notificationsEnabled, read at Apply). Off: the
+        /// loss of the reader is not told at the PC and not marked as told, so it is told when the switch comes back on
+        /// while the reader is still lost. Under _mtx.
+        /// </summary>
+        bool _pcNotifications{ true };
         /// <summary>
         /// When the owner last acted in Teams (a reply, a new post, an emoji that acts; Unix ms; 0 = not in this run): one
         /// of the pace's triggers (D-C14, NextPollDelayMs). Under _mtx.

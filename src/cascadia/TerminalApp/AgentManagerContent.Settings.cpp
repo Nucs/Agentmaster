@@ -1480,13 +1480,16 @@ namespace winrt::TerminalApp::implementation
         });
         panel.Children().Append(_setMsgSecretaryForget);
 
+        // TEAMS_CHANNEL.md §15.3, §15.4, §15.6 (M16) added to this section: the channel list (Find my channels), the owner's
+        // word that the channel is theirs alone, the switch for a channel that is not private, how much Teams may do on
+        // this PC, and Take over. Eleven settings in all now; the two lists and Take over act at once, the rest on Save.
         // TEAMS_CHANNEL.md §10 (M7): the bot-less Teams connector, in the Messaging tab beside the Telegram bot. Eight plain
         // settings (nothing secret: the app's sign-in is the service's device-code flow, kept in Credential Manager) applied
         // by a Save like the bot's (TerminalPage's settings sink calls TeamsService::Apply); the two sign-in buttons act on the
         // RUNNING service at once.
         panel.Children().Append(SettingsSeparator(L"TEAMS CHANNEL (NO BOT)"));
         {
-            auto steps = Text(L"Mirrors the fleet into ONE Teams channel, posted as you through Microsoft Graph: no bot and no administrator. Each session gets a thread whose first post is its card; your replies in a thread are queued prompts; emoji on a card are its buttons (a legend post lists them: pin it); a NEW post opens a session; the \U0001F50E Search thread finds old ones. Use a private channel whose only member is you: every post reads as your own words. Setup: in Teams, the channel's \x22\x2026\x22 \x2192 Get link to channel: groupId= is the team id, the 19:\x2026@thread.tacv2 part is the channel id. Sign in to the Azure CLI (az login) for the edits; to read your replies, give the app id of an app your tenant already allows. Save, then Sign in and enter the code the line below shows at the page it names.", 11, false, 0.75);
+            auto steps = Text(L"Mirrors the fleet into ONE Teams channel, posted as you through Microsoft Graph: no bot and no administrator. Each session gets a thread whose first post is its card; your replies in a thread are queued prompts; emoji on a card are its buttons (a legend post lists them: pin it); a NEW post opens a session; the \U0001F50E Search thread finds old ones. Use a private channel whose only member is you: every post reads as your own words. Setup: in Teams, the channel's \x22\x2026\x22 \x2192 Get link to channel: groupId= is the team id, the 19:\x2026@thread.tacv2 part is the channel id \x2014 or press Find my channels and pick it. Tick the box that says you are the channel's only member: the connector does not start without it. Sign in to the Azure CLI (az login) for the edits; to read your replies, give the app id of an app your tenant already allows. Save, then Sign in and enter the code the line below shows at the page it names.", 11, false, 0.75);
             steps.TextWrapping(TextWrapping::Wrap);
             panel.Children().Append(steps);
         }
@@ -1504,6 +1507,58 @@ namespace winrt::TerminalApp::implementation
         _setTeamsChannelId.PlaceholderText(L"19:\x2026@thread.tacv2");
         AgentSetTip(_setTeamsChannelId, L"The channel Agentmaster writes into: a PRIVATE channel whose only member is you, since every post reads as yours. Copy it from the channel's link (Get link to channel), decoded or not.");
         panel.Children().Append(_setTeamsChannelId);
+        // TEAMS_CHANNEL.md §15.4 (M16): the channel list — the owner's teams and channels with their kinds, so the two ids
+        // above need no typing. The read is the service's (TeamsService::ListChannels: one request per team, and a wait
+        // for the Azure CLI's token), so it runs on a worker thread and comes back through the dispatcher.
+        {
+            auto row = StackPanel{};
+            row.Orientation(Orientation::Horizontal);
+            row.Spacing(8);
+            _setTeamsFindChannels = Button{};
+            _setTeamsFindChannels.Content(winrt::box_value(L"Find my channels"));
+            AgentSetTip(_setTeamsFindChannels, L"Lists your teams and their channels with each channel's kind, read with the sign-ins the SAVED settings name (the Azure CLI's does it: az login). It only reads the lists: nothing is posted, and no message is read. The first answer can take half a minute while the Azure CLI gives its token. Pick a channel from the list beside it and its two ids go into the boxes above.");
+            _setTeamsFindChannels.Click([this](const IInspectable&, const RoutedEventArgs&) { _FindTeamsChannels(); });
+            row.Children().Append(_setTeamsFindChannels);
+            _setTeamsChannelPick = ComboBox{};
+            _teamsChannelIds.clear(); // a new picker has no items: no ids of a list an earlier picker showed
+            _setTeamsChannelPick.PlaceholderText(L"Pick a channel from the list");
+            _setTeamsChannelPick.MinWidth(280);
+            _setTeamsChannelPick.IsEnabled(false); // nothing to pick until a list was read
+            AgentSetTip(_setTeamsChannelPick, L"The channels Find my channels read: the private ones first. A pick writes the team id and the channel id into the boxes above; Save applies them. Only a private channel whose only member is you fits: every post there reads as your own words.");
+            _setTeamsChannelPick.SelectionChanged([this](const IInspectable&, const SelectionChangedEventArgs&) {
+                // A refill clears the list first, which raises this with no selection: only a real pick writes the boxes.
+                const int32_t sel = _setTeamsChannelPick ? _setTeamsChannelPick.SelectedIndex() : -1;
+                if (sel < 0 || static_cast<size_t>(sel) >= _teamsChannelIds.size())
+                {
+                    return;
+                }
+                const auto& picked = _teamsChannelIds[static_cast<size_t>(sel)];
+                if (_setTeamsTeamId)
+                {
+                    _setTeamsTeamId.Text(winrt::hstring{ picked.first });
+                }
+                if (_setTeamsChannelId)
+                {
+                    _setTeamsChannelId.Text(winrt::hstring{ picked.second });
+                }
+            });
+            row.Children().Append(_setTeamsChannelPick);
+            panel.Children().Append(row);
+        }
+        _setTeamsChannelNote = Text(L"", 11, false, 0.75);
+        _setTeamsChannelNote.TextWrapping(TextWrapping::Wrap);
+        panel.Children().Append(_setTeamsChannelNote);
+        // §15.4: the owner's word that the channel is theirs alone. The connector does not start without it: every post
+        // reads as the owner's own words, and Graph does not let these sign-ins read the member list, so nobody else can know.
+        _setTeamsSoleMember = CheckBox{};
+        _setTeamsSoleMember.Content(winrt::box_value(L"I am the only member of this channel"));
+        _setTeamsSoleMember.MinWidth(0);
+        AgentSetTip(_setTeamsSoleMember, L"Your word that nobody else is a member of the channel. The connector does not start without it: everything Agentmaster posts there \x2014 your prompts, Claude's replies, the terminal's screen \x2014 reads as written by you, and whoever is a member reads it. Agentmaster cannot check it for you (the sign-ins it uses may not read the member list).");
+        panel.Children().Append(_setTeamsSoleMember);
+        _setTeamsAllowShared = ToggleSwitch{};
+        _setTeamsAllowShared.Header(winrt::box_value(L"Allow a channel that is not private"));
+        AgentSetTip(_setTeamsAllowShared, L"Off (the default): the connector reads the channel's kind at its start and refuses a standard channel (its whole team reads it) and a shared one (people of other teams read it). On: it runs there too, and the status line says which kind the channel is. A kind that no sign-in could read is never refused; the status line then says that it is not known.");
+        panel.Children().Append(_setTeamsAllowShared);
         _setTeamsClientId = TextBox{};
         _setTeamsClientId.Header(winrt::box_value(L"App id for reading (optional)"));
         _setTeamsClientId.PlaceholderText(L"the application (client) id of an app your tenant already allows");
@@ -1527,6 +1582,15 @@ namespace winrt::TerminalApp::implementation
         _setTeamsMarkers.PlaceholderText(L"\U0001F916 (space-separated)");
         AgentSetTip(_setTeamsMarkers, L"Space-separated prefixes of OTHER tools' posts in the same channel: a new post that starts with one never opens a session. Applies at once.");
         panel.Children().Append(_setTeamsMarkers);
+        // TEAMS_CHANNEL.md §15.6 (M16): how much the owner's Teams account may do on this PC. The items' order is the
+        // setting's three words (all, actions, none): an item's index is read back on Save.
+        _setTeamsInbound = ComboBox{};
+        _setTeamsInbound.Header(winrt::box_value(L"What Teams may do on this PC"));
+        _setTeamsInbound.Items().Append(winrt::box_value(L"Prompts, commands and emoji (the default)")); // index 0 == "all"
+        _setTeamsInbound.Items().Append(winrt::box_value(L"Emoji only: no words from Teams reach Claude")); // index 1 == "actions"
+        _setTeamsInbound.Items().Append(winrt::box_value(L"Nothing: a mirror with alerts")); // index 2 == "none"
+        AgentSetTip(_setTeamsInbound, L"Whoever holds your Teams sign-in can write a reply, and a reply runs on this PC. Prompts, commands and emoji: everything works. Emoji only: the emoji on a card still act (the screen, the status, Esc, Enter, park, wake, a fork), and nothing you WRITE in Teams is sent \x2014 a reply is answered with one line that says so, and a new post opens no session. Nothing: the channel is not read at all; Agentmaster only posts and alerts. Applies at Save (a change to or from Nothing restarts the connector).");
+        panel.Children().Append(_setTeamsInbound);
         {
             auto row = StackPanel{};
             row.Orientation(Orientation::Horizontal);
@@ -1591,6 +1655,23 @@ namespace winrt::TerminalApp::implementation
                 _RefreshTeamsStatus();
             });
             row.Children().Append(_setTeamsSignOut);
+            // TEAMS_CHANNEL.md §15.3 (M16): Take over — the owner's click moves the channel to this install when another
+            // one holds it. Enabled only while the service offers it (_RefreshTeamsStatus): in every other state there is
+            // nothing to take. The lease is posted by the service's own threads, so the line is read again a moment later.
+            _setTeamsTakeOver = Button{};
+            _setTeamsTakeOver.Content(winrt::box_value(L"Take over"));
+            _setTeamsTakeOver.IsEnabled(false);
+            AgentSetTip(_setTeamsTakeOver, L"One install works in a channel at a time. When the line below says that another install holds this channel, Take over posts this install's lease under the legend: this install then works here, and the other one reads the newer lease at its next poll (a minute at most) and goes silent. Greyed while there is nothing to take.");
+            _setTeamsTakeOver.Click([this](const IInspectable&, const RoutedEventArgs&) {
+                if (const auto& svc = ::Agentmaster::SharedEngine().teams)
+                {
+                    svc->RequestTakeOver();
+                }
+                ::Agentmaster::LogNav(L"teams-take-over (cog)");
+                _RefreshTeamsStatus();
+                _RefreshTeamsStatusLater();
+            });
+            row.Children().Append(_setTeamsTakeOver);
             panel.Children().Append(row);
         }
         _setTeamsStatus = Text(L"", 11, false, 0.75);
@@ -3897,6 +3978,21 @@ namespace winrt::TerminalApp::implementation
             _setTeamsUseAzureCli.IsOn(_appSettings.teamsUseAzureCli);
             _setTeamsVerbose.IsOn(_appSettings.teamsVerbose);
             _setTeamsMarkers.Text(winrt::hstring{ _appSettings.teamsForeignMarkers });
+            // §15.4, §15.6 (M16): the owner's word about the channel, the switch for a channel that is not private, and how
+            // much Teams may do — a word the setting does not know reads as "all", as the service reads it.
+            if (_setTeamsSoleMember)
+            {
+                _setTeamsSoleMember.IsChecked(_appSettings.teamsSoleMemberConfirmed);
+            }
+            if (_setTeamsAllowShared)
+            {
+                _setTeamsAllowShared.IsOn(_appSettings.teamsAllowSharedChannel);
+            }
+            if (_setTeamsInbound)
+            {
+                const auto mode = ::Agentmaster::Teams::InboundModeFromWord(_appSettings.teamsInbound);
+                _setTeamsInbound.SelectedIndex(mode == ::Agentmaster::Teams::InboundMode::Actions ? 1 : (mode == ::Agentmaster::Teams::InboundMode::None ? 2 : 0));
+            }
             _RefreshTeamsStatus();
         }
         if (_setMsgFilesMode)
@@ -5370,6 +5466,23 @@ namespace winrt::TerminalApp::implementation
             _appSettings.teamsUseAzureCli = _setTeamsUseAzureCli.IsOn();
             _appSettings.teamsVerbose = _setTeamsVerbose.IsOn();
             _appSettings.teamsForeignMarkers = std::wstring{ _setTeamsMarkers.Text() };
+            // §15.4, §15.6 (M16). A control that was not built leaves its setting as it is (a hand-written value stays).
+            if (_setTeamsSoleMember)
+            {
+                _appSettings.teamsSoleMemberConfirmed = _setTeamsSoleMember.IsChecked() && _setTeamsSoleMember.IsChecked().Value();
+            }
+            if (_setTeamsAllowShared)
+            {
+                _appSettings.teamsAllowSharedChannel = _setTeamsAllowShared.IsOn();
+            }
+            if (_setTeamsInbound)
+            {
+                // The items' order is the setting's three words; no selection (it cannot happen once the cog loaded) keeps "all".
+                const int32_t picked = _setTeamsInbound.SelectedIndex();
+                _appSettings.teamsInbound = ::Agentmaster::Teams::InboundModeWord(picked == 1 ? ::Agentmaster::Teams::InboundMode::Actions :
+                                                                                 picked == 2 ? ::Agentmaster::Teams::InboundMode::None :
+                                                                                               ::Agentmaster::Teams::InboundMode::All);
+            }
         }
         if (_setMsgFilesMode)
         {
@@ -8099,16 +8212,209 @@ namespace winrt::TerminalApp::implementation
                 return;
             }
             std::wstring status = L"Teams: not part of this build.";
+            bool takeOverOffered = false;
             if (const auto& svc = ::Agentmaster::SharedEngine().teams)
             {
                 status = svc->StatusText(); // the service's short lock only: never a network call
+                takeOverOffered = svc->TakeOverOffered(); // §15.3: another install holds the channel (the same short lock)
             }
             _setTeamsStatus.Text(winrt::hstring{ status });
+            if (_setTeamsTakeOver)
+            {
+                // Greyed while there is nothing to take: the click would post a lease the owner did not mean.
+                _setTeamsTakeOver.IsEnabled(takeOverOffered);
+            }
         }
         catch (...)
         {
             // Rule #18. Recovery: the line keeps its last text.
             ::Agentmaster::AgentLogCaughtException(L"_RefreshTeamsStatus");
+        }
+    }
+
+    void AgentManagerContent::_RefreshTeamsStatusLater() noexcept
+    {
+        try
+        {
+            auto weak = get_weak();
+            auto disp = _dispatcher;
+            if (!disp)
+            {
+                return;
+            }
+            // The service acts on its own threads a moment after the button: the line is read again twice (2.5 s, then 8 s
+            // after the call) on this window's dispatcher, through a weak reference (the cog may close first).
+            std::thread([weak, disp]() noexcept {
+                try
+                {
+                    for (const int waitMs : { 2500, 5500 })
+                    {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(waitMs));
+                        disp.TryEnqueue([weak]() {
+                            if (auto self = weak.get())
+                            {
+                                self->_RefreshTeamsStatus();
+                            }
+                        });
+                    }
+                }
+                catch (...)
+                {
+                    // Rule #18: an exception escaping a std::thread would end the process. Recovery: no later refresh.
+                    ::Agentmaster::AgentLogCaughtException(L"teams status (later refresh)");
+                }
+            }).detach();
+        }
+        catch (...)
+        {
+            // Rule #18: no later refresh (the thread did not start); the line is read again when the cog opens.
+            ::Agentmaster::AgentLogCaughtException(L"teams status (later refresh thread)");
+        }
+    }
+
+    void AgentManagerContent::_FindTeamsChannels() noexcept
+    {
+        try
+        {
+            if (_teamsChannelListRunning)
+            {
+                return; // one read at a time: the button is greyed, and a key press on it lands here too
+            }
+            const std::shared_ptr<::Agentmaster::Teams::TeamsService> svc = ::Agentmaster::SharedEngine().teams;
+            if (!svc)
+            {
+                if (_setTeamsChannelNote)
+                {
+                    _setTeamsChannelNote.Text(L"Teams: not part of this build.");
+                }
+                return;
+            }
+            auto disp = _dispatcher;
+            if (!disp)
+            {
+                return; // no way back to this thread for the answer
+            }
+            _teamsChannelListRunning = true;
+            if (_setTeamsFindChannels)
+            {
+                _setTeamsFindChannels.IsEnabled(false);
+            }
+            if (_setTeamsChannelNote)
+            {
+                _setTeamsChannelNote.Text(L"Reading your teams and their channels\x2026 The first answer can take half a minute while the Azure CLI gives its token.");
+            }
+            ::Agentmaster::LogNav(L"teams-find-channels (cog)");
+            auto weak = get_weak();
+            // The read BLOCKS (one request per team, and a wait for the Azure CLI's token): a worker thread makes it, and
+            // hands plain values back to this window's dispatcher — the lines, the ids behind them, the line under the list.
+            std::thread([weak, disp, svc]() noexcept {
+                std::vector<std::wstring> labels;
+                std::vector<std::pair<std::wstring, std::wstring>> ids;
+                std::wstring note;
+                try
+                {
+                    const ::Agentmaster::Teams::ChannelListResult result = svc->ListChannels();
+                    labels.reserve(result.choices.size());
+                    ids.reserve(result.choices.size());
+                    for (const ::Agentmaster::Teams::ChannelChoice& choice : result.choices)
+                    {
+                        labels.push_back(::Agentmaster::Teams::ChannelChoiceLabel(choice));
+                        ids.emplace_back(choice.teamId, choice.channelId);
+                    }
+                    note = ::Agentmaster::Teams::ChannelListSummary(result);
+                }
+                catch (...)
+                {
+                    // Rule #18: an exception escaping a std::thread would end the process. Recovery: an empty list, and the
+                    // button comes back below.
+                    ::Agentmaster::AgentLogCaughtException(L"teams find channels (worker)");
+                    labels.clear();
+                    ids.clear();
+                }
+                try
+                {
+                    disp.TryEnqueue([weak, labels, ids, note]() {
+                        if (auto self = weak.get())
+                        {
+                            self->_ShowTeamsChannelList(labels, ids, note);
+                        }
+                    });
+                }
+                catch (...)
+                {
+                    // Rule #18. Recovery: the answer is lost, and the button stays greyed in this window (its dispatcher took
+                    // nothing: the window is closing). The two ids can still be typed.
+                    ::Agentmaster::AgentLogCaughtException(L"teams find channels (hand back)");
+                }
+            }).detach();
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: no read was started (the thread could not start): the button works again.
+            ::Agentmaster::AgentLogCaughtException(L"_FindTeamsChannels");
+            _teamsChannelListRunning = false;
+            try
+            {
+                if (_setTeamsFindChannels)
+                {
+                    _setTeamsFindChannels.IsEnabled(true);
+                }
+            }
+            catch (...)
+            {
+                ::Agentmaster::AgentLogCaughtException(L"_FindTeamsChannels (the button)");
+            }
+        }
+    }
+
+    void AgentManagerContent::_ShowTeamsChannelList(const std::vector<std::wstring>& labels, const std::vector<std::pair<std::wstring, std::wstring>>& ids, const std::wstring& note) noexcept
+    {
+        try
+        {
+            _teamsChannelListRunning = false;
+            if (_setTeamsFindChannels)
+            {
+                _setTeamsFindChannels.IsEnabled(true);
+            }
+            if (_setTeamsChannelNote)
+            {
+                _setTeamsChannelNote.Text(winrt::hstring{ note.empty() ? std::wstring{ L"The list could not be read (hooks.log says why)." } : note });
+            }
+            if (!_setTeamsChannelPick)
+            {
+                return;
+            }
+            // The ids first: clearing and filling the items raises SelectionChanged, whose handler reads them by index. A
+            // list whose two halves differ in length (it cannot happen: one loop made both) is shown as no list.
+            const bool whole = labels.size() == ids.size();
+            _teamsChannelIds.clear();
+            _setTeamsChannelPick.Items().Clear();
+            if (whole)
+            {
+                _teamsChannelIds = ids;
+                for (const std::wstring& label : labels)
+                {
+                    _setTeamsChannelPick.Items().Append(winrt::box_value(winrt::hstring{ label }));
+                }
+            }
+            _setTeamsChannelPick.IsEnabled(!_teamsChannelIds.empty());
+            // The channel the two boxes name already is shown as picked, so the owner sees where the connector points. The
+            // boxes are compared as typed (a channel id copied from a link in its encoded form matches nothing: no pick).
+            const std::wstring team = _setTeamsTeamId ? std::wstring{ _setTeamsTeamId.Text() } : std::wstring{};
+            const std::wstring channel = _setTeamsChannelId ? std::wstring{ _setTeamsChannelId.Text() } : std::wstring{};
+            for (size_t k = 0; k < _teamsChannelIds.size(); ++k)
+            {
+                if (_teamsChannelIds[k].first == team && _teamsChannelIds[k].second == channel)
+                {
+                    _setTeamsChannelPick.SelectedIndex(static_cast<int32_t>(k));
+                    break;
+                }
+            }
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the picker may show a part of the list; the two ids can still be typed.
+            ::Agentmaster::AgentLogCaughtException(L"_ShowTeamsChannelList");
         }
     }
 

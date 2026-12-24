@@ -789,6 +789,8 @@ namespace Agentmaster::Teams
                 // (the settings every launch at the PC uses). Read by the next model step: no restart.
                 _launchModelsSpec = settings.launchModels;
                 _settingsModel = settings.model;
+                // §15.10: the app's master switch for notifications decides whether a lost reader is told at the PC too.
+                _pcNotifications = settings.notificationsEnabled;
                 search = _search;
                 _autoSignInTried = false; // each Apply may offer one new sign-in code (a cog Save is a way to ask for one)
             }
@@ -1302,6 +1304,198 @@ namespace Agentmaster::Teams
         }
     }
 
+    bool TeamsService::TakeOverOffered() const noexcept
+    {
+        try
+        {
+            std::lock_guard lk{ _mtx };
+            return TakeOverIsOffered(_running, _hold);
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the button stays greyed for this look; the cog's next refresh asks again.
+            LogSwallowedException(L"TeamsService::TakeOverOffered");
+            return false;
+        }
+    }
+
+    void TeamsService::SetPcNotifier(std::function<void(const std::wstring&, const std::wstring&)> notifier) noexcept
+    {
+        try
+        {
+            std::lock_guard lk{ _mtx };
+            _pcNotifier = std::move(notifier); // read by the tick's next capability step
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: no notification at the PC in this run (the channel's notice and the status line still say it).
+            LogSwallowedException(L"TeamsService::SetPcNotifier");
+        }
+    }
+
+    ChannelListResult TeamsService::ListChannels() noexcept
+    {
+        ChannelListResult out;
+        try
+        {
+            std::shared_ptr<GraphClient> http;
+            bool useCli = false;
+            {
+                std::lock_guard lk{ _mtx };
+                http = _http;
+                useCli = _config.useAzureCli;
+            }
+            if (!http)
+            {
+                // The connector does not run — no channel is set yet, which is the very case this list is for. A client of
+                // this call's own; it ends with the call.
+                http = std::make_shared<GraphClient>();
+            }
+            // The tokens. The Azure CLI's comes from a background run of `az` that the first question starts, so the list
+            // waits for it a short time: a list that answered "no sign-in" two seconds before the token arrived would send
+            // the owner away with nothing. A state that names a failure is the LAST run's, so even then it waits a moment.
+            SourceTokens tokens = _sourceTokens(*http, useCli);
+            for (int64_t waitedMs = 0; useCli && !tokens.cli && tokens.cliProblem.empty();)
+            {
+                const std::wstring state = _cli->StateText();
+                const bool saysFailure = !state.empty() && state != L"ready";
+                if (waitedMs >= (saysFailure ? kChannelListCliFailWaitMs : kChannelListCliWaitMs))
+                {
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(kChannelListCliPollMs));
+                waitedMs += kChannelListCliPollMs;
+                tokens = _sourceTokens(*http, useCli);
+            }
+            if (!tokens.app && !tokens.cli)
+            {
+                // Why nothing can list: the Azure CLI's own words when it is switched on (not found, run az login), else
+                // what to switch on.
+                if (!tokens.cliProblem.empty())
+                {
+                    out.problem = tokens.cliProblem;
+                }
+                else if (useCli)
+                {
+                    const std::wstring state = _cli->StateText();
+                    out.problem = L"the Azure CLI: " + (state.empty() || state == L"ready" ? std::wstring{ L"its token did not come yet (press the button again)" } : state);
+                }
+                else
+                {
+                    out.problem = L"no sign-in can list your teams: switch on the Azure CLI's sign-in (and Save), or sign in to the app";
+                }
+                _log(L"[teams] channel list: " + out.problem);
+                return out;
+            }
+            // One list, page by page. `take` gets each page's body; the answer that comes back is the first one that was
+            // no success (the list stops there), else the last page's.
+            const auto readPages = [&http](const std::wstring& firstPath, const std::wstring& bearer, std::wstring_view what, const std::function<void(const json::Value&)>& take) {
+                GraphResult r;
+                std::wstring next = firstPath;
+                for (size_t page = 0; page < kChannelListMaxPages && !next.empty(); ++page)
+                {
+                    r = http->Call(L"GET", next, bearer, nullptr, what);
+                    if (!r.Ok())
+                    {
+                        return r;
+                    }
+                    take(r.body);
+                    next = r.body.StrAt(L"@odata.nextLink");
+                }
+                return r;
+            };
+            // The teams: each source that holds a scope for such a read is asked, the router's first choice first; one that
+            // is refused is left out and the next one is asked (as the channel's kind is read, §15.4).
+            std::vector<JoinedTeam> teams;
+            std::optional<size_t> used;
+            std::wstring refusal;
+            std::vector<RefusedPair> asked;
+            for (;;)
+            {
+                const std::optional<size_t> source = PickTokenFor(GraphOp::ReadMeta, tokens.views, asked);
+                if (!source)
+                {
+                    break;
+                }
+                const AccessToken& token = *source == kAppSource ? *tokens.app : *tokens.cli;
+                std::vector<JoinedTeam> got;
+                const GraphResult r = readPages(JoinedTeamsPath(), token.token, L"joined teams", [&got](const json::Value& body) {
+                    std::vector<JoinedTeam> page = ParseJoinedTeams(body);
+                    got.insert(got.end(), std::make_move_iterator(page.begin()), std::make_move_iterator(page.end()));
+                });
+                if (r.Ok())
+                {
+                    teams = std::move(got);
+                    used = source;
+                    break;
+                }
+                refusal = std::wstring{ SourceWord(*source) } + L": " + Describe(r);
+                if (r.aborted)
+                {
+                    break; // the connector stops: nobody else is asked
+                }
+                asked.emplace_back(*source, GraphOp::ReadMeta);
+            }
+            if (!used)
+            {
+                out.problem = refusal.empty() ? std::wstring{ L"no sign-in here holds a permission that lists your teams (the Azure CLI's does: az login)" } :
+                                                L"your teams could not be listed (" + refusal + L")";
+                _log(L"[teams] channel list: " + out.problem);
+                return out;
+            }
+            // The channels, team by team, with the source that listed the teams. A team that cannot be read is counted and
+            // left out: one refused team must not cost the owner the whole list.
+            const AccessToken& token = *used == kAppSource ? *tokens.app : *tokens.cli;
+            if (teams.size() > kChannelListMaxTeams)
+            {
+                out.teamsLeftOut += teams.size() - kChannelListMaxTeams;
+                teams.resize(kChannelListMaxTeams);
+            }
+            for (const JoinedTeam& team : teams)
+            {
+                std::vector<ChannelChoice> got;
+                const GraphResult r = readPages(TeamChannelsPath(team.id), token.token, L"team channels", [&got, &team](const json::Value& body) {
+                    std::vector<ChannelChoice> page = ParseTeamChannels(body, team);
+                    got.insert(got.end(), std::make_move_iterator(page.begin()), std::make_move_iterator(page.end()));
+                });
+                if (r.aborted)
+                {
+                    out.problem = L"the connector stopped while the list was read";
+                    out.choices.clear();
+                    return out;
+                }
+                if (!r.Ok())
+                {
+                    ++out.teamsLeftOut;
+                    continue;
+                }
+                ++out.teamsRead;
+                out.choices.insert(out.choices.end(), std::make_move_iterator(got.begin()), std::make_move_iterator(got.end()));
+            }
+            SortChannelChoices(out.choices);
+            // Counts only: a team's or a channel's name is the owner's own data, and hooks.log is a diagnostic log.
+            _log(L"[teams] channel list: " + std::to_wstring(out.choices.size()) + L" channel(s) in " + std::to_wstring(out.teamsRead) + L" team(s) by " + SourceLogName(*used) +
+                 (out.teamsLeftOut > 0 ? L", " + std::to_wstring(out.teamsLeftOut) + L" team(s) left out" : std::wstring{}));
+            return out;
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: no list; the two ids can still be typed.
+            LogSwallowedException(L"TeamsService::ListChannels");
+            out.choices.clear();
+            try
+            {
+                out.problem = L"the list failed (hooks.log says why)";
+            }
+            catch (...)
+            {
+                // std::bad_alloc for the words themselves: the result names no problem, and the cog shows an empty list.
+                LogSwallowedException(L"TeamsService::ListChannels (the failure's words)");
+            }
+            return out;
+        }
+    }
+
     // ===== the tick ==========================================================================================================
 
     void TeamsService::_tickLoop() noexcept
@@ -1391,6 +1585,8 @@ namespace Agentmaster::Teams
         if (works)
         {
             _capabilityStep(nowMs);
+            // §15.10: after it (it keeps the loss's clock) — the PC's own notification of a lost reader. Never throws.
+            _pcNoticeStep(nowMs);
             // §15.12: before the threads' pass — a note that was written since the last look is on its card in this pass.
             _notesStep();
             _threadsStep(nowMs);
@@ -4766,6 +4962,54 @@ namespace Agentmaster::Teams
         {
             _postToRoot(legendId, EditBackNoticeHtml(), {});
             _log(L"[teams] posts are edited again: told under the legend");
+        }
+    }
+
+    void TeamsService::_pcNoticeStep(int64_t nowMs) noexcept
+    {
+        try
+        {
+            std::function<void(const std::wstring&, const std::wstring&)> notifier;
+            {
+                std::lock_guard lk{ _mtx };
+                if (!_readsBy.empty())
+                {
+                    // A source reads: a loss that was told has ended (the owner signed in again). Nothing is shown for the
+                    // end — it is the owner's own act at this PC —, and the mark goes, so the next loss is told again.
+                    if (_state.toldReadLostAtPc)
+                    {
+                        _state.toldReadLostAtPc = false;
+                        _stateDirty = true;
+                    }
+                    return;
+                }
+                // Reading is expected only with an app and with inbound switched on (the channel's notice asks the same,
+                // _capabilityStep). With no notifier, or with the app's notifications off, there is no way to say it now:
+                // nothing is marked, so the loss is told when a way comes.
+                const bool readExpected = !_config.clientId.empty() && _config.inbound != InboundMode::None;
+                if (!readExpected || !_pcNotifier || !_pcNotifications)
+                {
+                    return;
+                }
+                // The same rule as the channel's notice: only a capability that WORKED here is lost, only after the grace
+                // (a token's renewal looks the same for a moment), and once.
+                if (DecideCapabilityNotice(false, _state.couldRead, _state.toldReadLostAtPc, _readLostSinceMs, nowMs) != CapabilityNotice::Lost)
+                {
+                    return;
+                }
+                notifier = _pcNotifier; // the copy first: it can throw, and a mark without a notification would hide the loss
+                _state.toldReadLostAtPc = true; // marked when it is handed over: once per loss
+                _stateDirty = true;
+            }
+            // Outside the lock: the notifier is the app layer's (a Windows notification), and may take its time.
+            notifier(ReadLostPcTitle(), ReadLostPcText());
+            _log(L"[teams] nothing can read the channel any more: told at the PC (a notification)");
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the notification may not have shown; the mark stands (a notifier that throws would throw
+            // at every tick), and the channel's notice and the status line still say it.
+            LogSwallowedException(L"TeamsService::_pcNoticeStep");
         }
     }
 

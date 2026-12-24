@@ -366,6 +366,66 @@ namespace
         return hwnd;
     }
 
+    /// <summary>
+    /// Agentmaster (TEAMS_CHANNEL.md §15.10): shows ONE plain Windows notification — a title and one text — that belongs
+    /// to no session: the Teams connector lost the sign-in that reads its channel, so the owner's replies there do
+    /// nothing until they sign in again. A click only brings the app to the front ("--from-toast", the launch word the
+    /// app knows as a no-op), since there is no tab to jump to.
+    /// </summary>
+    /// <param name="title">The title (plain text).</param>
+    /// <param name="text">The text under it (plain text).</param>
+    /// <remarks>
+    /// Any thread. The caller is an engine thread that never touched COM (the connector's tick thread), so the
+    /// multithreaded apartment is entered for this call and left again — only when the entry SUCCEEDED (S_OK, or S_FALSE
+    /// for a thread that was in it already: both count one more entry); a thread that lives in another apartment
+    /// (RPC_E_CHANGED_MODE) is left as it is. Every notification object is released inside the try block, before the
+    /// apartment is left. Never throws: a notification that cannot be shown (no package identity, notifications
+    /// switched off in Windows) is logged and dropped — the channel's own notice and the cog's status line still say it.
+    /// </remarks>
+    void _ShowAgentmasterPlainToast(const std::wstring& title, const std::wstring& text) noexcept
+    {
+        const HRESULT entered = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        try
+        {
+            namespace notif = winrt::Windows::UI::Notifications;
+            // Two text lines (ToastText02): the title, and the text under it. Set through the DOM, so no character of
+            // either can break the markup.
+            const auto xml = notif::ToastNotificationManager::GetTemplateContent(notif::ToastTemplateType::ToastText02);
+            const auto texts = xml.GetElementsByTagName(L"text");
+            texts.Item(0).InnerText(winrt::hstring{ title });
+            texts.Item(1).InnerText(winrt::hstring{ text });
+            xml.DocumentElement().SetAttribute(L"launch", L"--from-toast"); // the recognized no-op sentinel: a click just foregrounds the app
+            notif::ToastNotification toast{ xml };
+            notif::ToastNotifier notifier{ nullptr };
+            if (IsPackaged())
+            {
+                notifier = notif::ToastNotificationManager::CreateToastNotifier();
+            }
+            else
+            {
+                wil::unique_cotaskmem_string aumid;
+                if (SUCCEEDED(::GetCurrentProcessExplicitAppUserModelID(&aumid)))
+                {
+                    notifier = notif::ToastNotificationManager::CreateToastNotifier(aumid.get());
+                }
+            }
+            if (notifier)
+            {
+                notifier.Show(toast);
+            }
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: no notification at the PC for this loss (the service marked it as told: a notifier that
+            // fails would fail at every tick); the channel's notice and the status line still say it.
+            ::Agentmaster::AgentLogCaughtException(L"plain notification (the Teams connector's lost reader)");
+        }
+        if (SUCCEEDED(entered))
+        {
+            ::CoUninitialize();
+        }
+    }
+
     // The watchdog's restart tier (runs on the WATCHDOG thread — the UI is unusable by definition
     // here). Toast (best-effort) -> spawn a waiter that relaunches us after we exit -> terminate.
     // A hard exit is the durability-designed path: open-windows.json holds the full window set and
@@ -1689,6 +1749,10 @@ namespace winrt::TerminalApp::implementation
                             info.offerAddPresets = ::Agentmaster::ShouldOfferAddPresets();
                             return info;
                         });
+                        // TEAMS_CHANNEL.md §15.10: the PC's own notification when the connector lost the sign-in that reads
+                        // its channel — a plain Windows notification of no session (a click only brings the app forward).
+                        // The service calls it on its tick thread, outside its lock; the function never throws.
+                        engine.teams->SetPcNotifier([](const std::wstring& title, const std::wstring& text) { _ShowAgentmasterPlainToast(title, text); });
                     }
                 }
                 catch (...)

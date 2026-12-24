@@ -2055,12 +2055,52 @@ namespace winrt::TerminalApp::implementation
         winrt::Windows::UI::Xaml::Controls::Button _setTeamsSignIn{ nullptr }; // TeamsService::RequestSignIn on the running service
         winrt::Windows::UI::Xaml::Controls::Button _setTeamsSignOut{ nullptr }; // TeamsService::SignOut on the running service
         winrt::Windows::UI::Xaml::Controls::TextBlock _setTeamsStatus{ nullptr }; // TeamsService::StatusText, read on open and after a button
+        // TEAMS_CHANNEL.md §15.3, §15.4, §15.6 (M16): the v2 controls of the same section — the channel list (the owner's
+        // teams and channels with their kinds, read on a worker thread at a click; a pick fills the two id boxes), the
+        // owner's word that the channel is theirs alone (the connector does not start without it), the switch for a channel
+        // that is not private, how much Teams may do on this PC, and Take over (it acts on the RUNNING service at once).
+        winrt::Windows::UI::Xaml::Controls::Button _setTeamsFindChannels{ nullptr }; // TeamsService::ListChannels, on a worker thread
+        winrt::Windows::UI::Xaml::Controls::ComboBox _setTeamsChannelPick{ nullptr }; // the listed channels, one item per _teamsChannelIds entry
+        winrt::Windows::UI::Xaml::Controls::TextBlock _setTeamsChannelNote{ nullptr }; // the line under the list (Teams::ChannelListSummary)
+        /// <summary>
+        /// The ids behind _setTeamsChannelPick's items, item for item: the team's id (first) and the channel's id (second).
+        /// Plain strings, so this header needs none of the connector's types. UI thread only.
+        /// </summary>
+        std::vector<std::pair<std::wstring, std::wstring>> _teamsChannelIds;
+        /// <summary>A channel list is being read on a worker thread: a second click starts no second read. UI thread only.</summary>
+        bool _teamsChannelListRunning{ false };
+        winrt::Windows::UI::Xaml::Controls::CheckBox _setTeamsSoleMember{ nullptr }; // teamsSoleMemberConfirmed
+        winrt::Windows::UI::Xaml::Controls::ToggleSwitch _setTeamsAllowShared{ nullptr }; // teamsAllowSharedChannel
+        winrt::Windows::UI::Xaml::Controls::ComboBox _setTeamsInbound{ nullptr }; // teamsInbound: 0 = all, 1 = actions, 2 = none
+        winrt::Windows::UI::Xaml::Controls::Button _setTeamsTakeOver{ nullptr }; // TeamsService::RequestTakeOver; enabled while TeamsService::TakeOverOffered
         /// <summary>
         /// Reads the engine's TeamsService::StatusText into _setTeamsStatus: where the connector stands (off, the sign-in code to
-        /// enter, running, a problem). UI thread; the read takes only the service's short lock. A failure is logged (Rule #18)
-        /// and leaves the line as it was.
+        /// enter, running, a problem), and enables Take over only while the service offers it (another install holds the
+        /// channel). UI thread; both reads take only the service's short lock. A failure is logged (Rule #18) and leaves the
+        /// line and the button as they were.
         /// </summary>
         void _RefreshTeamsStatus() noexcept;
+        /// <summary>
+        /// Reads the status line again a moment after a button that the service acts on from its own threads (Take over: the
+        /// lease is posted a moment later): twice, 2.5 s and 8 s after the call, on this window's dispatcher, through a weak
+        /// reference (the cog may close first). UI thread. Never throws: a thread that cannot start means no later refresh.
+        /// </summary>
+        void _RefreshTeamsStatusLater() noexcept;
+        /// <summary>
+        /// The "Find my channels" button: reads the owner's teams and their channels (TeamsService::ListChannels) on a
+        /// worker thread — the read makes one request per team and may wait half a minute for the Azure CLI's token, so it
+        /// must never run on the UI thread — and hands the list back through the dispatcher (_ShowTeamsChannelList). One
+        /// read at a time; the button is greyed meanwhile. UI thread. Never throws.
+        /// </summary>
+        void _FindTeamsChannels() noexcept;
+        /// <summary>
+        /// Puts a channel list into the picker (UI thread): one item per channel, the ids kept beside them, the line under
+        /// the list, the button enabled again. The channel the two id boxes name already is shown as picked. Never throws.
+        /// </summary>
+        /// <param name="labels">One line per channel, in the list's order.</param>
+        /// <param name="ids">The team's id and the channel's id of each line (the same count as `labels`).</param>
+        /// <param name="note">The line under the list: what was read, or why there is no list.</param>
+        void _ShowTeamsChannelList(const std::vector<std::wstring>& labels, const std::vector<std::pair<std::wstring, std::wstring>>& ids, const std::wstring& note) noexcept;
         // MESSAGING.md §21.32.4: the FILE LINKS section — how Claude's links to files on this PC reach the phone: Off, a LAN
         // address of this PC (the dropdown lists them), or through the hosted address (a public route of the user's own: a
         // tunnel or a reverse proxy -> this install's server; §21.32.5's "Copy AI Impl Instructions" has an AI agent build one).

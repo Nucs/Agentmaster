@@ -195,6 +195,15 @@
 //      session whose prompt cache most likely expired asks first — the cross asks nothing, the check mark asks anyway
 //      with the question the watch kept, and with words from Teams switched off meanwhile it hands nothing on; no
 //      answer says why and keeps nothing; a session with no conversation, and a Codex session, are not asked.
+//  50. the cog's channel list (M16, section 15.4): an owner in no team gets an empty list from one request; two teams
+//      are read with one request each, the private channels first, then the ones with no kind, the standard and the
+//      shared ones, inside a kind by the team's and the channel's name; a channel carries its team and its kind; the
+//      list posts nothing; a team whose channels are refused is left out and counted; more teams than the list asks
+//      for are counted as left out; a refused list of the teams says why; a sign-in with no permission is not asked.
+//  51. the PC's notification of a lost reader (M16, section 15.10): nothing while it reads; nothing when the loss just
+//      began; one notification after the grace, and not a second one; the end shows nothing and clears the mark, so a
+//      new loss is told again; with the app's notifications switched off nothing is shown or marked, and it is told
+//      once they are on again; with nothing that posts the PC is still told while the channel cannot be.
 
 #include "m5_tests.h"
 
@@ -4361,6 +4370,158 @@ namespace
         CHECK(world->asked.size() == 4 && rig.channel->RepliesHolding(rig.root, L"this session runs Codex") == 1 && Peer::SideQuestionsOpen(*rig.service) == 0,
               "teams btw: a Codex session is refused, and no question is left waiting");
     }
+
+    // ===== M16: the cog's channel list and the PC's notification of a lost reader (TEAMS_CHANNEL.md §15.4, §15.10) =====
+
+    /// <summary>50. The cog's channel list: the owner's teams and their channels, with each channel's kind (TEAMS_CHANNEL.md §15.4).</summary>
+    void TestChannelList()
+    {
+        const std::wstring::size_type npos = std::wstring::npos;
+        Rig rig;
+        const auto teamReads = [&rig] { return rig.channel->Calls(L"GET", L"/me/joinedTeams"); };
+        const auto channelReads = [&rig] { return rig.channel->Calls(L"GET", L"/channels?$select=id,displayName"); };
+
+        // An owner in no team: one request, an empty list, and what to do instead.
+        const T::ChannelListResult none = rig.service->ListChannels();
+        CHECK(none.problem.empty() && none.choices.empty() && none.teamsRead == 0 && teamReads() == 1 && channelReads() == 0,
+              "teams channels: an owner in no team gets an empty list from one request");
+        CHECK(T::ChannelListSummary(none).find(L"Type the two ids above instead") != npos, "teams channels: (the empty list says what to do)");
+
+        // Two teams. The private channels come first, then the one whose kind Graph did not name, the standard one and
+        // the shared one; inside a kind the team's name decides, without case ("agents" before "Build").
+        rig.channel->AddTeam(L"team-b", L"Build");
+        rig.channel->AddTeam(L"team-a", L"agents");
+        rig.channel->AddTeamChannel(L"team-b", L"19:general-b@thread.tacv2", L"General", L"standard");
+        rig.channel->AddTeamChannel(L"team-b", L"19:mine@thread.tacv2", L"my fleet", L"private");
+        rig.channel->AddTeamChannel(L"team-a", L"19:shared@thread.tacv2", L"Partners", L"shared");
+        rig.channel->AddTeamChannel(L"team-a", L"19:notes@thread.tacv2", L"Notes", L"private");
+        rig.channel->AddTeamChannel(L"team-a", L"19:odd@thread.tacv2", L"Odd", L"");
+        const size_t writes = rig.channel->Calls(L"POST", L"") + rig.channel->Calls(L"PATCH", L"");
+        const T::ChannelListResult listed = rig.service->ListChannels();
+        CHECK(listed.problem.empty() && listed.teamsRead == 2 && listed.teamsLeftOut == 0 && listed.choices.size() == 5 && teamReads() == 2 && channelReads() == 2,
+              "teams channels: two teams are read with one request each");
+        const auto idAt = [&listed](size_t k) { return k < listed.choices.size() ? listed.choices[k].channelId : std::wstring{}; };
+        CHECK(idAt(0) == L"19:notes@thread.tacv2" && idAt(1) == L"19:mine@thread.tacv2" && idAt(2) == L"19:odd@thread.tacv2" && idAt(3) == L"19:general-b@thread.tacv2" &&
+                  idAt(4) == L"19:shared@thread.tacv2",
+              "teams channels: the private ones first, then no kind, standard, shared; inside a kind by the team's and the channel's name");
+        if (listed.choices.size() == 5)
+        {
+            const T::ChannelChoice& mine = listed.choices[1];
+            CHECK(mine.teamId == L"team-b" && mine.teamName == L"Build" && mine.channelName == L"my fleet" && mine.kind == T::ChannelKind::Private,
+                  "teams channels: a channel carries its team's id and name, its own name and its kind");
+            CHECK(T::ChannelChoiceLabel(mine) == L"Build › my fleet · private" && T::ChannelChoiceLabel(listed.choices[4]).find(L"shared (people of other teams read it)") != npos,
+                  "teams channels: a channel's line names its team, itself and its kind, and who reads a shared one");
+        }
+        CHECK(T::ChannelListSummary(listed).find(L"5 channels in 2 teams, 2 private") != npos, "teams channels: the line under the list counts them");
+        CHECK(rig.channel->Calls(L"POST", L"") + rig.channel->Calls(L"PATCH", L"") == writes && rig.PromptsFromTeams().empty(), "teams channels: the list writes nothing and queues nothing");
+
+        // One team's channels are refused: that team is left out and counted, and the other one is listed.
+        rig.channel->SetTeamChannelsStatus(L"team-a", 403);
+        const T::ChannelListResult partial = rig.service->ListChannels();
+        CHECK(partial.problem.empty() && partial.teamsRead == 1 && partial.teamsLeftOut == 1 && partial.choices.size() == 2 &&
+                  T::ChannelListSummary(partial).find(L"1 team was left out") != npos,
+              "teams channels: a team whose channels are refused is left out and counted");
+        rig.channel->SetTeamChannelsStatus(L"team-a", 200);
+
+        // More teams than the list asks for: the first ones are asked, the rest is counted as left out.
+        for (size_t k = 0; k < T::kChannelListMaxTeams; ++k)
+        {
+            rig.channel->AddTeam(L"extra-" + std::to_wstring(k), L"Extra " + std::to_wstring(k));
+        }
+        const size_t channelReadsBefore = channelReads();
+        const T::ChannelListResult capped = rig.service->ListChannels();
+        CHECK(capped.problem.empty() && capped.teamsRead == T::kChannelListMaxTeams && capped.teamsLeftOut == 2 && channelReads() - channelReadsBefore == T::kChannelListMaxTeams,
+              "teams channels: at most kChannelListMaxTeams teams are asked for their channels, and the rest is counted");
+
+        // The list of the teams itself is refused: no list, and why.
+        rig.channel->SetTeamsStatus(403);
+        const T::ChannelListResult refused = rig.service->ListChannels();
+        CHECK(refused.choices.empty() && refused.problem.find(L"your teams could not be listed") != npos && refused.problem.find(L"HTTP 403") != npos &&
+                  T::ChannelListSummary(refused).rfind(L"No list: ", 0) == 0,
+              "teams channels: a refused list of the teams says why");
+        rig.channel->SetTeamsStatus(200);
+
+        // A sign-in that holds no permission for such a read is not asked at all.
+        Peer::SetTokenScopes(*rig.service, { L"ChannelMessage.Send" });
+        const size_t teamReadsBefore = teamReads();
+        const T::ChannelListResult noScope = rig.service->ListChannels();
+        CHECK(noScope.choices.empty() && !noScope.problem.empty() && teamReads() == teamReadsBefore, "teams channels: a sign-in with no permission for it is not asked");
+    }
+
+    /// <summary>51. A lost reader is told at the PC too: one notification per loss, with or without a way to post (TEAMS_CHANNEL.md §15.10).</summary>
+    void TestLostReaderToldAtThePc()
+    {
+        const std::wstring::size_type npos = std::wstring::npos;
+        const auto channel = std::make_shared<T::FakeChannel>(kTeam, kChannel, kOwner);
+        Install a{ channel, L"PC-A" };
+        Peer::SetClientId(*a.service, L"11111111-2222-3333-4444-555555555555"); // an app is configured: this install is expected to read
+        // The PC's notifier: the test keeps what was shown.
+        struct Shown
+        {
+            /// <summary>The notification's title.</summary>
+            std::wstring title;
+            /// <summary>Its text.</summary>
+            std::wstring text;
+        };
+        const auto shown = std::make_shared<std::vector<Shown>>();
+        a.service->SetPcNotifier([shown](const std::wstring& title, const std::wstring& text) { shown->push_back(Shown{ title, text }); });
+        a.Round();
+        a.Round();
+        a.Round();
+        const std::wstring legend = Peer::State(*a.service).legendId;
+        CHECK(a.Where() == T::Hold::Working && !legend.empty() && Peer::State(*a.service).couldRead && shown->empty(), "teams pc notice: an install that reads shows nothing at the PC");
+
+        // The reader is lost (the app's sign-in was refused): nothing at once, one notification after the grace.
+        const auto readerLost = [&a] { Peer::SetRouting(*a.service, L"the app", L"the app", L"", L"the app"); };
+        const auto readerBack = [&a] { Peer::SetRouting(*a.service, L"the app", L"the app", L"the app", L"the app"); };
+        readerLost();
+        a.Tick();
+        CHECK(shown->empty() && !Peer::State(*a.service).toldReadLostAtPc, "teams pc notice: a loss that just began is not told (a token's renewal looks the same)");
+        a.Tick(T::kCapabilityLossGraceMs);
+        CHECK(shown->size() == 1 && Peer::State(*a.service).toldReadLostAtPc, "teams pc notice: after its grace the lost reader is told at the PC");
+        if (!shown->empty())
+        {
+            CHECK(shown->back().title == T::ReadLostPcTitle() && shown->back().text.find(L"press Sign in") != npos, "teams pc notice: (the notification says what to do)");
+        }
+        a.Tick();
+        a.Tick(T::kCapabilityLossGraceMs);
+        CHECK(shown->size() == 1, "teams pc notice: the same loss is not told a second time");
+        a.Send();
+
+        // The reader is back: nothing is shown for the end, and the mark goes, so a new loss is told again.
+        readerBack();
+        a.Tick();
+        CHECK(shown->size() == 1 && !Peer::State(*a.service).toldReadLostAtPc, "teams pc notice: the end of the loss shows nothing and clears the mark");
+        readerLost();
+        a.Tick();
+        a.Tick(T::kCapabilityLossGraceMs);
+        CHECK(shown->size() == 2, "teams pc notice: a new loss is told again");
+        a.Send();
+
+        // With the app's notifications switched off nothing is shown and nothing is marked; it is told once they are on.
+        readerBack();
+        a.Tick();
+        Peer::SetPcNotifications(*a.service, false);
+        readerLost();
+        a.Tick();
+        a.Tick(T::kCapabilityLossGraceMs);
+        CHECK(shown->size() == 2 && !Peer::State(*a.service).toldReadLostAtPc, "teams pc notice: with the app's notifications switched off nothing is shown or marked");
+        Peer::SetPcNotifications(*a.service, true);
+        a.Tick();
+        CHECK(shown->size() == 3 && Peer::State(*a.service).toldReadLostAtPc, "teams pc notice: it is told once they are on again");
+        a.Send();
+
+        // Nothing can post either, so the channel's own notice has no way out: the PC is still told.
+        readerBack();
+        a.Tick();
+        a.Send();
+        const size_t underLegend = channel->Replies(legend).size();
+        Peer::SetRouting(*a.service, L"", L"", L"", L"");
+        a.Tick();
+        a.Tick(T::kCapabilityLossGraceMs);
+        a.Send();
+        CHECK(shown->size() == 4 && channel->Replies(legend).size() == underLegend, "teams pc notice: with nothing that posts the PC is told although the channel cannot be");
+    }
 }
 
 void TestTeamsService()
@@ -4416,4 +4577,6 @@ void TestTeamsService()
     TestSessionNote();
     TestRetitle();
     TestSideQuestionFromTeams();
+    TestChannelList();
+    TestLostReaderToldAtThePc();
 }

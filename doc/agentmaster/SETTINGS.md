@@ -284,14 +284,18 @@ Shift+Tab cycle inside the card.
 ## Teams ([TEAMS_CHANNEL.md](TEAMS_CHANNEL.md) §10)
 
 The bot-less Teams connector's settings, in the cog's **Messaging** tab, section **TEAMS CHANNEL (NO BOT)** (under the
-Telegram bot's sections), saved and applied by the cog's Save like the bot's. The section also has **Sign in** and **Sign
-out** (they act on the RUNNING connector at once: Save first) and the connector's status line (the sign-in code to enter
-shows there; it is read again 2.5 s and 8 s after Sign in).
+Telegram bot's sections), saved and applied by the cog's Save like the bot's. The section also has **Find my channels**
+(it lists the owner's teams and channels with their kinds, read on a worker thread; a pick writes the two ids into
+their boxes), **Sign in**, **Sign out** and **Take over** (they act on the RUNNING connector at once: Save first; Take
+over is enabled only while another install holds the channel), and the connector's status line (the sign-in code to
+enter shows there; it is read again 2.5 s and 8 s after Sign in and after Take over).
 
 - `teamsEnabled` (false): the master switch; nothing connects, posts or reads while it is off.
 - `teamsTeamId`, `teamsChannelId` (""): the channel Agentmaster writes into — a private channel whose only member is the
   owner, since every post reads as the owner's own words. The ids are trimmed, and a channel id copied from a channel's
-  link (`19%3a…%40thread.tacv2`) is decoded; with either empty the service does not start.
+  link (`19%3a…%40thread.tacv2`) is decoded; with either empty the service does not start. **Find my channels** fills
+  both from a list: it reads `GET /me/joinedTeams` and each team's channels with the sign-ins the SAVED settings name
+  (the Azure CLI's does it), at most 60 teams, the private channels first; it posts nothing and reads no message.
 - `teamsClientId` ("") and `teamsTenantId` (`organizations`): an app the tenant already allows, for the device-code
   sign-in (its token reads, reacts, posts and uploads). Empty = no app: the Azure CLI alone posts and edits, with no
   inbound. The sign-in code shows in the status line and in hooks.log (`[teams] sign in: open … and enter …`); each Apply
@@ -302,13 +306,15 @@ shows there; it is read again 2.5 s and 8 s after Sign in).
 - `teamsForeignMarkers` (the robot emoji): space-separated prefixes of OTHER tools' posts in the same channel; a new post
   that starts with one never opens a session.
 - `teamsSoleMemberConfirmed` (false): the owner's word that they are the channel's only member. Without it the connector
-  does not start, and the status line says so. Set it in `settings.json` (the cog has no control for it).
+  does not start, and the status line says so. The cog's check box "I am the only member of this channel".
 - `teamsAllowSharedChannel` (false): lets the connector work in a channel that is not private (a standard or a shared
-  one). Without it such a channel is refused before anything is read or posted.
+  one). Without it such a channel is refused before anything is read or posted. The cog's switch "Allow a channel
+  that is not private".
 - `teamsInbound` (`all`): how much the owner's Teams account may do on the PC. `actions` = emoji actions only: no words
   written in Teams reach the PC (a reply and a request in the Search thread are answered with one line, a new post opens
   no session; a question of Claude's is still answered by its number emoji, and a typed answer is not taken). `none` =
-  a mirror with alerts: the channel is not read. An unknown word reads as `all`.
+  a mirror with alerts: the channel is not read. An unknown word reads as `all`. The cog's list "What Teams may do on
+  this PC" (prompts, commands and emoji · emoji only · nothing).
 - **Claude's questions** (TEAMS_CHANNEL.md §15.12): with `teamsEnabled` on and `teamsInbound` other than `none`, the
   question hook is written into the hooks settings, as `messagingEnabled` writes it for the Telegram bot
   (INTERACTIVE_TOOLS.md §10.7). It reaches the claudes that START afterwards: a session that runs already shows its
@@ -321,6 +327,9 @@ shows there; it is read again 2.5 s and 8 s after Sign in).
 - A session gets a thread by Telegram's rule, with Telegram's `messagingIdleGraceMinutes` (one setting for both).
 - Another channel, app, tenant or Azure CLI switch, the shared-channel switch, and `teamsInbound` to or from `none`
   restart the service; `teamsVerbose`, `teamsForeignMarkers` and a change between `all` and `actions` apply while it runs.
+- **A lost reader at the PC** (TEAMS_CHANNEL.md §15.10): when the sign-in that reads the channel is lost, one Windows
+  notification says so, once per loss. It follows `notificationsEnabled` (the Notifications tab's master switch):
+  off, nothing is shown, and the loss is told when the switch is on again while the reader is still lost.
 
 ## Tabs & Overlay
 

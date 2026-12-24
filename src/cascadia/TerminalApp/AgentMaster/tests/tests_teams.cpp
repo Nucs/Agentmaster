@@ -89,6 +89,12 @@
 //      (shown whole, by lines, by size, never through a surrogate pair; under the title with its line breaks; a fact
 //      by its shown part) and a first prompt still found under a note that holds the prompt's lead; and the texts of
 //      /note, /retitle and /btw, with a side question's confirm payload and what '/clear btw' is.
+//  34. the cog's channel list, Take over's offer and the PC's notification (§15.4, §15.3, §15.10): the two requests
+//      (Graph addresses; an id adds no segment and no query), their readers (an entry without an id is left out, the
+//      kind is read without case), the list's order (private first, then no kind, standard, shared; by team and
+//      channel name without case; the same whatever order the channels came in), a channel's line, the line under the
+//      list (counts, the teams left out, the singular, a list that could not be read), when Take over is offered, and
+//      the notification's title and text; and the state's new mark (told at the PC) round-trips.
 // The service's half runs against a stand-in for the channel in tests_teams_service.cpp; what needs Graph and a window is
 // checked by the owner's live run at home (TEAMS_CHANNEL.md §13).
 
@@ -724,6 +730,7 @@ namespace
         s.legendCreatedMs = 1'795'000'000'100LL;
         s.couldRead = true;
         s.toldEditLost = true;
+        s.toldReadLostAtPc = true; // §15.10 (M16): the PC's own notification of a lost reader was shown
 
         const auto back = json::Parse(json::Dump(T::ChannelStateToJson(s)));
         CHECK(back.has_value(), "teams: the state's JSON parses");
@@ -764,11 +771,13 @@ namespace
             CHECK(r->doneRoots.size() == 1 && r->doneRoots.count(L"400") == 1 && r->doneRoots.at(L"400") == 1'795'000'000'700LL, "teams: the handled new posts round-trip");
             CHECK(r->legendCreatedMs == 1'795'000'000'100LL, "teams: the legend's own time round-trips");
             CHECK(r->couldRead && !r->couldEdit && !r->toldReadLost && r->toldEditLost, "teams: what worked here, and what the owner was told is lost, round-trip");
+            CHECK(r->toldReadLostAtPc, "teams: that the lost reader was told at the PC round-trips");
         }
         if (const auto empty = T::ChannelStateFromJson(json::Value::MkObj()))
         {
             CHECK(empty->legendCreatedMs == 0 && !empty->couldRead && !empty->couldEdit && !empty->toldReadLost && !empty->toldEditLost,
                   "teams: a state written before these members reads them as not known and not told");
+            CHECK(!empty->toldReadLostAtPc, "teams: a state written before the PC's notification reads it as not told");
             CHECK(!empty->adopting, "teams: a state with no word about it reads no card read under way");
         }
         // §15.11: the document's thread list is "topics" — the name the row store cuts a document by — and the head holds no
@@ -2308,6 +2317,106 @@ namespace
               "teams btw: '/clear btw' is the btw thread's, the words 'btw ...' stay a prompt, and /btw asks");
         const std::wstring help = T::TeamsCommandsHelpHtml();
         CHECK(help.find(L"/btw &lt;question&gt;") != npos && help.find(L"<code>/note</code>") != npos && help.find(L"/retitle [wish]") != npos, "teams: the commands' help names the three new commands");
+    }
+
+    /// <summary>Pins section 29: the cog's channel list (its requests, readers, order and lines), Take over's offer and the PC's notification texts.</summary>
+    void TestTeamsChannelListAndPcNotice()
+    {
+        constexpr auto npos = std::wstring::npos;
+
+        // 1. The two requests: Graph addresses, with only the members the list reads; a team's id is one path segment.
+        CHECK(T::JoinedTeamsPath() == L"/v1.0/me/joinedTeams?$select=id,displayName" && T::GraphRequestPath(T::JoinedTeamsPath()).has_value(),
+              "teams channels: the request for the owner's teams");
+        CHECK(T::TeamChannelsPath(L"11111111-aaaa-bbbb-cccc-000000000001") == L"/v1.0/teams/11111111-aaaa-bbbb-cccc-000000000001/channels?$select=id,displayName,membershipType",
+              "teams channels: the request for a team's channels");
+        CHECK(T::TeamChannelsPath(L"a/b?c").find(L"/v1.0/teams/a%2Fb%3Fc/channels?") == 0 && T::GraphRequestPath(T::TeamChannelsPath(L"a/b?c")).has_value(),
+              "teams channels: an id can add no segment and no query to the request");
+
+        // 2. The readers: Graph's `value` lists; an entry without an id, and anything that is no object, is left out.
+        const auto teamsBody = json::Parse(L"{\"value\":[{\"id\":\"t1\",\"displayName\":\"Build\"},{\"displayName\":\"no id\"},7,{\"id\":\"t2\"}]}");
+        const std::vector<T::JoinedTeam> teams = teamsBody ? T::ParseJoinedTeams(*teamsBody) : std::vector<T::JoinedTeam>{};
+        CHECK(teams.size() == 2 && teams[0].id == L"t1" && teams[0].name == L"Build" && teams[1].id == L"t2" && teams[1].name.empty(), "teams channels: the teams are read; one without an id is left out");
+        CHECK(T::ParseJoinedTeams(json::Value::MkObj()).empty() && T::ParseJoinedTeams(json::Value::MkArr()).empty(), "teams channels: a body with no list reads as no team");
+        T::JoinedTeam build;
+        build.id = L"t1";
+        build.name = L"Build";
+        const auto channelsBody = json::Parse(L"{\"value\":[{\"id\":\"19:a@thread.tacv2\",\"displayName\":\"General\",\"membershipType\":\"standard\"},"
+                                              L"{\"id\":\"19:b@thread.tacv2\",\"displayName\":\"mine\",\"membershipType\":\"Private\"},"
+                                              L"{\"id\":\"19:c@thread.tacv2\",\"displayName\":\"partners\",\"membershipType\":\"shared\"},"
+                                              L"{\"id\":\"19:d@thread.tacv2\",\"displayName\":\"odd\"},{\"displayName\":\"no id\",\"membershipType\":\"private\"}]}");
+        std::vector<T::ChannelChoice> channels = channelsBody ? T::ParseTeamChannels(*channelsBody, build) : std::vector<T::ChannelChoice>{};
+        CHECK(channels.size() == 4 && channels[0].teamId == L"t1" && channels[0].teamName == L"Build" && channels[0].channelId == L"19:a@thread.tacv2" &&
+                  channels[0].channelName == L"General" && channels[0].kind == T::ChannelKind::Standard,
+              "teams channels: a channel carries its team, its id, its name and its kind");
+        CHECK(channels.size() == 4 && channels[1].kind == T::ChannelKind::Private && channels[2].kind == T::ChannelKind::Shared && channels[3].kind == T::ChannelKind::Unknown,
+              "teams channels: the kind is read without case, and a channel with no kind named is unknown");
+
+        // 3. The list's order: private first, then no kind, standard, shared; inside a kind by team and channel name
+        //    without case; two channels with one name keep one order whatever order they came in.
+        T::JoinedTeam agents;
+        agents.id = L"t0";
+        agents.name = L"agents";
+        const auto more = json::Parse(L"{\"value\":[{\"id\":\"19:z@thread.tacv2\",\"displayName\":\"Zeta\",\"membershipType\":\"private\"},"
+                                      L"{\"id\":\"19:y@thread.tacv2\",\"displayName\":\"alpha\",\"membershipType\":\"private\"}]}");
+        if (more)
+        {
+            for (T::ChannelChoice& c : T::ParseTeamChannels(*more, agents))
+            {
+                channels.push_back(std::move(c));
+            }
+        }
+        std::vector<T::ChannelChoice> reversed(channels.rbegin(), channels.rend()); // parentheses: the range constructor, never a list of two
+        T::SortChannelChoices(channels);
+        T::SortChannelChoices(reversed);
+        const auto ids = [](const std::vector<T::ChannelChoice>& list) {
+            std::wstring s;
+            for (const T::ChannelChoice& c : list)
+            {
+                s += c.channelId.substr(3, 1); // the letter after "19:"
+            }
+            return s;
+        };
+        CHECK(ids(channels) == L"yzbdac", "teams channels: private first (agents before Build, alpha before Zeta), then no kind, standard, shared");
+        CHECK(ids(reversed) == ids(channels), "teams channels: the order does not depend on the order the channels came in");
+        CHECK(T::detail::LessAsciiNoCase(L"alpha", L"Zeta") && !T::detail::LessAsciiNoCase(L"Zeta", L"alpha") && T::detail::LessAsciiNoCase(L"ab", L"abc") &&
+                  !T::detail::LessAsciiNoCase(L"same", L"same") && (T::detail::LessAsciiNoCase(L"Same", L"same") != T::detail::LessAsciiNoCase(L"same", L"Same")),
+              "teams channels: names are ordered without case, a prefix first, and two that differ only in case keep one order");
+
+        // 4. A channel's line, and the line under the list.
+        T::ChannelChoice c;
+        c.teamName = L"Build";
+        c.channelName = L"mine";
+        c.kind = T::ChannelKind::Private;
+        CHECK(T::ChannelChoiceLabel(c) == L"Build › mine · private", "teams channels: a private channel's line");
+        c.kind = T::ChannelKind::Standard;
+        CHECK(T::ChannelChoiceLabel(c).find(L"standard (its whole team reads it)") != npos, "teams channels: a standard channel's line says who reads it");
+        c.kind = T::ChannelKind::Unknown;
+        c.teamName.clear();
+        c.channelName.clear();
+        CHECK(T::ChannelChoiceLabel(c) == L"(a team without a name) › (a channel without a name)", "teams channels: a channel with no names and no kind still has a line");
+        T::ChannelListResult result;
+        result.choices = channels;
+        result.teamsRead = 2;
+        CHECK(T::ChannelListSummary(result).find(L"6 channels in 2 teams, 3 private. Pick one") == 0, "teams channels: the line under the list counts the channels, the teams and the private ones");
+        result.teamsLeftOut = 3;
+        CHECK(T::ChannelListSummary(result).find(L"3 teams were left out (not readable, or beyond the first 60)") != npos, "teams channels: the teams left out are counted");
+        result.choices.resize(1);
+        result.teamsRead = 1;
+        result.teamsLeftOut = 1;
+        CHECK(T::ChannelListSummary(result).find(L"1 channel in 1 team, 1 private") == 0 && T::ChannelListSummary(result).find(L"1 team was left out") != npos,
+              "teams channels: one channel, one team, one left out are worded in the singular");
+        result.problem = L"the Azure CLI: run az login";
+        CHECK(T::ChannelListSummary(result) == L"No list: the Azure CLI: run az login", "teams channels: a list that could not be read says why, and nothing else");
+
+        // 5. Take over is offered only to a running connector that another install's lease keeps silent.
+        CHECK(T::TakeOverIsOffered(true, T::Hold::Silent) && !T::TakeOverIsOffered(false, T::Hold::Silent) && !T::TakeOverIsOffered(true, T::Hold::Working) &&
+                  !T::TakeOverIsOffered(true, T::Hold::Checking) && !T::TakeOverIsOffered(true, T::Hold::NotPrivate),
+              "teams install: Take over is offered only while a running connector is silent");
+
+        // 6. The PC's notification of a lost reader: what happened in the title, what to do in the text.
+        CHECK(T::ReadLostPcTitle() == L"Agentmaster cannot read your Teams replies" && T::ReadLostPcText().find(L"press Sign in") != npos &&
+                  T::ReadLostPcText().find(L"nothing that you write or react in the channel acts") != npos,
+              "teams pc notice: the title says what happened, the text what to do and what it means until then");
     }
 
     /// <summary>Pins section 22: the conversation pictures' part height, captions, cut notice and usage line.</summary>
@@ -4005,6 +4114,7 @@ void TestTeams()
     TestTeamsNewSessionSteps();
     TestTeamsWaitingReply();
     TestTeamsHoldRestartNoteBtw();
+    TestTeamsChannelListAndPcNotice();
     TestTeamsAllScreen();
     TestTeamsFork();
     TestTeamsSearch();
