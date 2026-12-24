@@ -17,9 +17,11 @@
 // 🎤 (WithoutMicrophone). Sessions' topics keep their 🎤 echo.
 //
 // The buttons (the owner's request and picks of 2026-12-24, MESSAGING.md §21.66.8): one row of icons under every text —
-//   ⬆️ ⬇️  the WORDS trade places with the text above / below (Telegram cannot move a message, so the messages stay and the words
-//          move between them); the top text has no ⬆️, the bottom one no ⬇️
-//   🔗     merged into the text above on ONE new line, and the emptied message deleted
+//   ⬆️ ⬇️  the text trades places with the one above / below; the top text has no ⬆️, the bottom one no ⬇️. Every text answers its own
+//          voice note (the owner's rule of 2026-12-24), and Telegram can neither move a message nor change what one answers: the
+//          upper of the two is posted again below the other, then every text below the two, and the old messages go together
+//          (VoiceTextLeaving). Far up in a long list the two messages trade their WORDS instead (VoiceTextMovePosts)
+//   🔗     merged into the text above on ONE new line, and the emptied message deleted: the text goes on answering the FIRST note
 //   📋     copied: Telegram's own copy button up to 256 characters, its limit; a longer text is shown whole first, in typewriter
 //          letters, which one tap copies
 //   ✏️     the whole text in the owner's own input box; what they send back replaces it (VoiceTextBoxEdit)
@@ -32,7 +34,9 @@
 //
 // How a message is kept right: BuildVoiceTextView says what a text's message must show NOW, and VoiceTextEntry::shown remembers what
 // Telegram last confirmed. The service edits a message whenever the two differ, whatever made them differ — a neighbor that came or
-// went, new words, /words, a new build's look — so no button's code has to remember which other messages it touches.
+// went, new words, /words, a new build's look — so no button's code has to remember which other messages it touches. The same goes
+// for their ORDER: the list is in the order the owner made, and a message that stands above one the list has before it is posted again
+// at the end (FirstVoiceTextToPostAgain).
 
 #pragma once
 
@@ -115,6 +119,20 @@ namespace Agentmaster::Msg
     inline constexpr int kVoiceTextNeighborTriesMax = 8;
 
     /// <summary>
+    /// The most texts ONE ⬆️ or ⬇️ posts again (VoiceTextMovePosts). Each is a call: about one second more in which the topic shows the moved
+    /// texts twice, and a share of what Telegram lets a bot post in one chat. Past it the two messages trade their words: two calls whatever
+    /// the list's length, but each then answers the other text's voice note.
+    /// </summary>
+    inline constexpr size_t kVoiceTextRepostMax = 8;
+
+    /// <summary>
+    /// How long the old messages of texts that were posted again wait for the rest of their move, so that all of them go in one call and the
+    /// topic shows no wrong order on the way. A move that is held up longer (Telegram parks its next post) must not leave its first texts
+    /// standing there twice.
+    /// </summary>
+    inline constexpr int64_t kVoiceTextLeaveWaitMs = 15 * 1000;
+
+    /// <summary>
     /// The most Telegram's own copy button takes (CopyTextButton: "1-256 characters"; measured: 257 answers BUTTON_COPY_TEXT_INVALID), and
     /// with it the line between the two looks: up to here a text shows whole and copies with one tap on 📋, past it the message
     /// shows the short form (ShortVoiceText). Counted in UTF-16 units, so an emoji counts twice: never over Telegram's count.
@@ -179,7 +197,7 @@ namespace Agentmaster::Msg
     enum class VoiceTextTap
     {
         None, // no button of this topic, or one a newer build made
-        Up, // ⬆️ the words trade places with the text above
+        Up, // ⬆️ trade places with the text above
         Down, // ⬇️ … with the text below
         Merge, // 🔗 into the text above
         Copy, // 📋 of a long text: show it whole / short again (a short one copies in the app itself, with no tap here)
@@ -245,14 +263,15 @@ namespace Agentmaster::Msg
     // ===== the texts the topic shows =================================================================================
 
     /// <summary>
-    /// The WORDS of one text: what ⬆️ and ⬇️ carry from one message to another. Everything here belongs to the words, wherever they are
-    /// shown; everything about a message is in VoiceTextEntry.
+    /// The WORDS of one text and everything that belongs to them wherever they are shown: a text posted again keeps them, and a move far up
+    /// in the list carries them to another message (SwapVoiceTextWords). Everything about a message is in VoiceTextEntry.
     /// </summary>
     struct VoiceTextWords
     {
         /// <summary>
         /// The voice note these words came from: their identity for their whole life (a note has one text, and Telegram's message ids are
-        /// never used twice). The edits carry it, so they find the words after a move. A merge keeps the upper text's.
+        /// never used twice), and the message every post of them answers. The edits carry it, so they find the words after a move. A merge
+        /// keeps the upper text's: the merged text goes on answering the first note.
         /// </summary>
         int64_t noteMessageId{ 0 };
         /// <summary>The other notes merged into these words: an edit or a reply that names one of them is about this text.</summary>
@@ -283,9 +302,9 @@ namespace Agentmaster::Msg
     };
 
     /// <summary>
-    /// One text of the topic, as the bot remembers it (MessagingState::voiceTextEntries, oldest message first: the list's order IS the
-    /// order of the messages in the topic, so "the one above" is the previous element). A merged or deleted text leaves the list, and so
-    /// does one found deleted in Telegram.
+    /// One text of the topic, as the bot remembers it (MessagingState::voiceTextEntries, top to bottom: the list's order IS the order the
+    /// texts shall stand in, so "the one above" is the previous element, and a message out of its place is posted again:
+    /// FirstVoiceTextToPostAgain). A merged or deleted text leaves the list, and so does one found deleted in Telegram.
     /// </summary>
     struct VoiceTextEntry
     {
@@ -301,15 +320,108 @@ namespace Agentmaster::Msg
         // ----- in memory only: a restart starts without them -----
         /// <summary>The hash of a view whose edit is on its way (0 = none), so one change is asked for once.</summary>
         uint32_t queued{ 0 };
-        /// <summary>The post of the message is on its way.</summary>
+        /// <summary>The first post of the message is on its way (a text that is posted AGAIN is `busy`).</summary>
         bool posting{ false };
-        /// <summary>A step of a move, a merge or a send waits for Telegram: no other one may start with this text, and the look is left alone
-        /// until the step ends. New words that come meanwhile wait too (MessagingService::_voiceTextChanges).</summary>
+        /// <summary>A step of a move, a merge, a send or a post further down waits for Telegram: no other one may start with this text, and the
+        /// look is left alone until the step ends. New words that come meanwhile wait too (MessagingService::_voiceTextChanges).</summary>
         bool busy{ false };
         VoiceTextAsk ask{ VoiceTextAsk::None };
         int64_t askUntilMs{ 0 }; // the question goes by itself then (kVoiceTextAskMs)
         int64_t unfoldUntilMs{ 0 }; // a long text is shown whole until then (kVoiceTextUnfoldMs); 0 = it is short
     };
+
+    /// <summary>Why a text's message leaves the chat.</summary>
+    enum class VoiceTextLeft
+    {
+        Moved, // its text was posted again further down
+        Merged, // its words are in the text above it
+        Deleted, // ❌
+    };
+
+    /// <summary>
+    /// A message that is to LEAVE the chat: its text has another one, or none any more. Remembered and saved until Telegram has taken it away
+    /// (MessagingState::voiceTextLeaving), so an app that ends before that leaves no copy behind under buttons that do nothing.
+    /// </summary>
+    struct VoiceTextLeaving
+    {
+        int64_t messageId{ 0 };
+        /// <summary>The voice note of its text: a reply that was written to this message in its last seconds is about that text, wherever it
+        /// stands now.</summary>
+        int64_t noteMessageId{ 0 };
+        /// <summary>When the message was posted (wall ms, 0 = not known): past Telegram's 48 h a bot cannot delete it, only empty it.</summary>
+        int64_t postedMs{ 0 };
+        VoiceTextLeft why{ VoiceTextLeft::Moved }; // what it says when it can only be emptied (VoiceTextLeftHtml)
+
+        // ----- in memory only -----
+        /// <summary>Since when the tick has seen it wait for the rest of its move (wall ms, 0 = not yet): not for longer than
+        /// kVoiceTextLeaveWaitMs.</summary>
+        int64_t sinceMs{ 0 };
+        /// <summary>The call that takes it away is on its way.</summary>
+        bool asked{ false };
+    };
+
+    /// <summary>The words `why` is saved as. ⚠ In the state file: never rename one.</summary>
+    inline constexpr std::pair<VoiceTextLeft, std::wstring_view> kVoiceTextLeftWords[] = {
+        { VoiceTextLeft::Moved, L"moved" },
+        { VoiceTextLeft::Merged, L"merged" },
+        { VoiceTextLeft::Deleted, L"deleted" },
+    };
+
+    /// <summary>The leaving messages as the state file keeps them.</summary>
+    /// <param name="leaving">The messages.</param>
+    /// <returns>The JSON array.</returns>
+    /// <exception cref="std::bad_alloc">If the array cannot be allocated.</exception>
+    inline json::Value VoiceTextLeavingToJson(const std::vector<VoiceTextLeaving>& leaving)
+    {
+        auto arr = json::Value::MkArr();
+        for (const auto& m : leaving)
+        {
+            auto o = json::Value::MkObj();
+            o.Set(L"messageId", json::Value::MkNum(static_cast<double>(m.messageId)));
+            o.Set(L"noteMessageId", json::Value::MkNum(static_cast<double>(m.noteMessageId)));
+            o.Set(L"postedMs", json::Value::MkNum(static_cast<double>(m.postedMs)));
+            for (const auto& [why, word] : kVoiceTextLeftWords)
+            {
+                if (why == m.why)
+                {
+                    o.Set(L"why", json::Value::MkStr(std::wstring{ word }));
+                }
+            }
+            arr.Push(std::move(o));
+        }
+        return arr;
+    }
+
+    /// <summary>Reads the leaving messages back. Tolerant: what names no message is skipped, and a reason of a newer build reads as Moved (it is only
+    /// ever shown when Telegram refuses the delete).</summary>
+    /// <param name="v">The "voiceTextLeaving" value, or null when there is none.</param>
+    /// <returns>The messages; none of them asked for yet.</returns>
+    /// <exception cref="std::bad_alloc">If the list cannot be allocated.</exception>
+    inline std::vector<VoiceTextLeaving> VoiceTextLeavingFromJson(const json::Value* v)
+    {
+        std::vector<VoiceTextLeaving> out;
+        if (!v || v->type != json::Value::Type::Arr)
+        {
+            return out;
+        }
+        for (const auto& o : v->arr)
+        {
+            VoiceTextLeaving m;
+            m.messageId = o.I64At(L"messageId", 0);
+            m.noteMessageId = o.I64At(L"noteMessageId", 0);
+            m.postedMs = o.I64At(L"postedMs", 0);
+            const std::wstring said = o.StrAt(L"why");
+            for (const auto& [why, word] : kVoiceTextLeftWords)
+            {
+                m.why = word == said ? why : m.why;
+            }
+            if (m.messageId > 0)
+            {
+                out.push_back(m);
+            }
+        }
+        return out;
+    }
 
     /// <summary>
     /// The records as the state file keeps them: an array of objects. A text that is not posted yet is written too (messageId 0): its
@@ -423,7 +535,7 @@ namespace Agentmaster::Msg
     }
 
     /// <summary>
-    /// Adds a new text at the end (its message will be the lowest) and forgets the oldest ones past kVoiceTextEntriesMax. One that a step
+    /// Adds a new text at the end (its message will be the lowest) and forgets the topmost ones past kVoiceTextEntriesMax. One that a step
     /// is under way with, or whose words are not in the chat yet, is never forgotten, so the list may stay a little over the cap.
     /// </summary>
     /// <param name="entries">The records, oldest first.</param>
@@ -450,11 +562,18 @@ namespace Agentmaster::Msg
 
     /// <summary>
     /// A new run of the bot starts: nothing of the last one is on its way any more, so no text may wait for an answer that never comes. What
-    /// a message shows is not known when its edit was cut off, so that message is edited again.
+    /// a message shows is not known when its edit was cut off, so that message is edited again; and a message that was to leave is asked for
+    /// again, once the rest of its move is done.
     /// </summary>
     /// <param name="entries">The records.</param>
-    inline void ForgetVoiceTextSteps(std::vector<VoiceTextEntry>& entries) noexcept
+    /// <param name="leaving">The messages that are to leave.</param>
+    inline void ForgetVoiceTextSteps(std::vector<VoiceTextEntry>& entries, std::vector<VoiceTextLeaving>& leaving) noexcept
     {
+        for (auto& m : leaving)
+        {
+            m.sinceMs = 0;
+            m.asked = false;
+        }
         for (auto& e : entries)
         {
             e.shown = e.queued != 0 ? 0 : e.shown;
@@ -1015,7 +1134,7 @@ namespace Agentmaster::Msg
         Go, // both texts are there and free
         Unknown, // the bot keeps no record of the tapped message: merged, deleted, past the cap, or a topic made again since
         NoNeighbor, // there is no text on that side
-        Busy, // a step with one of the two waits for Telegram, or the neighbor has no message yet
+        Busy, // a step with one of the two waits for Telegram, or the neighbor's message is not where the list has it yet
         TooLong, // a merge would pass kVoiceTextMergedMaxChars
     };
 
@@ -1024,14 +1143,40 @@ namespace Agentmaster::Msg
     {
         VoiceTextNeighborVerdict verdict{ VoiceTextNeighborVerdict::Unknown };
         size_t tapped{ std::wstring::npos }; // the tapped text's record (found for every verdict but Unknown)
-        size_t neighbor{ std::wstring::npos }; // the record beside it (Go, Busy, TooLong)
+        size_t neighbor{ std::wstring::npos }; // the record beside it (Go, TooLong)
         std::wstring merged; // the words of both (a merge's Go only)
     };
 
     /// <summary>
-    /// What ⬆️ or ⬇️ under `messageId` does: the text and its neighbor on that side, both posted and free, trade their words.
+    /// The text whose message stands right above, or right below, a message in the CHAT. While the texts below a moved one still follow it
+    /// (FirstVoiceTextToPostAgain), that can be another one than the list has there.
     /// </summary>
-    /// <param name="entries">The records, oldest first.</param>
+    /// <param name="entries">The records.</param>
+    /// <param name="messageId">The message.</param>
+    /// <param name="up">Above it; false = below it.</param>
+    /// <returns>Its index; std::wstring::npos when there is none.</returns>
+    inline size_t VoiceTextBesideInChat(const std::vector<VoiceTextEntry>& entries, int64_t messageId, bool up) noexcept
+    {
+        size_t nearest = std::wstring::npos;
+        for (size_t i = 0; i < entries.size(); ++i)
+        {
+            const int64_t id = entries[i].messageId;
+            const bool thatSide = id > 0 && (up ? id < messageId : id > messageId);
+            if (thatSide && (nearest == std::wstring::npos || (up ? id > entries[nearest].messageId : id < entries[nearest].messageId)))
+            {
+                nearest = i;
+            }
+        }
+        return nearest;
+    }
+
+    /// <summary>
+    /// What ⬆️ or ⬇️ under `messageId` does: the text and its neighbor on that side, both posted and free, trade places
+    /// (VoiceTextMovePosts says how). The neighbor must be the one the user SEES there: while the chat still catches up with an earlier
+    /// move, the tap is told to wait, or it would move or merge another text than they meant. So is one on a text that a step has: its
+    /// buttons may already be those of its new place, which the list does not know yet.
+    /// </summary>
+    /// <param name="entries">The records, top to bottom.</param>
     /// <param name="messageId">The message the tapped button sits on.</param>
     /// <param name="up">⬆️; false = ⬇️.</param>
     /// <returns>The plan (never TooLong).</returns>
@@ -1043,13 +1188,18 @@ namespace Agentmaster::Msg
         {
             return plan;
         }
+        if (entries[plan.tapped].busy)
+        {
+            plan.verdict = VoiceTextNeighborVerdict::Busy;
+            return plan;
+        }
         if (up ? plan.tapped == 0 : plan.tapped + 1 >= entries.size())
         {
             plan.verdict = VoiceTextNeighborVerdict::NoNeighbor;
             return plan;
         }
         plan.neighbor = up ? plan.tapped - 1 : plan.tapped + 1;
-        const bool free = !entries[plan.tapped].busy && !entries[plan.neighbor].busy && entries[plan.neighbor].messageId > 0;
+        const bool free = !entries[plan.neighbor].busy && VoiceTextBesideInChat(entries, messageId, up) == plan.neighbor;
         plan.verdict = free ? VoiceTextNeighborVerdict::Go : VoiceTextNeighborVerdict::Busy;
         return plan;
     }
@@ -1080,8 +1230,76 @@ namespace Agentmaster::Msg
     }
 
     /// <summary>
-    /// The step of a move: two texts trade their words, and with them everything that belongs to the words (✅, ↩ Undo). Any question or
-    /// unfolded look ends: it was about the words that left.
+    /// How a move of two neighbors is done. True: their MESSAGES trade places. The upper text is posted again below the lower one, and after
+    /// it, one by one, every text that stands below the two (each stands above the new message then); the old messages go together at the
+    /// end, and every text goes on answering its own voice note. False: their WORDS trade places in the two messages (SwapVoiceTextWords),
+    /// since that would be too many posts (kVoiceTextRepostMax), or an old message among them could not be deleted afterwards and its words
+    /// would stand there twice.
+    /// </summary>
+    /// <typeparam name="MayDelete">`bool(int64_t postedMs)`.</typeparam>
+    /// <param name="entries">The records, top to bottom.</param>
+    /// <param name="upper">The upper text of the two.</param>
+    /// <param name="mayDelete">Whether a bot may still delete a message posted at that time (Telegram: 48 hours).</param>
+    /// <returns>True when the messages move.</returns>
+    template<class MayDelete>
+    inline bool VoiceTextMovePosts(const std::vector<VoiceTextEntry>& entries, size_t upper, const MayDelete& mayDelete)
+    {
+        const size_t lower = upper + 1; // it stays where it is: the new messages come below it
+        if (lower >= entries.size() || entries.size() - lower > kVoiceTextRepostMax)
+        {
+            return false;
+        }
+        for (size_t i = upper; i < entries.size(); ++i)
+        {
+            if (i != lower && entries[i].messageId > 0 && !mayDelete(entries[i].postedMs))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// The first text whose message stands ABOVE one the list has before it: a move put it further down, and Telegram adds messages at the
+    /// end only, so it must be posted again, and after it every text the list has below it, whatever those messages show now.
+    /// </summary>
+    /// <param name="entries">The records, top to bottom.</param>
+    /// <returns>Its index; std::wstring::npos when every message is in its place (nearly always).</returns>
+    /// <remarks>Telegram numbers a chat's messages as they come, so the ids alone say which one stands above. A text without a message is
+    /// skipped: its post goes to the end anyway.</remarks>
+    inline size_t FirstVoiceTextToPostAgain(const std::vector<VoiceTextEntry>& entries) noexcept
+    {
+        int64_t lowest = 0; // the lowest message so far
+        for (size_t i = 0; i < entries.size(); ++i)
+        {
+            if (entries[i].messageId <= 0)
+            {
+                continue;
+            }
+            if (entries[i].messageId < lowest)
+            {
+                return i;
+            }
+            lowest = entries[i].messageId;
+        }
+        return std::wstring::npos;
+    }
+
+    /// <summary>
+    /// Puts the list back into the order the chat shows, for a message Telegram does not let the bot post again: that answer would be the
+    /// same at every look, so what the owner sees becomes what the bot remembers. Texts without a message stay last.
+    /// </summary>
+    /// <param name="entries">The records.</param>
+    inline void PutVoiceTextsInChatOrder(std::vector<VoiceTextEntry>& entries)
+    {
+        const auto place = [](const VoiceTextEntry& e) noexcept { return e.messageId > 0 ? e.messageId : INT64_MAX; };
+        std::stable_sort(entries.begin(), entries.end(), [place](const VoiceTextEntry& a, const VoiceTextEntry& b) noexcept { return place(a) < place(b); });
+    }
+
+    /// <summary>
+    /// The step of a move that posts nothing (VoiceTextMovePosts): two texts trade their words, and with them everything that belongs to the
+    /// words (✅, ↩ Undo). Any question or unfolded look ends: it was about the words that left. ⚠ Each message goes on answering the voice
+    /// note it was posted for, which is the other text's now.
     /// </summary>
     /// <param name="a">One text.</param>
     /// <param name="b">The other.</param>
@@ -1126,6 +1344,16 @@ namespace Agentmaster::Msg
     inline bool VoiceTextEditTargetGone(int httpStatus, std::wstring_view description) noexcept
     {
         return httpStatus == 400 && description.find(L"message to edit not found") != std::wstring_view::npos;
+    }
+
+    /// <summary>Whether Telegram refused a copy because the message to copy is gone ("message to copy not found": the user deleted it). It is why a
+    /// text is posted again as a COPY of its message: a plain post would bring back what the user threw away.</summary>
+    /// <param name="httpStatus">The call's HTTP status.</param>
+    /// <param name="description">Telegram's description.</param>
+    /// <returns>True for that refusal only.</returns>
+    inline bool VoiceTextCopySourceGone(int httpStatus, std::wstring_view description) noexcept
+    {
+        return httpStatus == 400 && description.find(L"message to copy not found") != std::wstring_view::npos;
     }
 
     /// <summary>Whether Telegram refused a delete because the message is gone already ("message to delete not found": nothing left to do).</summary>
@@ -1702,6 +1930,25 @@ namespace Agentmaster::Msg
 
     /// <summary>What a deleted text's message becomes when Telegram no longer lets the bot delete it (see kVoiceTextMergedAwayHtml).</summary>
     inline constexpr std::wstring_view kVoiceTextDeletedHtml = L"\x274C <i>deleted</i>";
+
+    /// <summary>What the old message of a text that was posted again becomes when Telegram no longer lets the bot delete it (see
+    /// kVoiceTextMergedAwayHtml). Rare: a move that would leave one trades the words instead (VoiceTextMovePosts).</summary>
+    inline constexpr std::wstring_view kVoiceTextMovedHtml = L"\x2B07\xFE0F <i>moved below</i>";
+
+    /// <summary>What a message that should leave says when the bot can only empty it.</summary>
+    /// <param name="why">Why it should.</param>
+    /// <returns>Telegram HTML.</returns>
+    inline constexpr std::wstring_view VoiceTextLeftHtml(VoiceTextLeft why) noexcept
+    {
+        return why == VoiceTextLeft::Merged ? kVoiceTextMergedAwayHtml : why == VoiceTextLeft::Deleted ? kVoiceTextDeletedHtml : kVoiceTextMovedHtml;
+    }
+
+    /// <summary>
+    /// The member a message of the topic carries once it had to WAIT before it is read (a voice note until it is transcribed, a typed message
+    /// behind one): the voice note of the text it replied to when it came (MessagingService::_voiceTextRepliedTo). The text may have moved,
+    /// and so have another message, by the time it is read. Telegram never sends an "am_" member, so none can come from the chat.
+    /// </summary>
+    inline constexpr std::wstring_view kVoiceTextRepliedToKey = L"am_voice_text_note";
 
     /// <summary>The reaction an instruction wears while Claude changes the text: ✍ (written without U+FE0F, as Telegram's list has it).</summary>
     inline constexpr std::wstring_view kVoiceTextWorkingReaction = L"\x270D";

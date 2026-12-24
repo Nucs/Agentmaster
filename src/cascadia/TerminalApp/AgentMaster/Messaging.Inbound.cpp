@@ -992,9 +992,17 @@ namespace Agentmaster::Msg
         {
             return;
         }
-        if (!fromVoiceLane && _voiceTake(msg, sessionId, threadId, bindHandingOver, edited))
+        if (!fromVoiceLane)
         {
-            return;
+            // §21.66.8: a message of the voice2text topic may wait here (a voice note until it is transcribed, a typed message behind one), and
+            // its text may move meanwhile. Which one it replies to is what the user SAW: worked out now, and taken along.
+            const int64_t repliedText = threadId != 0 && threadId == voiceTextThread ? _voiceTextRepliedTo(msg, threadId) : 0;
+            if (repliedText > 0 ?
+                    _voiceTake(WithMember(msg, kVoiceTextRepliedToKey, json::Value::MkNum(static_cast<double>(repliedText))), sessionId, threadId, bindHandingOver, edited) :
+                    _voiceTake(msg, sessionId, threadId, bindHandingOver, edited))
+            {
+                return;
+            }
         }
         // An EDIT of a file's message whose prompt waits in the queue reads its new caption like any edited text (below).
         const std::wstring text = edited ? MessageWords(msg) : msg.StrAt(L"text");

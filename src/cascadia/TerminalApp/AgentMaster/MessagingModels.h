@@ -2632,6 +2632,13 @@ namespace Agentmaster::Msg
         /// </summary>
         std::vector<VoiceTextEntry> voiceTextEntries;
         /// <summary>
+        /// §21.66.8: the messages of that topic that are to LEAVE it (MessagingVoiceText.h VoiceTextLeaving): the old ones of texts that were
+        /// posted again, the merged-away and the deleted ones. Saved before Telegram is asked, and gone with its answer, so a crash in
+        /// between leaves nothing behind that the next start does not take away. Persisted as `voiceTextLeaving` (omitted while empty);
+        /// volatile for the older-writer repair, as everything the bot clears once it is done.
+        /// </summary>
+        std::vector<VoiceTextLeaving> voiceTextLeaving;
+        /// <summary>
         /// §21.66.8: the buttons under those texts carry WORDS (/words); false = one row of icons (/icons, the default). The owner's choice,
         /// so it outlives the topic and the bot. Persisted as `voiceTextWordButtons` (omitted while false).
         /// </summary>
@@ -2643,6 +2650,17 @@ namespace Agentmaster::Msg
         /// </summary>
         int64_t voiceTextSheetMessageId{ 0 };
         int64_t voiceTextSheetPostedMs{ 0 }; // wall ms: kVoiceTextSheetStaysMs later it goes by itself
+        /// <summary>
+        /// §21.66: the voice2text topic is gone, and every message in it. What named one is forgotten; a text that was never posted is kept
+        /// (ForgetPostedVoiceTexts), and so is the look of the buttons. The one place for it: a member that names a message there and is not
+        /// cleared here would act on a message of another topic.
+        /// </summary>
+        void ForgetVoiceTextMessages() noexcept
+        {
+            ForgetPostedVoiceTexts(voiceTextEntries);
+            voiceTextLeaving.clear();
+            voiceTextSheetMessageId = 0;
+        }
         /// <summary>
         /// §21.68: the dropped files that WAIT in a topic for the user's words, by thread (MessagingDrop.h WaitingDrop): the next plain
         /// message there takes them. Per bot like everything here. Persisted as `waitingDrops` (omitted while empty); volatile for the
@@ -2789,6 +2807,10 @@ namespace Agentmaster::Msg
         {
             // §21.66: the voice2text topic's texts (omitted while there are none: a file without the key reads as none).
             o.Set(L"voiceTextEntries", std::move(entries));
+        }
+        if (!s.voiceTextLeaving.empty())
+        {
+            o.Set(L"voiceTextLeaving", VoiceTextLeavingToJson(s.voiceTextLeaving)); // §21.66.8
         }
         if (s.voiceTextWordButtons)
         {
@@ -2971,13 +2993,14 @@ namespace Agentmaster::Msg
         // A record that names a message is kept only with a topic: without one its message is in no topic any more. A text that was never
         // posted is kept either way, and goes up in the topic made next.
         s.voiceTextEntries = VoiceTextEntriesFromJson(v.Find(L"voiceTextEntries"));
-        if (s.voiceTextThreadId <= 0)
-        {
-            ForgetPostedVoiceTexts(s.voiceTextEntries);
-        }
+        s.voiceTextLeaving = VoiceTextLeavingFromJson(v.Find(L"voiceTextLeaving")); // §21.66.8 (absent: none)
         s.voiceTextWordButtons = v.BoolAt(L"voiceTextWordButtons", false); // §21.66.8 (absent: icons)
         s.voiceTextSheetMessageId = (std::max)(int64_t{ 0 }, v.I64At(L"voiceTextSheetMessageId", 0)); // §21.66.8 (absent: no editor button stands)
         s.voiceTextSheetPostedMs = v.I64At(L"voiceTextSheetPostedMs", 0);
+        if (s.voiceTextThreadId <= 0)
+        {
+            s.ForgetVoiceTextMessages();
+        }
         // §21.68 (absent in a file written before it, or while nothing waits: none).
         s.waitingDrops = WaitingDropsFromJson(v.Find(L"waitingDrops"));
         s.dropFiles = DropFilesFromJson(v.Find(L"dropFiles"));

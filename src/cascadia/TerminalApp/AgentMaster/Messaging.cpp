@@ -1235,7 +1235,7 @@ namespace Agentmaster::Msg
                     _tickets.clear();
                 }
                 _outbox.clear();
-                ForgetVoiceTextSteps(_state.voiceTextEntries); // §21.66: no post, edit or step of the last run is on its way any more
+                ForgetVoiceTextSteps(_state.voiceTextEntries, _state.voiceTextLeaving); // §21.66: no post, edit or step of the last run is on its way any more
                 // §21.50: the durable outbox's run state. What the last run left in the JOURNAL comes back right after this block
                 // (_outboxRecover); everything else the queue held (cards, edits, reactions, a replay batch) is rebuilt by its own
                 // state machine, as before.
@@ -1795,6 +1795,8 @@ namespace Agentmaster::Msg
             // §21.68: the files that wait, or are being downloaded — sent or dropped since, they would be attached a second time.
             L"waitingDrops",
             L"pendingDrops",
+            // §21.66.8: messages of the voice2text topic that are to leave: long gone, each would cost a refused delete.
+            L"voiceTextLeaving",
             // §21.58: the timed picks — a timer the user stopped (⏹) or that ran out must never come back from the shadow; at worst a
             // running one is lost across an older build, and the wizard asks again (the safe side).
             L"newThreadAutoPicks",
@@ -3409,7 +3411,7 @@ namespace Agentmaster::Msg
                                     // and stays.
                                     _state.voiceTextThreadId = 0;
                                     _state.voiceTextEntries.clear();
-                                    _state.voiceTextSheetMessageId = 0;
+                                    _state.ForgetVoiceTextMessages();
                                     _state.setupNoticeMs = 0;
                                     _state.topics.clear();
                                     // A business connection (secretary mode) is made to ONE bot: the new bot has none
@@ -4517,8 +4519,7 @@ namespace Agentmaster::Msg
                     if (_state.voiceTextThreadId == threadId)
                     {
                         _state.voiceTextThreadId = 0;
-                        ForgetPostedVoiceTexts(_state.voiceTextEntries);
-                        _state.voiceTextSheetMessageId = 0;
+                        _state.ForgetVoiceTextMessages();
                     }
                     _stateDirty = true;
                 }

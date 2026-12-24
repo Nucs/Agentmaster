@@ -406,11 +406,31 @@ void TestVoiceTextTopic()
         list[1].shown = 6;
         list[2].unfoldUntilMs = 9;
         list[3].posting = true;
-        Msg::ForgetVoiceTextSteps(list);
+        std::vector<Msg::VoiceTextLeaving> leaving{ { 50, 49, 1000, Msg::VoiceTextLeft::Moved, 5, true }, { 60, 59, 2000, Msg::VoiceTextLeft::Deleted, 6, false } };
+        Msg::ForgetVoiceTextSteps(list, leaving);
         CHECK(list[0].queued == 0 && list[0].shown == 0 && list[1].shown == 6 && !list[1].busy && list[2].unfoldUntilMs == 0 && !list[3].posting,
               "a new run waits for nothing of the last one, and does not trust a message whose edit was cut off");
+        CHECK(leaving.size() == 2 && !leaving[0].asked && leaving[0].sinceMs == 0 && leaving[1].sinceMs == 0, "and it asks again for the messages that were to leave");
         Msg::ForgetPostedVoiceTexts(list);
         CHECK(list.size() == 1 && list[0].words.text == L"not posted yet", "a topic that is gone takes its messages' texts along, but not one that was never posted");
+    }
+
+    {
+        using Msg::VoiceTextLeft;
+        const std::vector<Msg::VoiceTextLeaving> leaving{ { 50, 49, 1000, VoiceTextLeft::Moved, 5, true }, { 60, 59, 0, VoiceTextLeft::Merged, 6, false }, { 70, 69, 2000, VoiceTextLeft::Deleted, 7, true } };
+        const json::Value arr = Msg::VoiceTextLeavingToJson(leaving);
+        const auto back = Msg::VoiceTextLeavingFromJson(&arr);
+        bool same = back.size() == 3;
+        for (size_t i = 0; same && i < 3; ++i)
+        {
+            same = back[i].messageId == leaving[i].messageId && back[i].noteMessageId == leaving[i].noteMessageId && back[i].postedMs == leaving[i].postedMs && back[i].why == leaving[i].why &&
+                   !back[i].asked && back[i].sinceMs == 0;
+        }
+        CHECK(same, "the messages that are to leave come back too, each with its reason; what was asked of Telegram does not");
+        const auto odd = json::Parse(LR"([{"messageId":5,"why":"a reason of a newer build"},{"why":"moved"},"not an object"])");
+        const auto read = Msg::VoiceTextLeavingFromJson(odd ? &*odd : nullptr);
+        CHECK(read.size() == 1 && read[0].messageId == 5 && read[0].why == VoiceTextLeft::Moved && Msg::VoiceTextLeavingFromJson(nullptr).empty(),
+              "what names no message is skipped, and a reason this build does not know reads as a move");
     }
 
     // ---- 5. the route of the topic's thread ----
@@ -444,14 +464,15 @@ void TestVoiceTextTopic()
         s.voiceTextWordButtons = true;
         s.voiceTextSheetMessageId = 55;
         s.voiceTextSheetPostedMs = 1'700'000'000'000;
+        s.voiceTextLeaving = { { 50, 49, 1000, Msg::VoiceTextLeft::Merged } };
         const json::Value doc = Msg::StateToJson(s);
         const auto back = Msg::StateFromJson(doc);
         CHECK(back && back->voiceTextThreadId == 4242 && back->voiceTextEntries.size() == 3 && back->voiceTextEntries[1].words.text == L"beta" && back->voiceTextWordButtons &&
-                  back->voiceTextSheetMessageId == 55 && back->voiceTextSheetPostedMs == 1'700'000'000'000,
-              "the topic, its texts, the buttons' look and the editor's button survive a save and a load");
+                  back->voiceTextSheetMessageId == 55 && back->voiceTextSheetPostedMs == 1'700'000'000'000 && back->voiceTextLeaving.size() == 1 && back->voiceTextLeaving[0].messageId == 50,
+              "the topic, its texts, the messages that are to leave it, the buttons' look and the editor's button survive a save and a load");
         const json::Value emptyDoc = Msg::StateToJson(Msg::MessagingState{});
-        CHECK(emptyDoc.Find(L"voiceTextEntries") == nullptr && emptyDoc.Find(L"voiceTextWordButtons") == nullptr && emptyDoc.Find(L"voiceTextSheetMessageId") == nullptr &&
-                  emptyDoc.I64At(L"voiceTextThreadId", -1) == 0,
+        CHECK(emptyDoc.Find(L"voiceTextEntries") == nullptr && emptyDoc.Find(L"voiceTextLeaving") == nullptr && emptyDoc.Find(L"voiceTextWordButtons") == nullptr &&
+                  emptyDoc.Find(L"voiceTextSheetMessageId") == nullptr && emptyDoc.I64At(L"voiceTextThreadId", -1) == 0,
               "with no topic, the id is 0 and nothing else is written");
         const auto withThread = [&doc](double thread) {
             json::Value copy = doc;
@@ -464,8 +485,8 @@ void TestVoiceTextTopic()
             }
             return Msg::StateFromJson(copy);
         };
-        CHECK(withThread(0) && withThread(0)->voiceTextEntries.empty() && withThread(-3)->voiceTextThreadId == 0,
-              "texts that name messages of no topic are not kept, and a negative thread (a damaged file) reads as no topic, so the tick makes one");
+        CHECK(withThread(0) && withThread(0)->voiceTextEntries.empty() && withThread(0)->voiceTextLeaving.empty() && withThread(0)->voiceTextSheetMessageId == 0 && withThread(-3)->voiceTextThreadId == 0,
+              "what names messages of no topic is not kept, and a negative thread (a damaged file) reads as no topic, so the tick makes one");
         s.voiceTextThreadId = 0;
         s.voiceTextEntries.push_back(Entry(0, L"not posted yet"));
         const auto waiting = Msg::StateFromJson(Msg::StateToJson(s));
@@ -662,11 +683,57 @@ void TestVoiceTextLook()
         CHECK(Msg::PlanVoiceTextMove(busy, 30, true).verdict == VoiceTextNeighborVerdict::Busy && Msg::PlanVoiceTextMove(busy, 20, false).verdict == VoiceTextNeighborVerdict::Busy &&
                   Msg::PlanVoiceTextMerge(busy, 30).verdict == VoiceTextNeighborVerdict::Busy && Msg::PlanVoiceTextMove(unposted, 10, false).verdict == VoiceTextNeighborVerdict::Busy,
               "a step with either text waits for the last one's end, and for a post that is on its way");
+        busy[0].busy = busy[2].busy = true;
+        CHECK(Msg::PlanVoiceTextMove(busy, 10, true).verdict == VoiceTextNeighborVerdict::Busy && Msg::PlanVoiceTextMove(busy, 30, false).verdict == VoiceTextNeighborVerdict::Busy,
+              "even the first or the last text of the list: in a moment it may not be that any more");
         auto big = list;
         big[1].words.text = std::wstring(Msg::kVoiceTextMergedMaxChars - 6, L'a');
         CHECK(Msg::PlanVoiceTextMerge(big, 30).verdict == VoiceTextNeighborVerdict::Go, "a merge may fill the limit");
         big[1].words.text += L'a';
         CHECK(Msg::PlanVoiceTextMerge(big, 30).verdict == VoiceTextNeighborVerdict::TooLong && Msg::PlanVoiceTextMerge(big, 30).merged.empty(), "and never pass it");
+
+        // Which way a move goes, and what is left to do after it.
+        const auto rows = [](std::initializer_list<int64_t> messages) {
+            std::vector<VoiceTextEntry> out;
+            for (const int64_t m : messages)
+            {
+                out.push_back(Entry(m, L"text " + std::to_wstring(m)));
+                out.back().postedMs = 1000 + m;
+            }
+            return out;
+        };
+        const auto order = [](const std::vector<VoiceTextEntry>& of) {
+            std::wstring out;
+            for (const auto& e : of)
+            {
+                out += (out.empty() ? L"" : L" ") + std::to_wstring(e.messageId);
+            }
+            return out;
+        };
+        const auto always = [](int64_t) { return true; };
+        const auto ten = rows({ 10, 20, 30, 40, 50, 60, 70, 80, 90, 100 });
+        CHECK(Msg::VoiceTextMovePosts(ten, 8, always) && Msg::VoiceTextMovePosts(ten, 1, always) && !Msg::VoiceTextMovePosts(ten, 0, always) && Msg::kVoiceTextRepostMax == 8,
+              "a move posts at most eight texts again; further up, the words trade places");
+        CHECK(!Msg::VoiceTextMovePosts(ten, 9, always) && !Msg::VoiceTextMovePosts(ten, 10, always) && !Msg::VoiceTextMovePosts({}, 0, always), "the last text has nothing below it to trade with");
+        const auto notBefore = [](int64_t since) { return [since](int64_t postedMs) { return postedMs >= since; }; };
+        CHECK(!Msg::VoiceTextMovePosts(ten, 3, notBefore(1050)) && Msg::VoiceTextMovePosts(ten, 4, notBefore(1050)), "nor does it leave the words of an old message standing twice: a bot could not delete that one");
+        CHECK(Msg::VoiceTextMovePosts(ten, 5, [](int64_t postedMs) { return postedMs != 1070; }) && !Msg::VoiceTextMovePosts(ten, 4, [](int64_t postedMs) { return postedMs != 1070; }),
+              "the lower of the two may be old, since it stays where it is; a text below them may not");
+        CHECK(Msg::FirstVoiceTextToPostAgain(ten) == std::wstring::npos && Msg::FirstVoiceTextToPostAgain({}) == std::wstring::npos && Msg::FirstVoiceTextToPostAgain(rows({ 20, 10 })) == 1 &&
+                  Msg::FirstVoiceTextToPostAgain(rows({ 20, 70, 30, 40 })) == 2 && Msg::FirstVoiceTextToPostAgain(rows({ 20, 0, 30, 0 })) == std::wstring::npos &&
+                  Msg::FirstVoiceTextToPostAgain(rows({ 20, 0, 10 })) == 2,
+              "the first message that stands above one the list has before it goes again; a text without a message is on its way to the end anyway");
+        auto mixed = rows({ 30, 0, 10, 20 });
+        mixed[1].words.noteMessageId = 7;
+        Msg::PutVoiceTextsInChatOrder(mixed);
+        CHECK(order(mixed) == L"10 20 30 0" && mixed[2].words.text == L"text 30" && mixed[3].words.noteMessageId == 7, "back into the order the chat shows, the texts without a message last");
+        const auto behind = rows({ 20, 70, 30, 40 }); // 70 has just gone below 20; 30 and 40 still stand between them
+        CHECK(Msg::VoiceTextBesideInChat(behind, 30, true) == 0 && Msg::VoiceTextBesideInChat(behind, 40, false) == 1 && Msg::VoiceTextBesideInChat(behind, 20, true) == std::wstring::npos &&
+                  Msg::VoiceTextBesideInChat(behind, 70, false) == std::wstring::npos && Msg::VoiceTextBesideInChat(rows({ 0, 20, 0 }), 20, true) == std::wstring::npos,
+              "what stands beside a message in the chat is told by the messages, not by the list");
+        CHECK(Msg::PlanVoiceTextMerge(behind, 30).verdict == VoiceTextNeighborVerdict::Busy && Msg::PlanVoiceTextMove(behind, 20, false).verdict == VoiceTextNeighborVerdict::Busy &&
+                  Msg::PlanVoiceTextMove(behind, 40, true).verdict == VoiceTextNeighborVerdict::Go,
+              "while the chat catches up with a move, only a tap whose neighbor the user sees there goes on");
 
         list[0].words.sentMs = 5;
         list[0].words.other = L"before";
@@ -675,7 +742,7 @@ void TestVoiceTextLook()
         Msg::SwapVoiceTextWords(list[0], list[1]);
         CHECK(list[0].messageId == 10 && list[0].words.text == L"beta" && list[1].messageId == 20 && list[1].words.text == L"alpha" && list[1].words.sentMs == 5 &&
                   list[1].words.other == L"before" && list[1].ask == VoiceTextAsk::None,
-              "a move carries everything that belongs to the words, and ends a question about the ones that left");
+              "a trade carries everything that belongs to the words, and ends a question about the ones that left");
         list[2].words.mergedNotes = { 1, 2 };
         Msg::MergeVoiceTextWords(list[1], list[2], L"alpha\ngamma");
         CHECK(list[1].words.text == L"alpha\ngamma" && list[1].words.sentMs == 0 && list[1].words.other.empty() && (list[1].words.mergedNotes == std::vector<int64_t>{ 29, 1, 2 }),
@@ -686,6 +753,9 @@ void TestVoiceTextLook()
           "only Telegram's 'message to edit not found' reads as a message the user deleted");
     CHECK(Msg::VoiceTextDeleteTargetGone(400, L"Bad Request: message to delete not found") && !Msg::VoiceTextDeleteTargetGone(400, L"Bad Request: message can't be deleted"),
           "only 'message to delete not found' reads as already gone; any other refused delete edits the message instead");
+    CHECK(Msg::VoiceTextCopySourceGone(400, L"Bad Request: message to copy not found") && !Msg::VoiceTextCopySourceGone(400, L"Bad Request: message can't be copied") &&
+              !Msg::VoiceTextCopySourceGone(429, L"message to copy not found"),
+          "only 'message to copy not found' reads as a text the user threw away");
 
     // ---- 6. the pencil's marker ----
     {
@@ -796,6 +866,7 @@ void TestVoiceTextLook()
                                         Msg::VoiceTextButtonsHtml(true),
                                         Msg::VoiceTextButtonsHtml(false),
                                         std::wstring{ Msg::kVoiceTextMergedAwayHtml },
+                                        std::wstring{ Msg::kVoiceTextMovedHtml },
                                         std::wstring{ Msg::kVoiceTextDeletedHtml } };
         for (const auto from : { VoiceTextChangeFrom::Box, VoiceTextChangeFrom::Elsewhere, VoiceTextChangeFrom::Sheet, VoiceTextChangeFrom::Reply })
         {
@@ -953,6 +1024,22 @@ namespace
         return out;
     }
 
+    /// <summary>The messages a call for several names (deleteMessages).</summary>
+    /// <param name="params">The call's parameters.</param>
+    /// <returns>Their ids.</returns>
+    std::vector<int64_t> IdsOf(const json::Value& params)
+    {
+        std::vector<int64_t> out;
+        if (const json::Value* ids = params.Find(L"message_ids"))
+        {
+            for (const auto& id : ids->arr)
+            {
+                out.push_back(static_cast<int64_t>(id.num));
+            }
+        }
+        return out;
+    }
+
     /// <summary>
     /// A stand-in for Telegram: it keeps the chat, refuses what Telegram refuses (every limit here was measured or is in the Bot API), and
     /// remembers the calls. What a test reads from it is what the owner would see.
@@ -975,6 +1062,7 @@ namespace
         std::map<int64_t, int64_t> owners; // the owner's own messages, still there, each with its thread (0 = outside every thread)
         std::vector<std::wstring> calls; // "edit 101", "send", … as they were made
         int64_t nextId{ 1000 };
+        std::function<bool(int64_t)> kept; // the messages no bot may delete (empty = none)
         /// <summary>An answer in place of Telegram's own; the call then changes nothing. Empty = every call goes through.</summary>
         std::function<std::optional<Msg::TgResult>(const Peer::Item&)> fault;
 
@@ -1041,6 +1129,20 @@ namespace
             return {};
         }
 
+        /// <summary>What a post answers. A message that is not there any more is left out when the call allows it, and refuses the call else.</summary>
+        /// <param name="params">The call's parameters.</param>
+        /// <returns>The message (0 = none); nullopt = Telegram refuses the call.</returns>
+        std::optional<int64_t> Quoted(const json::Value& params) const
+        {
+            const json::Value* reply = params.Find(L"reply_parameters");
+            const int64_t to = reply ? reply->I64At(L"message_id", 0) : 0;
+            if (to == 0 || chat.count(to) || owners.count(to))
+            {
+                return to;
+            }
+            return reply->BoolAt(L"allow_sending_without_reply", false) ? std::optional<int64_t>{ 0 } : std::nullopt;
+        }
+
         /// <summary>Makes one call and answers it.</summary>
         /// <param name="item">The bot's call.</param>
         /// <returns>Telegram's answer.</returns>
@@ -1056,13 +1158,25 @@ namespace
             const json::Value& p = item.params;
             const int64_t id = p.I64At(L"message_id", 0);
             const json::Value* markup = p.Find(L"reply_markup");
-            if (item.method == L"sendMessage")
+            if (item.method == L"sendMessage" || item.method == L"copyMessage")
             {
+                // A copy is a post of the words its message shows in that moment, with its own buttons, its own reply and nothing that says it is
+                // one (all of it measured 2026-12-24). Telegram's answer names the new message and nothing else.
+                const auto source = item.method == L"copyMessage" ? chat.find(id) : chat.end();
+                if (item.method == L"copyMessage" && source == chat.end())
+                {
+                    return Refused(400, L"Bad Request: message to copy not found");
+                }
+                const std::optional<int64_t> quotes = Quoted(p);
+                if (!quotes)
+                {
+                    return Refused(400, L"Bad Request: message to be replied not found");
+                }
                 Message m;
                 m.thread = p.I64At(L"message_thread_id", 0);
-                m.html = p.StrAt(L"text");
+                m.html = source != chat.end() ? source->second.html : p.StrAt(L"text");
                 m.markup = markup ? *markup : json::Value{};
-                m.quotes = p.Find(L"reply_parameters") ? p.Find(L"reply_parameters")->I64At(L"message_id", 0) : 0;
+                m.quotes = *quotes;
                 m.silent = p.BoolAt(L"disable_notification", false);
                 if (const std::wstring wrong = Wrong(m.html, m.markup); !wrong.empty())
                 {
@@ -1093,9 +1207,20 @@ namespace
                 it->second.markup = buttons;
                 return Taken(id);
             }
-            if (item.method == L"deleteMessage")
+            if (item.method == L"deleteMessage" || item.method == L"deleteMessages")
             {
-                return chat.erase(id) + owners.erase(id) > 0 ? Taken(id) : Refused(400, L"Bad Request: message to delete not found");
+                // Several at once: the ones that are gone are passed over, and one that may not be deleted refuses the whole call.
+                const std::vector<int64_t> ids = item.method == L"deleteMessage" ? std::vector<int64_t>{ id } : IdsOf(p);
+                if (ids.empty() || ids.size() > 100 || std::any_of(ids.begin(), ids.end(), [this](int64_t i) { return kept && kept(i) && chat.count(i); }))
+                {
+                    return Refused(400, L"Bad Request: message can't be deleted");
+                }
+                size_t gone = 0;
+                for (const int64_t i : ids)
+                {
+                    gone += chat.erase(i) + owners.erase(i);
+                }
+                return gone > 0 || item.method == L"deleteMessages" ? Taken(id) : Refused(400, L"Bad Request: message to delete not found");
             }
             if (item.method == L"createForumTopic")
             {
@@ -1161,6 +1286,8 @@ namespace
         std::shared_ptr<StandInTelegram> tg;
         int taps{ 0 };
         std::function<bool()> answerLost; // asked for every edit and every delete: its answer never comes, and the outbox makes the call again
+        std::function<bool()> tickNow; // asked before every call: the tick, which has a thread of its own, looks at the texts in that moment
+        bool traded{ false }; // a move so far up in the list was made that words traded places: a message may answer another text's voice note
         std::wstring clipboard; // what the app's copy button copied
         std::wstring inputBox; // what the pencil put into the owner's input box
 
@@ -1182,18 +1309,28 @@ namespace
         /// <returns>False when none waits.</returns>
         bool Step()
         {
+            if (tickNow && tickNow())
+            {
+                Peer::VoiceTextTick(*bot);
+            }
             Peer::AnswerTaps(*bot);
             auto item = Peer::Take(*bot);
             if (!item)
             {
                 return false;
             }
-            const std::wstring what = item->method == L"editMessageText" ? L"edit " + std::to_wstring(item->params.I64At(L"message_id", 0)) :
-                                      item->method == L"deleteMessage"   ? L"delete " + std::to_wstring(item->params.I64At(L"message_id", 0)) :
-                                      item->method == L"sendMessage"     ? std::wstring{ L"send" } :
-                                                                           item->method;
+            std::wstring what = item->method == L"editMessageText" ? L"edit " + std::to_wstring(item->params.I64At(L"message_id", 0)) :
+                                item->method == L"deleteMessage"   ? L"delete " + std::to_wstring(item->params.I64At(L"message_id", 0)) :
+                                item->method == L"deleteMessages"  ? std::wstring{ L"delete" } :
+                                item->method == L"copyMessage"     ? L"copy " + std::to_wstring(item->params.I64At(L"message_id", 0)) :
+                                item->method == L"sendMessage"     ? std::wstring{ L"send" } :
+                                                                     item->method;
+            for (const int64_t id : IdsOf(item->params))
+            {
+                what += L" " + std::to_wstring(id);
+            }
             Msg::TgResult r = tg->Answer(*item);
-            if (answerLost && (item->method == L"editMessageText" || item->method == L"deleteMessage" || item->method == L"deleteForumTopic") && answerLost())
+            if (answerLost && (item->method == L"editMessageText" || StartsWith(item->method, L"delete")) && answerLost())
             {
                 r = tg->Answer(*item);
             }
@@ -1205,12 +1342,30 @@ namespace
         }
 
         /// <summary>Makes the next call, and the app ends before its answer comes.</summary>
-        void HalfStep()
+        /// <returns>The call's method; "" when none waits.</returns>
+        std::wstring HalfStep()
         {
-            if (auto item = Peer::Take(*bot))
+            auto item = Peer::Take(*bot);
+            if (item)
             {
                 tg->Answer(*item);
             }
+            return item ? item->method : std::wstring{};
+        }
+
+        /// <summary>Makes calls until none waits, and notes every look the topic had on the way.</summary>
+        /// <returns>The looks (Topic), each once per change.</returns>
+        std::vector<std::wstring> Watch()
+        {
+            std::vector<std::wstring> seen{ Topic() };
+            while (seen.size() < 200 && Step())
+            {
+                if (seen.back() != Topic())
+                {
+                    seen.push_back(Topic());
+                }
+            }
+            return seen;
         }
 
         /// <summary>Makes calls until none waits.</summary>
@@ -1368,6 +1523,28 @@ namespace
             return msg.I64At(L"message_id", 0);
         }
 
+        /// <summary>Records a voice note in the topic that is not transcribed yet; the poll thread's whole way. The bot needs
+        /// Peer::VoiceEngineThatNeverRuns, or it answers that it cannot read voice notes.</summary>
+        /// <param name="quotes">The message it replies to (0 = none).</param>
+        /// <returns>The note's id. Nothing has been called yet.</returns>
+        int64_t Record(int64_t quotes = 0)
+        {
+            json::Value msg = OwnersMessage(quotes);
+            auto voice = json::Value::MkObj();
+            voice.Set(L"file_id", json::Value::MkStr(L"file"));
+            msg.Set(L"voice", std::move(voice));
+            Peer::Receive(*bot, msg);
+            return msg.I64At(L"message_id", 0);
+        }
+
+        /// <summary>The transcripts of all notes that wait come in, and the tick reads them and what waited behind them.</summary>
+        /// <param name="words">What every one of them says.</param>
+        void Hear(const std::wstring& words)
+        {
+            Peer::Transcribe(*bot, words);
+            Peer::DropTick(*bot);
+        }
+
         /// <summary>The texts' messages as the owner sees them: the bot's messages in the topic that carry the topic's buttons, top to bottom.</summary>
         /// <returns>Their ids.</returns>
         std::vector<int64_t> Texts() const
@@ -1472,7 +1649,9 @@ namespace
             return L"(no button)";
         }
 
-        /// <summary>Whether every record's message shows just what it should, and nothing waits.</summary>
+        /// <summary>
+        /// Whether every record's message shows just what it should, stands where it should and answers its own voice note, and nothing waits.
+        /// </summary>
         /// <returns>"" when so, else what is wrong.</returns>
         std::wstring Wrong()
         {
@@ -1480,6 +1659,11 @@ namespace
             Msg::VoiceTextLook look;
             look.wordButtons = state.voiceTextWordButtons;
             const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+            if (!state.voiceTextLeaving.empty())
+            {
+                return L"message " + std::to_wstring(state.voiceTextLeaving[0].messageId) + L" is still to leave";
+            }
+            int64_t above = 0;
             for (size_t i = 0; i < state.voiceTextEntries.size(); ++i)
             {
                 const auto& e = state.voiceTextEntries[i];
@@ -1487,6 +1671,10 @@ namespace
                 if (e.messageId <= 0 || e.busy || e.posting || e.queued != 0)
                 {
                     return who + L" still waits for something";
+                }
+                if (e.messageId <= std::exchange(above, e.messageId))
+                {
+                    return who + L" stands above the text before it";
                 }
                 const auto m = tg->chat.find(e.messageId);
                 if (m == tg->chat.end())
@@ -1497,6 +1685,10 @@ namespace
                 if (m->second.html != view.html || json::Dump(m->second.markup) != json::Dump(Msg::VoiceTextKeyboard(view.rows)))
                 {
                     return who + L" shows something else: " + m->second.html.substr(0, 60) + L" [" + Under(e.messageId) + L"]";
+                }
+                if (!traded && tg->owners.count(e.words.noteMessageId) && m->second.quotes != e.words.noteMessageId)
+                {
+                    return who + L" answers message " + std::to_wstring(m->second.quotes) + L" instead of its own voice note";
                 }
             }
             return {};
@@ -1527,6 +1719,27 @@ namespace
             return out;
         }
     };
+
+    /// <summary>Compares two lists of calls, or of looks, and prints both when they differ: a failure then says what happened instead.</summary>
+    /// <param name="got">What there was.</param>
+    /// <param name="want">What there should be.</param>
+    /// <returns>Whether they are the same.</returns>
+    bool Same(const std::vector<std::wstring>& got, const std::vector<std::wstring>& want)
+    {
+        if (got != want)
+        {
+            for (const auto* list : { &got, &want })
+            {
+                std::wprintf(list == &got ? L"  got: " : L"  not: ");
+                for (const auto& s : *list)
+                {
+                    std::wprintf(L" [%s]", s.substr(0, 90).c_str());
+                }
+                std::wprintf(L"\n");
+            }
+        }
+        return got == want;
+    }
 
     /// <summary>A bot whose topic holds these texts, every message up to date.</summary>
     /// <param name="texts">The words, top to bottom.</param>
@@ -1576,7 +1789,7 @@ void TestVoiceTextService()
         CHECK(b.Under(first[0]) == copy + L", " + pencil + L", " + page + L", " + rocket + L", " + cross, "the first still looks alone until the next tick");
         b.tg->calls.clear();
         b.Settle();
-        CHECK(StartsWith(b.Under(first[0]), down + L", " + copy) && (b.tg->calls == Calls{ L"edit " + std::to_wstring(first[0]) }) && b.Wrong().empty(), "which gives it its Down with one edit");
+        CHECK(StartsWith(b.Under(first[0]), down + L", " + copy) && Same(b.tg->calls, Calls{ L"edit " + std::to_wstring(first[0]) }) && b.Wrong().empty(), "which gives it its Down with one edit");
         CHECK(b.tg->reactions[note].empty(), "the note's eyes came off");
         b.Say(L"con pity is slow", 0, L"Claude Code was not found on this PC");
         b.Say(L" \n ");
@@ -1592,37 +1805,176 @@ void TestVoiceTextService()
     }
 
     // ---- 2. up and down ----
+    const auto each = [](const wchar_t* what, std::initializer_list<int64_t> messages) {
+        Calls out;
+        for (const int64_t m : messages)
+        {
+            out.push_back(what + std::wstring{ L" " } + std::to_wstring(m));
+        }
+        return out;
+    };
+    const auto joined = [](std::initializer_list<Calls> parts) {
+        Calls out;
+        for (const auto& part : parts)
+        {
+            out.insert(out.end(), part.begin(), part.end());
+        }
+        return out;
+    };
+    /// The one call that takes several messages away.
+    const auto together = [](std::initializer_list<int64_t> messages) {
+        std::wstring out = L"delete";
+        for (const int64_t m : messages)
+        {
+            out += L" " + std::to_wstring(m);
+        }
+        return Calls{ out };
+    };
+    const Calls answered{ L"answerCallbackQuery" };
+    /// Which voice note each text answers, top to bottom, as the owner sees it.
+    const auto answers = [](const VoiceTextBot& b) {
+        std::vector<int64_t> out;
+        for (const int64_t id : b.Texts())
+        {
+            out.push_back(b.tg->chat.at(id).quotes);
+        }
+        return out;
+    };
     {
         VoiceTextBot b;
         const auto ids = Fill(b, sayAll({ L"one", L"two", L"three" }));
-        CHECK(b.Topic() == L"one / two / three", "three notes, three texts");
-        CHECK(b.Press(ids[0], down) == L"\x2B07\xFE0F Moved down" && b.Topic() == L"two / one / three" && (b.tg->calls == Calls{ L"edit " + std::to_wstring(ids[1]), L"edit " + std::to_wstring(ids[0]), L"answerCallbackQuery" }),
-              "Down: the two texts trade places in two edits, the neighbor's first, and the button is answered when both are in");
-        CHECK(b.Texts() == ids && b.Wrong().empty(), "the messages stay where they are: only the words moved");
-        CHECK(b.Press(ids[2], up) == L"\x2B06\xFE0F Moved up" && b.Press(ids[1], up) == L"\x2B06\xFE0F Moved up" && b.Topic() == L"three / two / one", "Up twice brings the last one to the top");
+        const auto notes = answers(b);
+        CHECK(b.Topic() == L"one / two / three" && notes.size() == 3 && notes[0] != 0 && b.tg->owners.count(notes[0]) && b.tg->owners.count(notes[1]) && b.tg->owners.count(notes[2]),
+              "three notes, three texts, each the answer to its own voice note");
+        CHECK(b.Press(ids[2], up) == L"\x2B06\xFE0F Moved up" && b.Topic() == L"one / three / two" &&
+                  Same(b.tg->calls, joined({ each(L"copy", { ids[1] }), each(L"delete", { ids[1] }), answered })),
+              "Up: the text above is posted again below, its old message goes, and the button is answered when both are in");
+        CHECK(b.Texts()[1] == ids[2] && (answers(b) == std::vector<int64_t>{ notes[0], notes[2], notes[1] }) && b.tg->chat[b.Texts()[2]].silent && b.tg->chat[b.Texts()[2]].thread == kTextThread,
+              "the message under the finger stays, and every text still answers its own voice note");
         b.Settle();
-        CHECK(b.Under(ids[0]).find(up) == std::wstring::npos && b.Under(ids[2]).find(down) == std::wstring::npos && b.Wrong().empty(), "the one at the top has no Up, the one at the bottom no Down");
-        const std::wstring tap = b.Tap(L"v2t:up", ids[0]); // from an app that has not shown the last edit yet
-        b.Run();
-        CHECK(b.tg->toasts[tap] == L"It is the first text already." && b.Topic() == L"three / two / one", "a tap from an outdated screen changes nothing");
-
-        // Two taps at once: the second finds the first still on its way.
+        CHECK(b.Wrong().empty() && b.tg->calls.size() == 4 && b.tg->calls[3] == L"edit " + std::to_wstring(ids[2]), "then one edit gives the moved text its Down, and nothing else is asked for");
         b.tg->calls.clear();
+        CHECK(b.Press(ids[2], up) == L"\x2B06\xFE0F Moved up", "a second Up on the same message moves the same text on");
+        b.Settle();
+        CHECK(b.Topic() == L"three / one / two" && b.Texts()[0] == ids[2] && b.Wrong().empty() && (answers(b) == std::vector<int64_t>{ notes[2], notes[0], notes[1] }), "to the top, and the texts below it follow in their order");
+        CHECK(b.Under(ids[2]).find(up) == std::wstring::npos && b.Under(b.Texts()[2]).find(down) == std::wstring::npos, "the one at the top has no Up, the one at the bottom no Down");
+        const std::wstring tap = b.Tap(L"v2t:up", ids[2]); // from an app that has not shown the last edit yet
+        b.Run();
+        CHECK(b.tg->toasts[tap] == L"It is the first text already." && b.Topic() == L"three / one / two", "a tap from an outdated screen changes nothing");
+        const std::wstring old = b.Tap(L"v2t:up", ids[1]);
+        b.Run();
+        CHECK(b.tg->toasts[old] == Msg::kVoiceTextUnknownToast, "nor does one on a message that is gone");
+    }
+    {
+        VoiceTextBot b;
+        const auto ids = Fill(b, sayAll({ L"one", L"two", L"three" }));
+        const auto notes = answers(b);
+        b.tickNow = [] { return true; }; // the tick thread is never far away
+        const std::wstring tap = b.Tap(L"v2t:down", ids[0]);
+        const Calls seen = b.Watch();
+        CHECK(b.tg->toasts[tap] == L"\x2B07\xFE0F Moved down" && Same(seen, Calls{ L"one / two / three", L"one / two / three / one", L"one / two / three / one / three", L"two / one / three" }),
+              "Down: the text goes below its neighbor, and the one that stood below the two follows; the old order stands until the last of them is in, and then it goes at once");
+        CHECK(Same(b.tg->calls, joined({ each(L"edit", { ids[1] }), each(L"copy", { ids[0], ids[2] }), together({ ids[0], ids[2] }), answered })),
+              "one call for each of them and one that takes the old messages away, and before all of it the edit that tells whether the neighbor is there");
+        b.Settle();
+        CHECK((answers(b) == std::vector<int64_t>{ notes[1], notes[0], notes[2] }) && b.Wrong().empty() && b.tg->calls.size() == 5,
+              "every text answers its own voice note, every new message has the look of its place, and nothing is left to edit");
+    }
+    {
+        // Nine texts: the most a move posts again. Ten: the words trade places instead (far up in a list, further down in this test).
+        VoiceTextBot b;
+        const auto ids = Fill(b, sayAll({ L"1", L"2", L"3", L"4", L"5", L"6", L"7", L"8", L"9" }));
+        const auto notes = answers(b);
+        CHECK(b.Press(ids[1], up) == L"\x2B06\xFE0F Moved up" && b.Topic() == L"2 / 1 / 3 / 4 / 5 / 6 / 7 / 8 / 9" &&
+                  Same(b.tg->calls, joined({ each(L"copy", { ids[0], ids[2], ids[3], ids[4], ids[5], ids[6], ids[7], ids[8] }),
+                                           together({ ids[0], ids[2], ids[3], ids[4], ids[5], ids[6], ids[7], ids[8] }),
+                                           answered })),
+              "the second of nine: eight posts and one call more, and the button is answered when everything stands in its place");
+        b.Settle();
+        CHECK((answers(b) == std::vector<int64_t>{ notes[1], notes[0], notes[2], notes[3], notes[4], notes[5], notes[6], notes[7], notes[8] }) && b.Texts()[0] == ids[1] && b.Wrong().empty(),
+              "all nine answer their own voice notes");
+    }
+    {
+        // Taps while the texts below a moved one still follow it: the screen shows 1 2 3 4 5 6 1, the list is 2 1 3 4 5 6.
+        VoiceTextBot b;
+        const auto ids = Fill(b, sayAll({ L"1", L"2", L"3", L"4", L"5", L"6" }));
+        const std::wstring first = b.Tap(L"v2t:up", ids[1]);
+        b.Step();
+        CHECK(b.Topic() == L"1 / 2 / 3 / 4 / 5 / 6 / 1", "for a moment a text stands there twice");
+        const std::wstring old = b.Tap(L"v2t:send", ids[0]);
+        const std::wstring below = b.Tap(L"v2t:down", ids[1]);
+        const std::wstring last = b.Tap(L"v2t:up", ids[5]);
+        const Calls seen = b.Watch();
+        CHECK(b.tg->toasts[old] == Msg::kVoiceTextBusyToast && b.tg->threads.empty(), "a tap on a message that is about to go is told to wait");
+        CHECK(b.tg->toasts[below] == Msg::kVoiceTextBusyToast, "and so is a move past the text that stands there now but not in the end");
+        CHECK(b.tg->toasts[first] == L"\x2B06\xFE0F Moved up" && b.tg->toasts[last] == L"\x2B06\xFE0F Moved up", "a move of two texts that stand together goes on");
+        bool whole = true;
+        for (size_t i = 0; i + 1 < seen.size(); ++i)
+        {
+            whole = whole && StartsWith(seen[i], L"1 / 2 / 3 / 4 / 5 / 6");
+        }
+        CHECK(whole && seen.back() == L"2 / 1 / 3 / 4 / 6 / 5", "with two moves at once, too, nothing is taken away before the last text stands in its place");
+        b.Settle();
+        CHECK(b.Wrong().empty() && b.Texts()[0] == ids[1], "and then every message is right");
+    }
+    {
+        // The rest of a move is held up (Telegram parks a post): what has gone down must not stand there twice for long.
+        VoiceTextBot b;
+        const auto ids = Fill(b, sayAll({ L"1", L"2", L"3", L"4" }));
+        b.Tap(L"v2t:up", ids[1]);
+        b.Step();
+        auto held = Peer::Take(*b.bot);
+        CHECK(held && held->method == L"copyMessage" && held->params.I64At(L"message_id", 0) == ids[2], "the next text's post is held");
+        Peer::VoiceTextTick(*b.bot);
+        b.Run();
+        CHECK(b.Topic() == L"1 / 2 / 3 / 4 / 1" && Peer::VoiceTextLooksAt(*b.bot) != INT64_MAX, "the old message waits for the rest of the move");
+        Peer::EditState(*b.bot, [](Msg::MessagingState& s) { s.voiceTextLeaving[0].sinceMs = 1; }); // fifteen seconds later
+        Peer::VoiceTextTick(*b.bot);
+        b.Run();
+        CHECK(b.Topic() == L"2 / 3 / 4 / 1", "but not for ever");
+        if (held)
+        {
+            Peer::Finish(*b.bot, *held, b.tg->Answer(*held)); // Telegram takes posts again
+        }
+        b.Settle();
+        CHECK(b.Topic() == L"2 / 1 / 3 / 4" && b.Wrong().empty(), "and the move goes on where it stopped");
+    }
+    {
+        // The app ends in the middle of a move: the next start finishes it the same way.
+        VoiceTextBot b;
+        const auto ids = Fill(b, sayAll({ L"1", L"2", L"3", L"4" }));
+        b.Tap(L"v2t:up", ids[1]);
+        b.Step();
+        VoiceTextBot next{ b.tg };
+        Peer::Restart(*next.bot, Peer::Saved(*b.bot), false);
+        next.tickNow = [] { return true; };
+        const Calls seen = next.Watch();
+        CHECK(Same(seen, Calls{ L"1 / 2 / 3 / 4 / 1", L"1 / 2 / 3 / 4 / 1 / 3", L"1 / 2 / 3 / 4 / 1 / 3 / 4", L"2 / 1 / 3 / 4" }), "a move that a crash cut off goes on, and no wrong order shows on the way");
+        next.Settle();
+        CHECK(next.Wrong().empty(), "with every message right in the end");
+    }
+    {
+        // Two taps at once: the second finds the first still on its way.
+        VoiceTextBot b;
+        const auto ids = Fill(b, sayAll({ L"one", L"two", L"three" }));
         const std::wstring first = b.Tap(L"v2t:down", ids[0]);
         const std::wstring second = b.Tap(L"v2t:down", ids[0]);
         const std::wstring neighbor = b.Tap(L"v2t:down", ids[1]);
         b.Run();
-        CHECK(b.tg->toasts[first] == L"\x2B07\xFE0F Moved down" && b.tg->toasts[second] == Msg::kVoiceTextBusyToast && b.tg->toasts[neighbor] == Msg::kVoiceTextBusyToast && b.Topic() == L"two / three / one",
-              "a second tap on either text while they trade is refused, not guessed at");
+        CHECK(b.tg->toasts[first] == L"\x2B07\xFE0F Moved down" && b.tg->toasts[second] == Msg::kVoiceTextBusyToast && b.tg->toasts[neighbor] == Msg::kVoiceTextBusyToast,
+              "a second tap on either text while they trade places is refused, not guessed at");
         b.Settle();
-        CHECK(b.Wrong().empty(), "and everything is in order after it");
-
-        // Between the two halves: the neighbor already shows its new words, the tapped one does not.
-        b.Tap(L"v2t:down", ids[0]);
-        b.Step();
-        const std::wstring half = b.Tap(L"v2t:send", ids[0]);
+        CHECK(b.Topic() == L"two / one / three" && b.Wrong().empty(), "and the first one is done once");
+        // The same for a text that follows a moved one.
+        const auto now = b.Texts();
+        b.Tap(L"v2t:up", now[1]);
+        b.Step(); // "two" stands below, and "three" is on its way there
+        const std::wstring send = b.Tap(L"v2t:send", now[2]);
+        const std::wstring drop = b.Tap(L"v2t:delyes", now[2]);
         b.Run();
-        CHECK(b.tg->toasts[half] == Msg::kVoiceTextBusyToast && b.Topic() == L"three / two / one", "a tap on a message that still shows the old words is refused: it would act on the new ones");
+        CHECK(b.tg->toasts[send] == Msg::kVoiceTextBusyToast && b.tg->toasts[drop] == Msg::kVoiceTextBusyToast && b.tg->threads.empty(), "so is any other tap on a message that is being replaced");
+        b.Settle();
+        CHECK(b.Topic() == L"one / two / three" && b.Wrong().empty(), "which loses nothing");
     }
     {
         // The owner deleted a neighbor in Telegram, which tells the bot nothing.
@@ -1632,55 +1984,286 @@ void TestVoiceTextService()
         b.tg->chat.erase(ids[2]);
         CHECK(b.Press(ids[3], up) == L"\x2B06\xFE0F Moved up" && b.Topic() == L"four / one", "a move goes past messages that are gone, to the nearest one that is there");
         b.Settle();
-        CHECK(Peer::VoiceTexts(*b.bot).size() == 2 && b.Wrong().empty() && b.Topic() == L"four / one", "and the gone ones are forgotten, not posted again");
-        b.tg->chat.erase(ids[0]);
-        CHECK(b.Press(ids[3], up) == L"It is the first text already." && b.Topic() == L"one", "with nothing left above, it is the first");
+        CHECK(Peer::VoiceTexts(*b.bot).size() == 2 && b.Wrong().empty() && b.Topic() == L"four / one", "and the gone ones are forgotten: a text the owner threw away never comes back");
+        const int64_t one = b.Texts()[1];
+        b.tg->chat.erase(ids[3]);
+        CHECK(b.Press(one, up) == L"It is the first text already." && b.Topic() == L"one", "with nothing left above, it is the first");
         b.Settle();
-        CHECK(b.Under(ids[3]).find(up) == std::wstring::npos && b.Wrong().empty(), "and its Up goes");
+        CHECK(b.Under(one).find(up) == std::wstring::npos && b.Wrong().empty(), "and its Up goes");
     }
     {
-        // The tapped message is deleted while its words change place: the neighbor's words lose their message.
+        // Down past a gone one. In the middle of a list the neighbor's look does not change, so only Telegram can say that it is gone.
+        VoiceTextBot b;
+        const auto ids = Fill(b, sayAll({ L"zero", L"one", L"two", L"three", L"four" }));
+        b.tg->chat.erase(ids[2]);
+        CHECK(b.Press(ids[1], down) == L"\x2B07\xFE0F Moved down", "Down with the next text gone");
+        b.Settle();
+        CHECK(b.Topic() == L"zero / three / one / four" && b.Wrong().empty() && Peer::VoiceTexts(*b.bot).size() == 4, "goes below the nearest one that is there");
+        // One further down is gone: it is found out when it should follow.
+        const auto now = b.Texts();
+        b.tg->chat.erase(now[3]);
+        b.Press(now[1], up);
+        b.Settle();
+        CHECK(b.Topic() == L"three / zero / one" && b.Wrong().empty() && Peer::VoiceTexts(*b.bot).size() == 3, "a deleted text further down is not posted again either");
+    }
+    {
+        // The tapped message is deleted while its neighbor is asked for.
         VoiceTextBot b;
         const auto ids = Fill(b, sayAll({ L"one", L"two", L"three" }));
-        b.Tap(L"v2t:up", ids[1]);
-        b.Step(); // "two" is in the first message now
-        b.tg->chat.erase(ids[1]);
+        const std::wstring tap = b.Tap(L"v2t:down", ids[0]);
+        b.Step();
+        b.tg->chat.erase(ids[0]);
         b.Settle();
-        CHECK(b.Topic() == L"two / three / one" && b.Wrong().empty(), "words that lost their message on the way are posted again, never lost");
+        CHECK(b.tg->toasts[tap] == Msg::kVoiceTextUnknownToast && b.Topic() == L"two / three" && b.Wrong().empty(), "a text deleted in the middle of its own move is gone, and nothing else moved");
     }
     {
         // Telegram refuses the move.
         VoiceTextBot b;
-        const auto ids = Fill(b, sayAll({ L"one", L"two" }));
-        b.tg->fault = [](const Peer::Item& item) { return item.method == L"editMessageText" ? std::optional{ Refused(403, L"Forbidden: bot was blocked by the user") } : std::nullopt; };
-        CHECK(b.Press(ids[1], up) == L"Telegram did not take the move: Forbidden: bot was blocked by the user" && b.Topic() == L"one / two", "a refused move is told, and nothing moved");
+        const auto ids = Fill(b, sayAll({ L"one", L"two", L"three" }));
+        const auto refuse = [&b](std::wstring_view method, int64_t message, int status, const wchar_t* why) {
+            b.tg->fault = [method, message, status, why](const Peer::Item& item) {
+                return item.method == method && (message == 0 || item.params.I64At(L"message_id", 0) == message) ? std::optional{ Refused(status, why) } : std::nullopt;
+            };
+        };
+        refuse(L"copyMessage", 0, 403, L"Forbidden: bot was blocked by the user");
+        CHECK(b.Press(ids[1], up) == L"Telegram did not take the move: Forbidden: bot was blocked by the user" && b.Topic() == L"one / two / three", "a refused move is told, and nothing moved");
+        CHECK(b.Press(ids[0], down) == L"Telegram did not take the move: Forbidden: bot was blocked by the user" && b.Topic() == L"one / two / three", "Down, after the neighbor took its new look, the same");
+        refuse(L"editMessageText", 0, 403, L"Forbidden: bot was blocked by the user");
+        CHECK(b.Press(ids[0], down) == L"Telegram did not take the move: Forbidden: bot was blocked by the user" && b.Topic() == L"one / two / three", "and when already that is refused");
         b.tg->fault = nullptr;
+        Peer::EditState(*b.bot, [](Msg::MessagingState&) {}); // ten minutes later
         b.Settle();
-        CHECK(b.Wrong().empty() && b.Press(ids[1], up) == L"\x2B06\xFE0F Moved up" && b.Topic() == L"two / one", "the next one works");
-        // The second half is refused: the words are in no message, until the rest is over.
+        CHECK(b.Wrong().empty() && b.Topic() == L"one / two / three", "every message gets its own look back");
+        // One of the texts that should follow is refused: once and for all, or only now.
+        refuse(L"copyMessage", ids[2], 400, L"Bad Request: message can't be copied");
+        CHECK(b.Press(ids[1], up) == L"\x2B06\xFE0F Moved up", "the two trade places");
+        b.Settle();
+        CHECK(b.Topic() == L"two / three / one" && b.Wrong().empty(), "a text that Telegram does not let follow stays, and the bot remembers the order the chat shows");
+        const size_t made = b.tg->calls.size();
+        Peer::EditState(*b.bot, [](Msg::MessagingState&) {});
+        b.Settle();
+        CHECK(b.tg->calls.size() == made, "without asking for it again and again");
+        const auto now = b.Texts();
+        refuse(L"copyMessage", now[2], 403, L"Forbidden: bot was blocked by the user");
+        b.Press(now[1], up);
+        b.Settle();
+        CHECK(b.Topic() == L"three / one / two", "one refused only for now stands in its old place");
+        const size_t asked = b.tg->calls.size();
+        b.Settle();
+        CHECK(b.tg->calls.size() == asked && Peer::VoiceTextLooksAt(*b.bot) > 0, "and is not asked for again at once");
+        b.tg->fault = nullptr;
+        Peer::EditState(*b.bot, [](Msg::MessagingState&) {}); // ten minutes later
+        b.Settle();
+        CHECK(b.Topic() == L"three / two / one" && b.Wrong().empty(), "and follows when Telegram takes it");
+        // An old message that no bot may delete: its words must not stand there twice, and it must not keep the others there.
+        const auto last = b.Texts();
+        b.tg->kept = [&last](int64_t id) { return id == last[0]; };
+        b.tg->calls.clear();
+        b.Press(last[1], up);
+        CHECK(b.tg->chat[last[0]].html == Msg::kVoiceTextMovedHtml && b.Under(last[0]).empty() && b.Topic() == L"two / three / one", "it is emptied, with no button left, and the others go");
+        CHECK(Same(b.tg->calls, joined({ each(L"copy", { last[0], last[2] }), together({ last[0], last[2] }), each(L"delete", { last[0], last[2] }), each(L"edit", { last[0] }), answered })),
+              "Telegram refuses all of them for one, so they are asked for one by one");
+        b.Settle();
+        CHECK(b.Wrong().empty(), "and every message is right after it");
+        b.Press(b.Texts()[2], up);
+        b.Settle();
+        CHECK(b.Topic() == L"two / one / three" && b.Wrong().empty() && b.tg->chat.count(last[0]) == 1, "the emptied one stays where it is and is in nobody's way");
+    }
+    {
+        // What a text wears goes down with it: a question, a long text shown whole, a look that is still on its way.
+        VoiceTextBot b;
+        const std::wstring spoken = Times(L"a longer sentence of spoken words. ", 20) + L"It ends here.";
+        const auto ids = Fill(b, { spoken, L"two", L"three" });
+        b.Press(ids[0], copy);
+        b.Press(ids[1], up);
+        b.Settle();
+        const int64_t whole = b.Texts()[1];
+        CHECK(b.tg->chat[whole].html == L"<code>" + spoken + L"</code>" && b.Wrong().empty(), "a text shown whole stays whole below");
+        Peer::EditState(*b.bot, [](Msg::MessagingState& s) { s.voiceTextEntries[1].unfoldUntilMs = 1; }); // two minutes later
+        b.Settle();
+        CHECK(Shown(b.tg->chat[whole].html) == Msg::ShortVoiceText(spoken) && b.Wrong().empty(), "for its time");
+        b.Press(whole, cross);
+        b.Press(b.Texts()[2], up);
+        const int64_t asking = b.Texts()[2];
+        CHECK(b.Under(asking) == L"\x274C Yes, delete it, \x25C0 Keep" && b.Press(asking, cross) == L"Deleted. Your voice note stays.", "a question goes along, and its answer is about the same text");
+        b.Settle();
+        CHECK(b.Topic() == L"two / three" && b.Wrong().empty(), "and no other");
+        b.Say(L"four");
+        b.Settle();
+        const auto now = b.Texts();
+        b.tg->calls.clear();
+        b.Type(L"/words");
+        b.Tap(L"v2t:up", now[1]); // before any message has its new look
+        b.Settle();
+        CHECK(b.Topic() == L"three / two / four" && b.Under(b.Texts()[0]).find(L"Down") != std::wstring::npos && b.Wrong().empty(), "a look that is still to come reaches the new messages");
+        CHECK(std::find(b.tg->calls.begin(), b.tg->calls.end(), L"edit " + std::to_wstring(now[2])) == b.tg->calls.end(), "and no message is edited that is about to be replaced");
+    }
+    {
+        // The same with the tick looking between any two calls, and more texts to follow.
+        VoiceTextBot b;
+        const auto ids = Fill(b, sayAll({ L"1", L"2", L"3", L"4", L"5", L"6" }));
         b.Tap(L"v2t:up", ids[1]);
+        b.Step();
+        b.Type(L"/words");
+        b.tickNow = [] { return true; };
+        b.Settle();
+        CHECK(b.Topic() == L"2 / 1 / 3 / 4 / 5 / 6" && b.Wrong().empty(), "every message gets the new look");
+        CHECK(std::none_of(b.tg->calls.begin(), b.tg->calls.end(), [&ids](const std::wstring& c) { return StartsWith(c, L"edit") && c != L"edit " + std::to_wstring(ids[1]) && c <= L"edit " + std::to_wstring(ids[5]); }),
+              "and no call is spent on one that is about to be replaced");
+        // A look that is on its way to the text above when that one is posted again.
+        const auto now = b.Texts();
+        b.tickNow = nullptr;
+        b.Type(L"/icons");
+        while (Peer::VoiceTexts(*b.bot)[4].queued == 0) // the newest first: the last text has its new look, the one above it is next
+        {
+            Peer::VoiceTextTick(*b.bot);
+            if (Peer::VoiceTexts(*b.bot)[4].queued == 0)
+            {
+                b.Step();
+            }
+        }
+        b.Tap(L"v2t:up", now[5]);
+        b.Settle();
+        CHECK(b.Topic() == L"2 / 1 / 3 / 4 / 6 / 5" && b.Wrong().empty(), "its new message waits for no answer about the old one");
+    }
+    {
+        // Words that could not be shown yet: the message still says the old ones, and so does a copy of it.
+        VoiceTextBot b;
+        const auto ids = Fill(b, sayAll({ L"one", L"two" }));
+        b.Press(ids[0], pencil);
+        b.tg->fault = [](const Peer::Item& item) { return item.method == L"editMessageText" ? std::optional{ Refused(403, L"Forbidden: bot was blocked by the user") } : std::nullopt; };
+        b.Type(b.inputBox + L" more");
+        b.Run();
+        b.tg->fault = nullptr;
+        b.Press(ids[1], up);
+        CHECK(b.Topic() == L"two / one", "a text is posted again with the words its message shows");
+        Peer::EditState(*b.bot, [](Msg::MessagingState&) {}); // ten minutes later
+        b.Settle();
+        CHECK(b.Topic() == L"two / one more" && b.Wrong().empty(), "and gets the ones it should show afterwards");
+    }
+    {
+        // Words that change while their message is replaced.
+        VoiceTextBot b;
+        const auto ids = Fill(b, sayAll({ L"one", L"two" }));
+        b.Press(ids[0], pencil);
+        const std::wstring box = b.inputBox;
+        b.Tap(L"v2t:up", ids[1]);
+        const int64_t sent = b.Type(box + L" more");
+        CHECK(b.tg->owners.count(sent) == 1, "wait for the end of the move");
+        b.Settle();
+        CHECK(b.Topic() == L"two / one more" && b.tg->owners.count(sent) == 0 && b.Wrong().empty(), "and then go to their text");
+        // An edit that is still on its way when the text is copied: the copy may have either words.
+        const auto now = b.Texts();
+        b.Press(now[0], pencil);
+        b.Type(b.inputBox + L" too");
+        b.Tap(L"v2t:up", now[1]);
+        b.Settle();
+        CHECK(b.Topic() == L"one more / two too" && b.Wrong().empty(), "an edit just before the move is not lost either");
+    }
+    {
+        // The recording is gone: the text cannot answer it any more, and goes all the same.
+        VoiceTextBot b;
+        const auto ids = Fill(b, sayAll({ L"one", L"two" }));
+        b.tg->owners.erase(b.tg->chat[ids[0]].quotes);
+        b.Press(ids[1], up);
+        b.Settle();
+        CHECK(b.Topic() == L"two / one" && b.tg->chat[b.Texts()[1]].quotes == 0 && b.Wrong().empty(), "a text whose voice note was deleted moves without it");
+    }
+    {
+        // Far up in a long list, or with a message no bot can delete any more, the words trade places and the messages stay.
+        VoiceTextBot b;
+        b.traded = true;
+        const auto ids = Fill(b, sayAll({ L"1", L"2", L"3", L"4", L"5", L"6", L"7", L"8", L"9", L"10" }));
+        CHECK(b.Press(ids[0], down) == L"\x2B07\xFE0F Moved down" && b.Topic() == L"2 / 1 / 3 / 4 / 5 / 6 / 7 / 8 / 9 / 10" && b.Texts() == ids &&
+                  Same(b.tg->calls, joined({ each(L"edit", { ids[1], ids[0] }), answered })),
+              "in two edits, the neighbor's first, and the button is answered when both are in");
+        b.Settle();
+        CHECK(b.Wrong().empty() && b.tg->calls.size() == 3, "and nothing else has to change");
+        // Between the two halves: the neighbor already shows its new words, the tapped one does not.
+        b.Tap(L"v2t:up", ids[1]);
+        b.Step();
+        const std::wstring half = b.Tap(L"v2t:send", ids[1]);
+        b.Run();
+        CHECK(b.tg->toasts[half] == Msg::kVoiceTextBusyToast && b.Topic() == L"1 / 2 / 3 / 4 / 5 / 6 / 7 / 8 / 9 / 10", "a tap on a message that still shows the old words is refused: it would act on the new ones");
+        // The tapped message is deleted while its words change place: the neighbor's words lose their message.
+        b.Tap(L"v2t:up", ids[1]);
+        b.Step(); // "2" is in the first message now
+        b.tg->chat.erase(ids[1]);
+        b.Settle();
+        CHECK(b.Topic() == L"2 / 3 / 4 / 5 / 6 / 7 / 8 / 9 / 10 / 1" && b.Wrong().empty(), "words that lost their message on the way are posted again, never lost");
+        // The second half is refused: the words are in no message, until the rest is over.
+        const auto now = b.Texts();
+        b.Tap(L"v2t:up", now[1]);
         b.Step();
         b.tg->fault = [](const Peer::Item& item) { return item.method == L"editMessageText" ? std::optional{ Refused(403, L"Forbidden: bot was blocked by the user") } : std::nullopt; };
         b.Run();
         b.tg->fault = nullptr;
-        CHECK(b.Topic() == L"one / one", "a move cut in its middle leaves one text twice");
+        CHECK(b.Topic() == L"3 / 3 / 4 / 5 / 6 / 7 / 8 / 9 / 10 / 1", "a trade cut in its middle leaves one text twice");
         Peer::EditState(*b.bot, [](Msg::MessagingState&) {}); // ten minutes later
         b.Settle();
-        CHECK(b.Topic() == L"one / two" && b.Wrong().empty(), "and the next look puts the other one back");
+        CHECK(b.Topic() == L"3 / 2 / 4 / 5 / 6 / 7 / 8 / 9 / 10 / 1" && b.Wrong().empty(), "and the next look puts the other one back");
+        b.tg->fault = [](const Peer::Item& item) { return item.method == L"editMessageText" ? std::optional{ Refused(403, L"Forbidden: bot was blocked by the user") } : std::nullopt; };
+        CHECK(b.Press(now[1], up) == L"Telegram did not take the move: Forbidden: bot was blocked by the user" && b.Topic() == L"3 / 2 / 4 / 5 / 6 / 7 / 8 / 9 / 10 / 1", "a refused trade is told, and nothing moved");
+    }
+    {
+        // A tap on the message whose words are about to be replaced.
+        VoiceTextBot b;
+        b.traded = true;
+        const std::wstring spoken = Times(L"a longer sentence of spoken words. ", 20) + L"It ends here.";
+        const auto ids = Fill(b, { L"1", spoken, L"3", L"4", L"5", L"6", L"7", L"8", L"9", L"10" });
+        b.Tap(L"v2t:up", ids[1]);
+        b.Tap(L"v2t:copy", ids[1]);
+        b.Settle();
+        CHECK(StartsWith(b.Topic(), Msg::ShortVoiceText(spoken) + L" / 1 / 3 / 4") && b.Wrong().empty() && Same(b.tg->calls, joined({ answered, each(L"edit", { ids[0], ids[1] }), answered })),
+              "asks for no look of its own: the end of the trade shows what is right");
+    }
+    {
+        // Two messages that answer each other's voice notes since a trade.
+        VoiceTextBot b;
+        b.traded = true;
+        const auto ids = Fill(b, sayAll({ L"1", L"2", L"3", L"4", L"5", L"6", L"7", L"8", L"9", L"10" }));
+        const auto notes = answers(b);
+        b.Press(ids[0], down);
+        for (int i = 0; i < 2; ++i)
+        {
+            b.Press(b.Texts()[2], cross);
+            b.Press(b.Texts()[2], cross);
+        }
+        b.Settle();
+        CHECK(b.Topic() == L"2 / 1 / 5 / 6 / 7 / 8 / 9 / 10" && answers(b)[0] == notes[0], "a message goes on answering what it was posted for");
+        b.Press(b.Texts()[0], down);
+        b.Settle();
+        CHECK(b.Topic() == L"1 / 2 / 5 / 6 / 7 / 8 / 9 / 10" && answers(b)[1] == notes[1] && b.Wrong().empty(), "but a text that is posted again answers its own voice note, whatever its old message answered");
+    }
+    {
+        VoiceTextBot b;
+        const auto ids = Fill(b, sayAll({ L"one", L"two", L"three" }));
+        Peer::EditState(*b.bot, [](Msg::MessagingState& s) { s.voiceTextEntries[0].postedMs = 1; }); // 48 hours ago and more
+        b.traded = true;
+        CHECK(b.Press(ids[1], up) == L"\x2B06\xFE0F Moved up" && b.Topic() == L"two / one / three" && b.Texts() == ids, "a text whose old message could not be deleted trades its words");
+        b.Settle();
+        Peer::EditState(*b.bot, [](Msg::MessagingState& s) { s.voiceTextEntries[0].postedMs = s.voiceTextEntries[1].postedMs; s.voiceTextEntries[1].postedMs = 1; });
+        b.tg->calls.clear();
+        b.Press(ids[1], up);
+        CHECK(b.tg->calls[0] == L"copy " + std::to_wstring(ids[0]), "the tapped text's own age does not matter when it stays where it is");
+        b.Settle();
+        CHECK(b.Topic() == L"one / two / three" && b.Wrong().empty(), "and everything is in order after it");
     }
 
     // ---- 3. merge ----
     {
         VoiceTextBot b;
         const auto ids = Fill(b, sayAll({ L"one", L"two", L"three" }));
+        const auto notes = answers(b);
         CHECK(b.Press(ids[2], link) == L"\U0001F517 Merged into the text above" && b.Topic() == L"one / two\nthree" &&
-                  (b.tg->calls == Calls{ L"edit " + std::to_wstring(ids[1]), L"delete " + std::to_wstring(ids[2]), L"answerCallbackQuery" }),
+                  Same(b.tg->calls, Calls{ L"edit " + std::to_wstring(ids[1]), L"delete " + std::to_wstring(ids[2]), L"answerCallbackQuery" }),
               "a merge appends the text to the one above on ONE new line, then deletes its message");
         b.Settle();
         CHECK(b.Wrong().empty() && b.Under(ids[1]).find(down) == std::wstring::npos, "the merged text is the last one now");
+        CHECK((answers(b) == std::vector<int64_t>{ notes[0], notes[1] }), "and it goes on answering the first of its two voice notes");
         CHECK(b.Press(ids[1], link) == L"\U0001F517 Merged into the text above" && b.Topic() == L"one\ntwo\nthree" && b.Texts().size() == 1, "and can be merged again: one text grows");
         b.Settle();
-        CHECK(b.Wrong().empty() && Peer::VoiceTexts(*b.bot)[0].words.mergedNotes.size() == 2, "it knows every note in it");
+        CHECK(b.Wrong().empty() && Peer::VoiceTexts(*b.bot)[0].words.mergedNotes.size() == 2 && answers(b) == std::vector<int64_t>{ notes[0] }, "it knows every note in it, and answers the first");
         const std::wstring gone = b.Tap(L"v2t:merge", ids[2]);
         b.Run();
         CHECK(b.tg->toasts[gone] == Msg::kVoiceTextUnknownToast, "a tap on a message that was merged away says so");
@@ -1689,10 +2272,17 @@ void TestVoiceTextService()
         // What the merge replaces depends on the order the owner made: "change what merges with what".
         VoiceTextBot b;
         const auto ids = Fill(b, sayAll({ L"one", L"two", L"three" }));
+        const auto notes = answers(b);
         b.Press(ids[2], up);
-        CHECK(b.Press(ids[1], link) == L"\U0001F517 Merged into the text above" && b.Topic() == L"one\nthree / two", "moved first, then merged: the third goes into the first");
+        CHECK(b.Press(ids[2], link) == L"\U0001F517 Merged into the text above" && b.Topic() == L"one\nthree / two", "moved first, then merged: the third goes into the first");
         b.Settle();
-        CHECK(b.Wrong().empty(), "every message is right after it");
+        CHECK(b.Wrong().empty() && (answers(b) == std::vector<int64_t>{ notes[0], notes[1] }), "every message is right after it, and answers its own voice note");
+        b.Press(b.Texts()[0], down);
+        b.Settle();
+        CHECK(b.Topic() == L"two / one\nthree" && b.Wrong().empty() && (answers(b) == std::vector<int64_t>{ notes[1], notes[0] }), "a merged text that moves is posted again under the first of its notes");
+        b.Press(b.Texts()[1], link);
+        b.Settle();
+        CHECK(b.Topic() == L"two\none\nthree" && b.Wrong().empty() && answers(b) == std::vector<int64_t>{ notes[1] }, "the text merged INTO decides, not which note was spoken first");
     }
     {
         // A message past 48 hours cannot be deleted by a bot; and one Telegram refuses to delete.
@@ -1703,9 +2293,12 @@ void TestVoiceTextService()
         b.Press(ids[2], link);
         CHECK(b.tg->chat[ids[2]].html == Msg::kVoiceTextMergedAwayHtml && b.Under(ids[2]).empty() && b.Topic() == L"one / two\nthree" && b.tg->calls[1] == L"edit " + std::to_wstring(ids[2]),
               "an old message is emptied instead of deleted, with no button left");
-        b.tg->fault = [](const Peer::Item& item) { return item.method == L"deleteMessage" ? std::optional{ Refused(400, L"Bad Request: message can't be deleted") } : std::nullopt; };
+        b.tg->kept = [](int64_t) { return true; };
         b.Press(ids[1], link);
         CHECK(b.tg->chat[ids[1]].html == Msg::kVoiceTextMergedAwayHtml && b.Topic() == L"one\ntwo\nthree", "and so is one whose delete is refused");
+        b.Settle();
+        b.Press(ids[0], cross);
+        CHECK(b.Press(ids[0], cross) == L"Deleted. Your voice note stays." && b.tg->chat[ids[0]].html == Msg::kVoiceTextDeletedHtml && b.Texts().empty() && b.Wrong().empty(), "or a deleted text's");
     }
     {
         // An edit begun before the merge.
@@ -1765,6 +2358,7 @@ void TestVoiceTextService()
         b.Type(box.substr(0, box.size() - 7) + L"there.");
         b.Settle();
         CHECK(Peer::VoiceTexts(*b.bot)[0].words.text == longText.substr(0, longText.size() - 7) + L"there." && b.Wrong().empty(), "an edit finds its text after a move");
+        const auto now = b.Texts();
 
         // The marker was damaged: the words tell which text it is. When they do not, the owner hears of it.
         sent = b.Type(L"@standin_bot we meet on Friday at noon");
@@ -1773,18 +2367,18 @@ void TestVoiceTextService()
         sent = b.Type(L"@standin_bot something else entirely");
         b.Run();
         CHECK(b.LastSaid() == Msg::VoiceTextEditLostHtml() && b.tg->owners.count(sent) == 1, "one that fits no text is told, and stays in the chat");
-        b.Press(ids[0], pencil);
+        b.Press(now[0], pencil);
         sent = b.Type(b.inputBox + std::wstring(4090, L'z'));
         b.Run();
         CHECK(b.LastSaid() == Msg::VoiceTextEditSplitHtml() && b.tg->owners.count(sent) == 1, "one the app cut in two is not used");
-        b.Press(ids[1], pencil);
+        b.Press(now[1], pencil);
         sent = b.Type(b.inputBox.substr(0, b.inputBox.size() - std::wstring{ L"we meet on Friday at noon" }.size()));
         b.Run();
         CHECK(b.LastSaid() == Msg::VoiceTextNotChangedHtml(Msg::VoiceTextChangeResult::Empty, Msg::VoiceTextChangeFrom::Box) && b.Topic().find(L"we meet on Friday at noon") != std::wstring::npos,
               "an edit without words deletes nothing");
 
         // Two edits of one text, from the same words.
-        b.Press(ids[1], pencil);
+        b.Press(now[1], pencil);
         const std::wstring same = b.inputBox;
         b.Type(same + L" sharp");
         sent = b.Type(same + L" or later");
@@ -1792,10 +2386,10 @@ void TestVoiceTextService()
         CHECK(b.Topic().find(L"we meet on Friday at noon sharp") != std::wstring::npos &&
                   b.LastSaid() == Msg::VoiceTextNotChangedHtml(Msg::VoiceTextChangeResult::MovedOn, Msg::VoiceTextChangeFrom::Box) && b.tg->owners.count(sent) == 1,
               "the second does not wipe out the first: it is told, and stays in the chat");
-        b.Press(ids[1], pencil);
+        b.Press(now[1], pencil);
         const std::wstring late = b.inputBox;
-        b.Press(ids[1], cross);
-        b.Press(ids[1], cross);
+        b.Press(now[1], cross);
+        b.Press(now[1], cross);
         b.Type(late + L"!");
         b.Settle();
         CHECK(b.LastSaid() == Msg::VoiceTextGoneHtml(Msg::VoiceTextChangeFrom::Box) && b.Texts().size() == 1, "an edit of a text that was deleted meanwhile is told");
@@ -1811,9 +2405,9 @@ void TestVoiceTextService()
         CHECK(b.tg->owners.count(sent) == 1, "nothing is thrown away yet");
         b.Settle();
         CHECK(b.Topic() == L"two / one more" && b.tg->owners.count(sent) == 0 && b.Wrong().empty(), "then they go to their text, where it is now");
-        b.Press(ids[1], pencil);
+        b.Press(b.Texts()[1], pencil);
         const std::wstring other = b.inputBox;
-        b.Tap(L"v2t:merge", ids[1]);
+        b.Tap(L"v2t:merge", b.Texts()[1]);
         b.Type(other + L" word");
         b.Settle();
         CHECK(b.Topic() == L"two\none more word" && b.Wrong().empty(), "and in the middle of a merge: they change their own lines of the merged text");
@@ -1821,7 +2415,7 @@ void TestVoiceTextService()
         b.Settle();
         Peer::SetInlineMode(*b.bot, true);
         b.Settle();
-        CHECK(b.Press(ids[0], pencil) == Msg::VoiceTextBoxOffToast(false), "with the bot's inline mode on, the pencil says what to do instead");
+        CHECK(b.Press(b.Texts()[0], pencil) == Msg::VoiceTextBoxOffToast(false), "with the bot's inline mode on, the pencil says what to do instead");
     }
 
     // ---- 6. the editor page ----
@@ -1957,6 +2551,61 @@ void TestVoiceTextService()
         CHECK(b.Wrong().empty(), "every message is right after all that");
     }
 
+    for (const bool inPlace : { false, true }) // the text it is about gets another message, or its message gets another text
+    {
+        // A reply that has to wait - a voice note until it is transcribed, a typed one behind a voice note - is about the text the owner replied to,
+        // whatever moved meanwhile.
+        VoiceTextBot b;
+        b.traded = inPlace;
+        const auto claude = std::make_shared<StandInClaude>();
+        claude->rewrite = [](const Voice::VoiceRewriteRequest& r) {
+            Voice::VoiceRewriteResult out;
+            out.ok = true;
+            out.text = r.text + L" [" + r.instruction + L"]";
+            return out;
+        };
+        Peer::SetTranscriber(*b.bot, claude);
+        Peer::VoiceEngineThatNeverRuns(*b.bot);
+        const auto done = [&b] { return Peer::RewritesDone(*b.bot); };
+        const auto ids = Fill(b, inPlace ? sayAll({ L"one", L"two", L"3", L"4", L"5", L"6", L"7", L"8", L"9", L"10" }) : sayAll({ L"one", L"two" }));
+        const std::wstring rest = inPlace ? L" / 3 / 4 / 5 / 6 / 7 / 8 / 9 / 10" : L"";
+        const int64_t spoken = b.Record(ids[0]);
+        b.Press(ids[1], up);
+        b.Settle();
+        CHECK(b.Topic() == L"two / one" + rest && b.tg->reactions[spoken] == L"\U0001F440" && b.tg->chat.count(ids[0]) == (inPlace ? 1u : 0u), "a text moves while a voice note that replies to it is transcribed");
+        b.Hear(L"shorter");
+        CHECK(b.WaitFor(done) && b.Topic() == L"two / one [shorter]" + rest && b.tg->reactions[spoken] == Msg::kVoiceTextDoneReaction, "the note changes that text, not the one that took its place, and becomes no text itself");
+        b.Settle();
+        b.Record();
+        const int64_t typed = b.Type(L"longer", b.Texts()[1]);
+        b.Press(b.Texts()[1], up);
+        b.Settle();
+        b.Hear(L"last");
+        CHECK(b.WaitFor(done) && b.Topic() == L"one [shorter] [longer] / two" + rest + L" / last" && b.tg->reactions[typed] == Msg::kVoiceTextDoneReaction, "so does a typed reply that waited behind a voice note");
+        b.Settle();
+        CHECK(b.Wrong().empty(), "and every message is right after it");
+        const int64_t late = b.Record(b.Texts()[0]);
+        b.Press(b.Texts()[0], cross);
+        b.Press(b.Texts()[0], cross);
+        b.Hear(L"politer");
+        CHECK(b.WaitFor(done) && b.LastSaid() == Msg::VoiceTextGoneHtml(Msg::VoiceTextChangeFrom::Reply) && b.tg->reactions[late].empty() && b.Topic() == L"two" + rest + L" / last",
+              "one whose text was deleted meanwhile says so: an instruction never becomes a text");
+        if (!inPlace)
+        {
+            // A reply that was begun before the move, and comes while the old message still stands there.
+            b.Say(L"end");
+            b.Settle();
+            const auto now = b.Texts();
+            CHECK(b.Topic() == L"two / last / end", "three texts");
+            b.Tap(L"v2t:up", now[1]);
+            b.Step();
+            const int64_t reply = b.Type(L"now", now[0]);
+            CHECK(b.WaitFor(done) && b.Topic() == L"last / two [now] / end" && b.tg->reactions[reply] == Msg::kVoiceTextDoneReaction, "a reply to a message its text has just left is about that text");
+            b.Settle();
+            CHECK(b.Wrong().empty(), "wherever it stands");
+        }
+    }
+
     // ---- 8. /words, /icons and the other commands ----
     {
         VoiceTextBot b;
@@ -1973,7 +2622,7 @@ void TestVoiceTextService()
         CHECK(b.Under(b.Texts().back()).find(L"Send") != std::wstring::npos, "a new text has them too");
         b.Type(L"/icons");
         b.Settle();
-        CHECK(b.Under(ids[1]).find(L"Up") == std::wstring::npos && b.LastSaid() == Msg::VoiceTextButtonsHtml(false) && b.Wrong().empty(), "/icons brings the icons back");
+        CHECK(StartsWith(b.Under(b.Texts()[1]), up + L", " + down) && b.LastSaid() == Msg::VoiceTextButtonsHtml(false) && b.Wrong().empty(), "/icons brings the icons back");
         b.Type(L"/help");
         b.Run();
         CHECK(b.LastSaid() == Msg::VoiceTextHelpHtml(), "/help explains the topic");
@@ -2023,11 +2672,12 @@ void TestVoiceTextService()
         const int64_t again = b.tg->threads.rbegin()->first;
         b.WaitFor([&] { return Peer::HeldIn(*b.bot, again) && Peer::HeldIn(*b.bot, again)->size() == 1 && b.tg->chat.rbegin()->second.thread == again && !b.Under(b.tg->chat.rbegin()->first).empty(); });
         b.Press(ids[0], down);
-        CHECK(b.Under(ids[1]).find(L"\x2705") != std::wstring::npos && b.Under(ids[0]).find(L"\x2705") == std::wstring::npos, "the mark moves with the words");
-        b.Press(ids[1], pencil);
+        const auto moved = b.Texts();
+        CHECK(b.Under(moved[1]).find(L"\x2705") != std::wstring::npos && b.Under(moved[0]).find(L"\x2705") == std::wstring::npos, "the mark moves with the words");
+        b.Press(moved[1], pencil);
         b.Type(b.inputBox + L" now");
         b.Settle();
-        CHECK(b.Under(ids[1]).find(rocket) != std::wstring::npos && b.Wrong().empty(), "changed words were never sent: the rocket is back");
+        CHECK(b.Under(moved[1]).find(rocket) != std::wstring::npos && b.Wrong().empty(), "changed words were never sent: the rocket is back");
     }
     {
         // What can go wrong on the way.
@@ -2292,6 +2942,8 @@ void TestVoiceTextCrash()
         const char* name;
         std::function<void(VoiceTextBot&, const std::vector<int64_t>&)> act; // starts it: the calls it sets off are still to be made
         std::vector<std::wstring> outcomes; // the topic afterwards: before or after, never anything in between
+        std::vector<std::wstring> texts{ L"one", L"two", L"three" }; // the topic before it
+        bool trades{ false }; // it trades words between two messages: they may answer each other's voice notes
     };
     const std::wstring before = L"one / two / three";
     const std::wstring longText = Times(L"Every message must show its own words. ", 9);
@@ -2304,6 +2956,13 @@ void TestVoiceTextCrash()
     const std::vector<Deed> deeds{
         { "up", [](VoiceTextBot& b, const std::vector<int64_t>& ids) { b.Tap(L"v2t:up", ids[1]); }, { before, L"two / one / three" } },
         { "down", [](VoiceTextBot& b, const std::vector<int64_t>& ids) { b.Tap(L"v2t:down", ids[1]); }, { before, L"one / three / two" } },
+        { "down from the top", [](VoiceTextBot& b, const std::vector<int64_t>& ids) { b.Tap(L"v2t:down", ids[0]); }, { before, L"two / one / three" } },
+        { "up with more to follow", [](VoiceTextBot& b, const std::vector<int64_t>& ids) { b.Tap(L"v2t:up", ids[1]); }, { L"1 / 2 / 3 / 4 / 5", L"2 / 1 / 3 / 4 / 5" }, { L"1", L"2", L"3", L"4", L"5" } },
+        { "far up",
+          [](VoiceTextBot& b, const std::vector<int64_t>& ids) { b.Tap(L"v2t:up", ids[1]); },
+          { L"1 / 2 / 3 / 4 / 5 / 6 / 7 / 8 / 9 / 10", L"2 / 1 / 3 / 4 / 5 / 6 / 7 / 8 / 9 / 10" },
+          { L"1", L"2", L"3", L"4", L"5", L"6", L"7", L"8", L"9", L"10" },
+          true },
         { "merge", [](VoiceTextBot& b, const std::vector<int64_t>& ids) { b.Tap(L"v2t:merge", ids[1]); }, { before, L"one\ntwo / three" } },
         { "an edit", [](VoiceTextBot& b, const std::vector<int64_t>& ids) { b.Press(ids[1], L"\x270F\xFE0F"); b.Type(b.inputBox + L"!"); }, { before, L"one / two! / three" } },
         { "an edit from All", [](VoiceTextBot& b, const std::vector<int64_t>& ids) { b.Press(ids[1], L"\x270F\xFE0F"); b.TypeInAll(b.inputBox + L"!", false); }, { before, L"one / two! / three" } },
@@ -2342,27 +3001,34 @@ void TestVoiceTextCrash()
     std::wstring wrong;
     for (const auto& deed : deeds)
     {
-        for (int cut = 0; cut < 8; ++cut)
+        for (int cut = 0; cut < 14; ++cut)
         {
             const int calls = cut / 2; // so many calls are through
             const bool half = cut % 2 == 1; // and the next one is made, but its answer never comes
             std::filesystem::remove_all(root, ec);
             std::filesystem::create_directories(file.parent_path(), ec);
             const auto chat = std::make_shared<StandInTelegram>();
+            std::wstring lost; // the call whose answer never came
             std::weak_ptr<Msg::MessagingService> ended;
             {
                 VoiceTextBot b{ chat, root.wstring() };
                 ended = b.bot;
-                const auto ids = Fill(b, { L"one", L"two", L"three" });
+                const auto ids = Fill(b, deed.texts);
                 Peer::SaveNow(*b.bot);
                 deed.act(b, ids);
                 for (int i = 0; i < calls; ++i)
                 {
-                    b.Step();
+                    if (!b.Step())
+                    {
+                        Peer::VoiceTextTick(*b.bot); // the tap's own calls are through: what the tick does after them can be cut as well
+                        b.Step();
+                    }
                 }
-                if (half)
+                lost = half ? b.HalfStep() : std::wstring{};
+                if (half && lost.empty())
                 {
-                    b.HalfStep();
+                    Peer::VoiceTextTick(*b.bot);
+                    lost = b.HalfStep();
                 }
                 Peer::NeverSave(*b.bot); // the app is gone: whatever was queued is lost, and nothing more is written
             }
@@ -2371,25 +3037,27 @@ void TestVoiceTextCrash()
                 std::this_thread::sleep_for(std::chrono::milliseconds(1)); // the worker that sets up a sent text's thread still has the bot
             }
             VoiceTextBot next{ chat };
+            next.traded = deed.trades;
             Peer::Restart(*next.bot, readBack(), false);
             Peer::VoiceTextTick(*next.bot, true);
             next.Settle();
             ++cases;
-            const std::wstring topic = [&] {
-                // A merged-away or twice-posted message may stay when its delete was lost; its buttons say that the bot does not keep it.
-                std::wstring out;
-                for (const auto& e : Peer::VoiceTexts(*next.bot))
-                {
-                    const auto m = chat->chat.find(e.messageId);
-                    out += m == chat->chat.end() ? std::wstring{} : (out.empty() ? L"" : L" / ") + Shown(m->second.html);
-                }
-                return out;
-            }();
+            const auto kept = Peer::VoiceTexts(*next.bot);
+            std::wstring topic;
+            for (const auto& e : kept)
+            {
+                const auto m = chat->chat.find(e.messageId);
+                topic += m == chat->chat.end() ? std::wstring{} : (topic.empty() ? L"" : L" / ") + Shown(m->second.html);
+            }
+            const auto there = next.Texts();
+            const auto twice = std::count_if(there.begin(), there.end(), [&kept](int64_t id) { return Msg::FindVoiceTextEntry(kept, id) == std::wstring::npos; });
+            // The message of a post whose answer never came is the one thing no start can know of. Nothing else may be left behind.
+            const int mayStay = lost == L"copyMessage" || lost == L"sendMessage" ? 1 : 0;
             const bool one = std::find(deed.outcomes.begin(), deed.outcomes.end(), topic) != deed.outcomes.end();
-            if (!one || !next.Wrong().empty())
+            if (!one || twice > mayStay || !next.Wrong().empty())
             {
                 wrong += (wrong.empty() ? L"" : L"\n  ") + std::wstring(deed.name, deed.name + strlen(deed.name)) + L" cut after " + std::to_wstring(calls) + (half ? L" and a half" : L"") +
-                         L" call(s): " + topic.substr(0, 80) + L" | " + next.Wrong();
+                         L" call(s): " + topic.substr(0, 80) + L" | " + next.Wrong() + L" | " + std::to_wstring(twice) + L" left behind";
             }
         }
     }
@@ -2398,44 +3066,78 @@ void TestVoiceTextCrash()
     {
         std::wprintf(L"  %s\n", wrong.c_str());
     }
-    CHECK(wrong.empty() && cases == 96, "every step cut off after any of its calls, answered or not, is either done or not done at the next start, and every message shows its own words");
+    CHECK(wrong.empty() && cases == 210,
+          "every step cut off after any of its calls, answered or not, is either done or not done at the next start, every message shows its own words, and none is left behind");
 }
 
 void TestVoiceTextChat()
 {
     std::wprintf(L"\n== TestVoiceTextChat (MESSAGING.md 21.66.8: anything pressed in any order, beside a plain model of the texts) ==\n");
-    /// A text as anyone would describe it: its words, and the ones an undo brings back.
+    /// A text as anyone would describe it: the voice note it answers, its words, and the ones an undo brings back.
     struct Text
     {
-        int64_t messageId{ 0 };
+        int64_t note{ 0 };
         std::wstring words;
         std::wstring other;
     };
     std::wstring wrong;
     int deeds = 0;
+    int strict = 0; // the deeds after which every message had to answer its own voice note
     std::map<std::wstring, int> pressed;
-    for (unsigned seed = 1; seed <= 250 && wrong.empty(); ++seed)
+    // A longer run, by hand: AM_V2T_SEEDS=1000-4000. One session in several thousand may differ there (seed 6776), because the model takes two quick
+    // taps in their order: a Down whose neighbor the owner had thrown away in Telegram looks for the next text only with Telegram's answer, and
+    // goes one further when the owner's second tap has just deleted that one.
+    unsigned first = 1;
+    unsigned last = 250;
+    if (wchar_t range[32]{}; ::GetEnvironmentVariableW(L"AM_V2T_SEEDS", range, 32) > 0)
+    {
+        swscanf_s(range, L"%u-%u", &first, &last);
+    }
+    for (unsigned seed = first; seed <= last && wrong.empty(); ++seed)
     {
         std::mt19937 rng{ seed };
-        const auto dice = [&rng](int n) { return static_cast<int>(rng() % static_cast<unsigned>(n)); };
+        const auto dice = [&rng](size_t n) { return static_cast<int>(rng() % static_cast<unsigned>(n)); };
         const auto chat = std::make_shared<StandInTelegram>();
         const auto lost = [&dice] { return dice(8) == 0; }; // now and then an answer is lost on its way
         auto b = std::make_unique<VoiceTextBot>(chat);
         b->answerLost = lost;
+        const auto ticks = [&dice] { return dice(4) == 0; };
+        b->tickNow = ticks;
+        chat->kept = [](int64_t id) { return id % 11 == 0; };
         chat->fault = [](const Peer::Item& item) { return item.method == L"createForumTopic" ? std::optional{ Refused(400, L"Bad Request: not here") } : std::nullopt; };
-        std::vector<Text> model;
+        std::vector<Text> model; // top to bottom
+        // Two of three topics stay so small that every move posts again; in the others words trade places far up.
+        const bool big = seed % 3 == 0;
+        const size_t most = big ? 14 : Msg::kVoiceTextRepostMax + 1;
+        bool traded = false;
+        int serial = 0;
         size_t cutInTwo = 0; // the edits from "All" that the app cut in two: their threads stay
-        const auto find = [&model](int64_t id) { return std::find_if(model.begin(), model.end(), [id](const Text& t) { return t.messageId == id; }); };
         std::wstring story; // what was done, for a failure's sake
-        const auto change = [&](int64_t id, const std::wstring& words) {
-            if (const auto t = find(id); t != model.end() && !words.empty() && words != t->words)
+        const auto byNote = [&model](int64_t note) { return std::find_if(model.begin(), model.end(), [note](const Text& t) { return t.note == note; }); };
+        /// The text whose words a message shows NOW: a tap is about what the owner reads above the button. Words the model does not have yet (a
+        /// merge that is half done) are found by the bot's record.
+        const auto noteUnder = [&](int64_t id) -> int64_t {
+            const std::wstring shown = Shown(chat->chat.at(id).html);
+            for (const Text& t : model)
+            {
+                if (shown == t.words || shown == Msg::ShortVoiceText(t.words))
+                {
+                    return t.note;
+                }
+            }
+            const auto entries = Peer::VoiceTexts(*b->bot);
+            const size_t at = Msg::FindVoiceTextEntry(entries, id);
+            return at == std::wstring::npos ? 0 : entries[at].words.noteMessageId;
+        };
+        const auto change = [&](int64_t note, const std::wstring& words) {
+            if (const auto t = byNote(note); t != model.end() && !words.empty() && words != t->words)
             {
                 t->other = t->words;
                 t->words = words;
             }
         };
         const auto someWords = [&] {
-            std::wstring w = L"n" + std::to_wstring(dice(1000));
+            std::wstring w = L"n" + std::to_wstring(++serial); // no two texts ever say the same
             for (int n = dice(6) == 0 ? 60 + dice(1200) : 1 + dice(8); n > 0; --n)
             {
                 w += dice(12) == 0 ? L".\nThen " : dice(9) == 0 ? L" <&> " : L" word";
@@ -2443,30 +3145,31 @@ void TestVoiceTextChat()
             return Msg::NormalizeVoiceTextWords(w);
         };
         /// What a tap does to the texts, once its answer said that it was taken.
-        const auto apply = [&](const std::wstring& data, int64_t id, const std::wstring& toast) {
-            const auto t = find(id);
+        const auto apply = [&](const std::wstring& data, int64_t note, const std::wstring& toast) {
+            const auto t = byNote(note);
             if (t == model.end() || toast == Msg::kVoiceTextBusyToast || toast == Msg::kVoiceTextUnknownToast)
             {
                 return;
             }
-            const auto swapWith = [&](std::vector<Text>::iterator o) {
-                std::swap(t->words, o->words);
-                std::swap(t->other, o->other);
-            };
-            if (data == L"v2t:up" && t != model.begin())
+            if (data == L"v2t:up" || data == L"v2t:down")
             {
-                swapWith(t - 1);
-            }
-            else if (data == L"v2t:down" && t + 1 != model.end())
-            {
-                swapWith(t + 1);
+                const bool up = data == L"v2t:up";
+                const bool neighbor = up ? t != model.begin() : t + 1 != model.end();
+                if (toast != Msg::VoiceTextMoveToast(neighbor ? Msg::VoiceTextNeighborVerdict::Go : Msg::VoiceTextNeighborVerdict::NoNeighbor, up))
+                {
+                    wrong = L"a move is answered with \"" + toast + L"\"";
+                }
+                else if (neighbor)
+                {
+                    std::iter_swap(t, up ? t - 1 : t + 1);
+                }
             }
             else if (data == L"v2t:merge" && t != model.begin())
             {
                 const std::wstring merged = Msg::JoinVoiceText((t - 1)->words, t->words);
                 if (merged.size() <= Msg::kVoiceTextMergedMaxChars)
                 {
-                    (t - 1)->words = merged;
+                    (t - 1)->words = merged; // and it goes on answering its own note, the first one
                     (t - 1)->other.clear();
                     model.erase(t);
                 }
@@ -2480,41 +3183,68 @@ void TestVoiceTextChat()
                 std::swap(t->words, t->other);
             }
         };
+        for (int n = big ? 8 + dice(4) : 0; n > 0; --n)
+        {
+            const std::wstring words = someWords();
+            model.push_back({ b->Say(words), words, L"" });
+            b->Run();
+        }
         for (int step = 0; step < 24 && wrong.empty(); ++step)
         {
             ++deeds;
             const auto ids = b->Texts();
+            const size_t before = Peer::VoiceTexts(*b->bot).size();
             const int roll = dice(100);
-            if (ids.empty() || (roll < 22 && ids.size() < 9))
+            if (ids.empty() || (roll < 22 && Peer::VoiceTexts(*b->bot).size() < most))
             {
                 const std::wstring words = someWords();
-                b->Say(words);
+                const int64_t note = b->Say(words);
+                model.push_back({ note, words, L"" });
+                if (dice(3) == 0)
+                {
+                    // It comes while a text is moved. Down on the last of the others waits for it: the new text has no message yet.
+                    const auto there = b->Texts();
+                    const int64_t id = there.empty() ? 0 : there[static_cast<size_t>(dice(there.size()))];
+                    const int64_t moving = there.empty() ? 0 : noteUnder(id);
+                    const std::wstring data = dice(2) ? L"v2t:up" : L"v2t:down";
+                    const std::wstring tap = b->Tap(data, id);
+                    b->Run();
+                    story += L" [" + std::to_wstring(id) + L" " + data + L" and";
+                    apply(data, moving, chat->toasts[tap]);
+                }
                 b->Run();
-                model.push_back({ b->Texts().empty() ? 0 : b->Texts().back(), words, L"" });
                 story += L" note";
             }
             else if (roll < 80)
             {
-                // One button of one text; sometimes a second one before the first is through.
-                std::vector<std::pair<std::wstring, std::pair<std::wstring, int64_t>>> open; // tap id, (data, message)
+                // One button of one text; sometimes a second one before the first is through, or while the texts below follow it.
+                struct Open
+                {
+                    std::wstring tap;
+                    std::wstring data;
+                    int64_t note;
+                };
+                std::vector<Open> open;
                 std::pair<int64_t, std::wstring> typed; // an edit from the input box: its text, its words
-                const int taps = dice(4) == 0 ? 2 : 1;
+                const int taps = dice(3) == 0 ? 2 : 1;
                 for (int k = 0; k < taps; ++k)
                 {
-                    const int64_t id = ids[static_cast<size_t>(dice(static_cast<int>(ids.size())))];
-                    const auto shownNow = chat->chat.find(id);
-                    if (shownNow == chat->chat.end())
+                    const auto there = b->Texts(); // as the chat stands in this moment
+                    if (there.empty())
                     {
-                        continue; // the first tap took it away
+                        break;
                     }
-                    const auto rows = ButtonsOf(shownNow->second.markup);
-                    const auto& row = rows[static_cast<size_t>(dice(static_cast<int>(rows.size())))];
-                    const ChatButton button = row[static_cast<size_t>(dice(static_cast<int>(row.size())))];
-                    ++pressed[button.callback.empty() ? (button.copies ? L"copy" : L"box") : button.callback];
-                    story += L" [" + std::to_wstring(id) + L" " + (button.callback.empty() ? (button.copies ? L"copy" : L"box") : button.callback) + L"]";
+                    const int64_t id = there[static_cast<size_t>(dice(there.size()))];
+                    const int64_t note = noteUnder(id);
+                    const auto rows = ButtonsOf(chat->chat.at(id).markup);
+                    const auto& row = rows[static_cast<size_t>(dice(rows.size()))];
+                    const ChatButton button = row[static_cast<size_t>(dice(row.size()))];
+                    const std::wstring what = button.callback.empty() ? (button.copies ? L"copy" : L"box") : button.callback;
+                    ++pressed[what];
+                    story += L" [" + std::to_wstring(id) + L" " + what + L"]";
                     if (button.copies)
                     {
-                        if (k == 0 && find(id) != model.end() && *button.copies != find(id)->words)
+                        if (k == 0 && *button.copies != byNote(note)->words)
                         {
                             wrong = L"a copy gives other words than the text has";
                         }
@@ -2527,7 +3257,7 @@ void TestVoiceTextChat()
                             continue; // an edit typed into a step that runs: TestVoiceTextService, 5
                         }
                         const auto read = Msg::ReadVoiceTextBoxEdit(L"@standin_bot " + *button.box, L"standin_bot");
-                        if (find(id) != model.end() && read.words != find(id)->words)
+                        if (read.words != byNote(note)->words)
                         {
                             wrong = L"the input box gets other words than the text has";
                         }
@@ -2547,28 +3277,54 @@ void TestVoiceTextChat()
                         }
                         if (whole)
                         {
-                            typed = { id, words };
+                            typed = { note, words };
                         }
                         break;
                     }
-                    open.emplace_back(b->Tap(button.callback, id), std::pair{ button.callback, id });
-                    for (int calls = dice(3); taps == 2 && k == 0 && calls > 0; --calls)
+                    open.push_back({ b->Tap(button.callback, id), button.callback, note });
+                    for (int calls = dice(6); taps == 2 && k == 0 && calls > 0; --calls)
                     {
-                        b->Step();
+                        if (!b->Step())
+                        {
+                            Peer::VoiceTextTick(*b->bot); // the texts below a moved one follow it, the looks around it change
+                        }
+                    }
+                    const auto moving = byNote(note);
+                    if (taps == 2 && k == 0 && !big && moving != model.end() && (button.callback == L"v2t:up" || button.callback == L"v2t:down") && dice(3) == 0)
+                    {
+                        // The owner throws another text away in the middle of the move, or a message whose text stands further down already: that
+                        // one takes nothing along. (The two that trade places: TestVoiceTextService, 2.)
+                        const bool up = button.callback == L"v2t:up";
+                        const int64_t beside = up ? (moving == model.begin() ? 0 : (moving - 1)->note) : (moving + 1 == model.end() ? 0 : (moving + 1)->note);
+                        const auto standing = b->Texts();
+                        const int64_t gone = standing[static_cast<size_t>(dice(standing.size()))];
+                        const auto entries = Peer::VoiceTexts(*b->bot);
+                        const size_t at = Msg::FindVoiceTextEntry(entries, gone);
+                        const int64_t its = at == std::wstring::npos ? 0 : entries[at].words.noteMessageId;
+                        if (its == 0 || (its != note && its != beside))
+                        {
+                            chat->chat.erase(gone);
+                            if (const auto t = byNote(its); t != model.end())
+                            {
+                                model.erase(t);
+                            }
+                            story += L" [gone " + std::to_wstring(gone) + L"]";
+                        }
                     }
                 }
                 b->Run();
-                for (const auto& [tap, what] : open)
+                for (const Open& o : open)
                 {
-                    apply(what.first, what.second, chat->toasts[tap]);
+                    apply(o.data, o.note, chat->toasts[o.tap]);
                 }
                 change(typed.first, typed.second);
             }
             else if (roll < 85)
             {
-                const int64_t id = ids[static_cast<size_t>(dice(static_cast<int>(ids.size())))];
+                const int64_t id = ids[static_cast<size_t>(dice(ids.size()))];
+                const auto t = byNote(noteUnder(id));
                 chat->chat.erase(id); // the owner deletes a message in Telegram; the bot is not told
-                if (const auto t = find(id); t != model.end())
+                if (t != model.end())
                 {
                     model.erase(t);
                 }
@@ -2603,9 +3359,14 @@ void TestVoiceTextChat()
                 const json::Value saved = Peer::Saved(*b->bot);
                 b = std::make_unique<VoiceTextBot>(chat);
                 b->answerLost = lost;
+                b->tickNow = ticks;
                 Peer::Restart(*b->bot, saved, false);
                 story += L" restart";
             }
+            // From a list longer than a move posts again on, words may have traded places, and messages answer other texts' notes for good.
+            traded = traded || (std::max)(before, Peer::VoiceTexts(*b->bot).size()) > Msg::kVoiceTextRepostMax + 1;
+            b->traded = traded;
+            strict += traded ? 0 : 1;
             b->Settle();
             // What the owner sees, against the model.
             const auto entries = Peer::VoiceTexts(*b->bot);
@@ -2629,7 +3390,7 @@ void TestVoiceTextChat()
                 {
                     wrong = L"message " + std::to_wstring(now[i]) + L" has buttons, but the bot does not keep its text";
                 }
-                else if (model[i].messageId != now[i] || entries[at].words.text != model[i].words || entries[at].words.other != model[i].other)
+                else if (entries[at].words.noteMessageId != model[i].note || entries[at].words.text != model[i].words || entries[at].words.other != model[i].other)
                 {
                     wrong = L"text " + std::to_wstring(i + 1) + L" is \"" + entries[at].words.text.substr(0, 60) + L"\" instead of \"" + model[i].words.substr(0, 60) + L"\"";
                 }
@@ -2645,6 +3406,6 @@ void TestVoiceTextChat()
     {
         every = every && (pressed[std::wstring{ data }] > 0 || tap == Msg::VoiceTextTap::BoxOff || tap == Msg::VoiceTextTap::SendAgain);
     }
-    CHECK(wrong.empty(), "whatever is pressed, in whatever order, the topic shows each text once, whole, and every button acts on the words above it");
-    CHECK(every && deeds > 5000, "and every button was pressed on the way");
+    CHECK(wrong.empty(), "whatever is pressed, in whatever order, the topic shows each text once, whole, in its place, and every button acts on the words above it");
+    CHECK(every && deeds > 5000 && strict > 3000, "every button was pressed on the way, and in most topics every message had to answer its own voice note");
 }
