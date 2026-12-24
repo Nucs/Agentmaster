@@ -29,6 +29,10 @@
 // (ConvHoldStep, NotesStep), and the two seams to the engine a test must replace — the AI titler (SetRetitler) and the
 // side question (SetSideQuestion, which also makes a question run on the caller's thread): the real ones start a claude.
 //
+// M16 (§15.4, §15.10) added: the owner's teams and their channels in the stand-in (AddTeam, AddTeamChannel, and how
+// each list answers: SetTeamsStatus, SetTeamChannelsStatus), the app's switch for notifications (SetPcNotifications),
+// and the PC's notice step in Tick, right after the capability step, as the tick runs it.
+//
 // A header of its own (as messaging_test_peer.h): one program may define a class only once, and the service's tests may
 // be split over files later.
 //
@@ -149,6 +153,65 @@ namespace Agentmaster::Teams
         {
             std::lock_guard lk{ _lock };
             _kindStatus = httpStatus;
+        }
+
+        // ----- the owner's teams and their channels (TEAMS_CHANNEL.md §15.4: the cog's channel list) -----
+
+        /// <summary>Adds a team the owner is in: GET /me/joinedTeams lists it, in the order the teams were added.</summary>
+        /// <param name="teamId">The team's id.</param>
+        /// <param name="name">Its name.</param>
+        /// <exception cref="std::bad_alloc">If the team cannot be stored.</exception>
+        void AddTeam(const std::wstring& teamId, const std::wstring& name)
+        {
+            std::lock_guard lk{ _lock };
+            TeamRow team;
+            team.id = teamId;
+            team.name = name;
+            _teams.push_back(std::move(team));
+        }
+
+        /// <summary>Adds a channel to a team that AddTeam added: GET /teams/{team}/channels lists it, in the order added.</summary>
+        /// <param name="teamId">The team.</param>
+        /// <param name="channelId">The channel's id.</param>
+        /// <param name="name">Its name.</param>
+        /// <param name="membershipType">Its kind as Graph words it ("private", "standard", "shared"; "" = Graph names none).</param>
+        /// <returns>True when the team is known (the channel was added).</returns>
+        /// <exception cref="std::bad_alloc">If the channel cannot be stored.</exception>
+        bool AddTeamChannel(const std::wstring& teamId, const std::wstring& channelId, const std::wstring& name, const std::wstring& membershipType)
+        {
+            std::lock_guard lk{ _lock };
+            for (TeamRow& team : _teams)
+            {
+                if (team.id == teamId)
+                {
+                    team.channels.push_back(TeamChannelRow{ channelId, name, membershipType });
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>Sets how the list of the owner's teams answers: 200 with the teams, or a refusal (403: the token's scope did not do).</summary>
+        /// <param name="httpStatus">The status (200 = the teams are listed).</param>
+        void SetTeamsStatus(int httpStatus)
+        {
+            std::lock_guard lk{ _lock };
+            _teamsStatus = httpStatus;
+        }
+
+        /// <summary>Sets how the list of ONE team's channels answers: 200 with them, or a refusal.</summary>
+        /// <param name="teamId">The team (one that AddTeam added; any other id changes nothing).</param>
+        /// <param name="httpStatus">The status (200 = the channels are listed).</param>
+        void SetTeamChannelsStatus(const std::wstring& teamId, int httpStatus)
+        {
+            std::lock_guard lk{ _lock };
+            for (TeamRow& team : _teams)
+            {
+                if (team.id == teamId)
+                {
+                    team.channelsStatus = httpStatus;
+                }
+            }
         }
 
         // ----- the channel's clock (Graph's) -----
@@ -793,6 +856,74 @@ namespace Agentmaster::Teams
                 r.body = std::move(facts);
                 return;
             }
+            if (path == L"/v1.0/me/joinedTeams" && method == L"GET")
+            {
+                // The owner's teams (TEAMS_CHANNEL.md §15.4, the cog's channel list), or the refusal the test asked for.
+                if (_teamsStatus != 200)
+                {
+                    r.httpStatus = _teamsStatus;
+                    r.errorCode = L"Forbidden";
+                    r.description = L"the stand-in refuses the list of the teams";
+                    return;
+                }
+                json::Value value = json::Value::MkArr();
+                for (const TeamRow& team : _teams)
+                {
+                    json::Value o = json::Value::MkObj();
+                    o.Set(L"id", json::Value::MkStr(team.id));
+                    o.Set(L"displayName", json::Value::MkStr(team.name));
+                    value.Push(std::move(o));
+                }
+                json::Value listed = json::Value::MkObj();
+                listed.Set(L"value", std::move(value));
+                r.httpStatus = 200;
+                r.body = std::move(listed);
+                return;
+            }
+            {
+                // One team's channels: "/v1.0/teams/{team}/channels" — the path of the channel's facts and the paths of
+                // its messages are longer (a channel id follows), so the ending tells them apart.
+                static const std::wstring kTeamsPrefix = L"/v1.0/teams/";
+                static const std::wstring kChannelsSuffix = L"/channels";
+                if (method == L"GET" && path.size() > kTeamsPrefix.size() + kChannelsSuffix.size() && path.rfind(kTeamsPrefix, 0) == 0 &&
+                    path.compare(path.size() - kChannelsSuffix.size(), kChannelsSuffix.size(), kChannelsSuffix) == 0)
+                {
+                    const std::wstring teamSegment = path.substr(kTeamsPrefix.size(), path.size() - kTeamsPrefix.size() - kChannelsSuffix.size());
+                    for (const TeamRow& team : _teams)
+                    {
+                        if (PathSegment(team.id) != teamSegment)
+                        {
+                            continue;
+                        }
+                        if (team.channelsStatus != 200)
+                        {
+                            r.httpStatus = team.channelsStatus;
+                            r.errorCode = L"Forbidden";
+                            r.description = L"the stand-in refuses the list of this team's channels";
+                            return;
+                        }
+                        json::Value value = json::Value::MkArr();
+                        for (const TeamChannelRow& channel : team.channels)
+                        {
+                            json::Value o = json::Value::MkObj();
+                            o.Set(L"id", json::Value::MkStr(channel.id));
+                            o.Set(L"displayName", json::Value::MkStr(channel.name));
+                            if (!channel.membershipType.empty())
+                            {
+                                o.Set(L"membershipType", json::Value::MkStr(channel.membershipType));
+                            }
+                            value.Push(std::move(o));
+                        }
+                        json::Value listed = json::Value::MkObj();
+                        listed.Set(L"value", std::move(value));
+                        r.httpStatus = 200;
+                        r.body = std::move(listed);
+                        return;
+                    }
+                    _notFound(r); // a team the owner is not in
+                    return;
+                }
+            }
             if (path.rfind(_base, 0) != 0)
             {
                 _notFound(r);
@@ -1018,6 +1149,32 @@ namespace Agentmaster::Teams
         std::wstring _kind{ L"private" };
         /// <summary>How the read of the channel's facts answers (200 = with the kind).</summary>
         int _kindStatus{ 200 };
+        /// <summary>One channel of a team the owner is in (AddTeamChannel).</summary>
+        struct TeamChannelRow
+        {
+            /// <summary>The channel's id.</summary>
+            std::wstring id;
+            /// <summary>Its name.</summary>
+            std::wstring name;
+            /// <summary>Its kind as Graph words it ("" = Graph names none).</summary>
+            std::wstring membershipType;
+        };
+        /// <summary>One team the owner is in (AddTeam).</summary>
+        struct TeamRow
+        {
+            /// <summary>The team's id.</summary>
+            std::wstring id;
+            /// <summary>Its name.</summary>
+            std::wstring name;
+            /// <summary>How the list of its channels answers (200 = with them).</summary>
+            int channelsStatus{ 200 };
+            /// <summary>Its channels, in the order they were added.</summary>
+            std::vector<TeamChannelRow> channels;
+        };
+        /// <summary>The owner's teams, in the order they were added (the cog's channel list, §15.4).</summary>
+        std::vector<TeamRow> _teams;
+        /// <summary>How the list of the owner's teams answers (200 = with them).</summary>
+        int _teamsStatus{ 200 };
         /// <summary>The messages, in the order they were made.</summary>
         std::vector<Post> _posts;
         /// <summary>The replies left out of the listing (HideFromListing).</summary>
@@ -1140,6 +1297,7 @@ namespace Agentmaster::Teams
             if (works)
             {
                 s._capabilityStep(nowMs);
+                s._pcNoticeStep(nowMs); // §15.10 (M16): the PC's own notification, right after it, as the tick runs it
                 s._legendStep(nowMs);
             }
             return works;
@@ -1210,6 +1368,18 @@ namespace Agentmaster::Teams
             s._editsBy = edits;
             s._readsBy = reads;
             s._reactsBy = reacts;
+        }
+
+        /// <summary>
+        /// Sets the app's master switch for notifications as an Apply would (AppSettings::notificationsEnabled, §15.10):
+        /// off, a lost reader is not told at the PC and not marked as told.
+        /// </summary>
+        /// <param name="s">The service.</param>
+        /// <param name="on">The switch.</param>
+        static void SetPcNotifications(TeamsService& s, bool on)
+        {
+            std::lock_guard lk{ s._mtx };
+            s._pcNotifications = on;
         }
 
         /// <summary>Changes the scopes of the stand-in token: what the connector's calls are routed by.</summary>

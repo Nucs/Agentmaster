@@ -44,6 +44,8 @@
 //      watches' payload, and where an answer came from.
 //  28. The conversation hold, the automatic restart, /retitle, /note and /btw (section 15.12): the hold's notice and
 //      which notices are due, the answers to the card's restart emoji, and each command's texts.
+//  29. The cog's channel list and the PC's notification of a lost reader (sections 15.4, 15.10): the two list requests
+//      and their readers, the list's order, a channel's line, the line under the list, the notification's two texts.
 
 #pragma once
 
@@ -3432,6 +3434,12 @@ namespace Agentmaster::Teams
         /// <summary>The owner was told that the connector cannot edit (as toldReadLost).</summary>
         bool toldEditLost{ false };
         /// <summary>
+        /// The owner was told AT THE PC, by a notification, that the connector cannot read (§15.10; told once per loss, and
+        /// its end clears this). A mark of its own beside toldReadLost: the channel's notice needs a legend and a token
+        /// that still posts, and the PC's notification needs neither, so one can be told while the other still waits.
+        /// </summary>
+        bool toldReadLostAtPc{ false };
+        /// <summary>
         /// The channel is being read from its start with NO thread row in the store (TEAMS_CHANNEL.md §15.11: a first
         /// start, or a store that was lost). Until that read reaches the channel's present while this install works, a
         /// card of this install's that the read lists is a candidate for adoption, and no new thread is posted (for
@@ -3706,6 +3714,7 @@ namespace Agentmaster::Teams
         root.Set(L"couldEdit", json::Value::MkBool(s.couldEdit));
         root.Set(L"toldReadLost", json::Value::MkBool(s.toldReadLost));
         root.Set(L"toldEditLost", json::Value::MkBool(s.toldEditLost));
+        root.Set(L"toldReadLostAtPc", json::Value::MkBool(s.toldReadLostAtPc));
         // §15.11: the read of the whole channel for this install's cards is under way.
         root.Set(L"adopting", json::Value::MkBool(s.adopting));
         // §15.12: a new session's defaults (an empty object while no step has one), and how far the legend's own replies
@@ -3875,6 +3884,7 @@ namespace Agentmaster::Teams
         s.couldEdit = v.BoolAt(L"couldEdit");
         s.toldReadLost = v.BoolAt(L"toldReadLost");
         s.toldEditLost = v.BoolAt(L"toldEditLost");
+        s.toldReadLostAtPc = v.BoolAt(L"toldReadLostAtPc"); // a document written before this member has none: not told yet
         s.adopting = v.BoolAt(L"adopting");
         // A document written before these members has none: no default runs, and the legend's replies are handled from
         // this run's start on (TeamsService::_legendCommands never acts on a reply older than the run).
@@ -10446,5 +10456,327 @@ namespace Agentmaster::Teams
             return std::nullopt;
         }
         return c;
+    }
+
+    // ===== 29. The cog's channel list, and the PC's notification of a lost reader (TEAMS_CHANNEL.md §15.4, §15.10; M16) ====
+
+    // ----- The channel list (§15.4) -----
+    //
+    // The cog lists the owner's teams and their channels with each channel's kind, so the team id and the channel id need
+    // no typing: one request for the teams (GET /me/joinedTeams) and one per team for its channels (GET
+    // /teams/{id}/channels). Both were measured to answer 200 for the Azure CLI's token (§15.14). The list is a
+    // convenience: a typed id still works, and the connector's own check of the channel's kind (§15.4) decides at a start.
+
+    /// <summary>
+    /// The most teams whose channels the list asks for, one request each: an owner who is in hundreds of teams must not
+    /// start hundreds of requests with one click. The teams beyond it are counted as left out, and the cog says so.
+    /// </summary>
+    inline constexpr size_t kChannelListMaxTeams = 60;
+    /// <summary>The most pages of one list that are followed (Graph pages a long list by `@odata.nextLink`).</summary>
+    inline constexpr size_t kChannelListMaxPages = 5;
+    /// <summary>
+    /// How long the list waits for the Azure CLI's token (ms): its first read is a background run of `az`, which takes
+    /// seconds and is given 30 s (AzureCliSource).
+    /// </summary>
+    inline constexpr int64_t kChannelListCliWaitMs = 35'000;
+    /// <summary>
+    /// How long the list still waits when the Azure CLI's state names a failure (ms). The state is the LAST run's: a new
+    /// run that the list's own question started may end well a moment later (the owner ran `az login` and pressed again).
+    /// </summary>
+    inline constexpr int64_t kChannelListCliFailWaitMs = 6'000;
+    /// <summary>The list looks for the Azure CLI's token this often while it waits (ms).</summary>
+    inline constexpr int64_t kChannelListCliPollMs = 500;
+
+    /// <summary>One team of the owner's, as GET /me/joinedTeams names it.</summary>
+    struct JoinedTeam
+    {
+        /// <summary>The team's id (a GUID: teamsTeamId).</summary>
+        std::wstring id;
+        /// <summary>The team's name, as Teams shows it ("" when Graph named none).</summary>
+        std::wstring name;
+    };
+
+    /// <summary>One channel the owner can pick in the cog (§15.4): the two ids the connector needs, and what the owner reads.</summary>
+    struct ChannelChoice
+    {
+        /// <summary>The team's id (teamsTeamId).</summary>
+        std::wstring teamId;
+        /// <summary>The team's name.</summary>
+        std::wstring teamName;
+        /// <summary>The channel's id ("19:…@thread.tacv2": teamsChannelId).</summary>
+        std::wstring channelId;
+        /// <summary>The channel's name.</summary>
+        std::wstring channelName;
+        /// <summary>The channel's kind (Graph's membershipType; Unknown when Graph named none).</summary>
+        ChannelKind kind{ ChannelKind::Unknown };
+    };
+
+    /// <summary>What the cog's channel list came to (TeamsService::ListChannels).</summary>
+    struct ChannelListResult
+    {
+        /// <summary>The channels, in the list's order (SortChannelChoices).</summary>
+        std::vector<ChannelChoice> choices;
+        /// <summary>The teams whose channels were read.</summary>
+        size_t teamsRead{ 0 };
+        /// <summary>The teams whose channels could not be read, and the teams beyond kChannelListMaxTeams.</summary>
+        size_t teamsLeftOut{ 0 };
+        /// <summary>Why there is no list ("" = the teams were listed): no sign-in that can list them, a refusal, no answer. One line.</summary>
+        std::wstring problem;
+    };
+
+    /// <summary>The owner's teams: "/v1.0/me/joinedTeams" with the two members the list reads.</summary>
+    /// <returns>The path.</returns>
+    /// <exception cref="std::bad_alloc">If the path cannot be allocated.</exception>
+    inline std::wstring JoinedTeamsPath()
+    {
+        return L"/v1.0/me/joinedTeams?$select=id,displayName";
+    }
+
+    /// <summary>A team's channels: "/v1.0/teams/{team}/channels" with the three members the list reads.</summary>
+    /// <param name="teamId">The team.</param>
+    /// <returns>The path.</returns>
+    /// <exception cref="std::bad_alloc">If the path cannot be allocated.</exception>
+    inline std::wstring TeamChannelsPath(std::wstring_view teamId)
+    {
+        return L"/v1.0/teams/" + PathSegment(teamId) + L"/channels?$select=id,displayName,membershipType";
+    }
+
+    /// <summary>Reads one page of GET /me/joinedTeams. An entry without an id is left out (it could not be asked for its channels).</summary>
+    /// <param name="body">The answer's body (`value`: the teams).</param>
+    /// <returns>The teams of this page, in Graph's order.</returns>
+    /// <exception cref="std::bad_alloc">If the list cannot be allocated.</exception>
+    inline std::vector<JoinedTeam> ParseJoinedTeams(const json::Value& body)
+    {
+        std::vector<JoinedTeam> teams;
+        const json::Value* value = body.type == json::Value::Type::Obj ? body.Find(L"value") : nullptr;
+        if (!value || value->type != json::Value::Type::Arr)
+        {
+            return teams;
+        }
+        teams.reserve(value->arr.size());
+        for (const json::Value& t : value->arr)
+        {
+            if (t.type != json::Value::Type::Obj)
+            {
+                continue;
+            }
+            JoinedTeam team;
+            team.id = t.StrAt(L"id");
+            team.name = t.StrAt(L"displayName");
+            if (!team.id.empty())
+            {
+                teams.push_back(std::move(team));
+            }
+        }
+        return teams;
+    }
+
+    /// <summary>Reads one page of GET /teams/{team}/channels. An entry without an id is left out.</summary>
+    /// <param name="body">The answer's body (`value`: the channels).</param>
+    /// <param name="team">The team that was asked: every channel of the page carries its id and its name.</param>
+    /// <returns>The channels of this page, in Graph's order.</returns>
+    /// <exception cref="std::bad_alloc">If the list cannot be allocated.</exception>
+    inline std::vector<ChannelChoice> ParseTeamChannels(const json::Value& body, const JoinedTeam& team)
+    {
+        std::vector<ChannelChoice> channels;
+        const json::Value* value = body.type == json::Value::Type::Obj ? body.Find(L"value") : nullptr;
+        if (!value || value->type != json::Value::Type::Arr)
+        {
+            return channels;
+        }
+        channels.reserve(value->arr.size());
+        for (const json::Value& c : value->arr)
+        {
+            if (c.type != json::Value::Type::Obj)
+            {
+                continue;
+            }
+            ChannelChoice choice;
+            choice.teamId = team.id;
+            choice.teamName = team.name;
+            choice.channelId = c.StrAt(L"id");
+            choice.channelName = c.StrAt(L"displayName");
+            choice.kind = ChannelKindFromWord(c.StrAt(L"membershipType"));
+            if (!choice.channelId.empty())
+            {
+                channels.push_back(std::move(choice));
+            }
+        }
+        return channels;
+    }
+
+    namespace detail
+    {
+        /// <summary>Orders two texts with ASCII letters compared without case; texts that differ only in case keep one fixed order.</summary>
+        /// <param name="a">One text.</param>
+        /// <param name="b">The other.</param>
+        /// <returns>True when `a` comes first.</returns>
+        inline bool LessAsciiNoCase(std::wstring_view a, std::wstring_view b) noexcept
+        {
+            const size_t n = (std::min)(a.size(), b.size());
+            for (size_t i = 0; i < n; ++i)
+            {
+                const wchar_t x = AsciiLower(a[i]);
+                const wchar_t y = AsciiLower(b[i]);
+                if (x != y)
+                {
+                    return x < y;
+                }
+            }
+            if (a.size() != b.size())
+            {
+                return a.size() < b.size();
+            }
+            return a < b; // the same letters: the exact text decides, so the order never depends on the input's order
+        }
+
+        /// <summary>A kind's place in the cog's list: the kind the connector wants first.</summary>
+        /// <param name="kind">The kind.</param>
+        /// <returns>0 for private, then unknown, standard, shared.</returns>
+        inline int ChannelKindListRank(ChannelKind kind) noexcept
+        {
+            switch (kind)
+            {
+            case ChannelKind::Private:
+                return 0;
+            case ChannelKind::Unknown:
+                return 1;
+            case ChannelKind::Standard:
+                return 2;
+            case ChannelKind::Shared:
+            default:
+                return 3;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Puts the cog's list in its order: the private channels first (the only kind the connector runs in without the
+    /// owner's extra switch), then the ones whose kind Graph did not name, the standard and the shared ones; inside a
+    /// kind by the team's name, then the channel's name, then the two ids (so two channels with one name keep one order).
+    /// </summary>
+    /// <param name="choices">The channels (sorted in place).</param>
+    inline void SortChannelChoices(std::vector<ChannelChoice>& choices)
+    {
+        std::sort(choices.begin(), choices.end(), [](const ChannelChoice& a, const ChannelChoice& b) {
+            const int ra = detail::ChannelKindListRank(a.kind);
+            const int rb = detail::ChannelKindListRank(b.kind);
+            if (ra != rb)
+            {
+                return ra < rb;
+            }
+            if (a.teamName != b.teamName)
+            {
+                return detail::LessAsciiNoCase(a.teamName, b.teamName);
+            }
+            if (a.channelName != b.channelName)
+            {
+                return detail::LessAsciiNoCase(a.channelName, b.channelName);
+            }
+            if (a.teamId != b.teamId)
+            {
+                return a.teamId < b.teamId;
+            }
+            return a.channelId < b.channelId;
+        });
+    }
+
+    /// <summary>
+    /// A channel's line in the cog's list: "Team › Channel · private". A kind that is not private says who reads it, since
+    /// every post there reads as the owner's own words (§15.4); a kind Graph did not name is not worded.
+    /// </summary>
+    /// <param name="c">The channel.</param>
+    /// <returns>The line (plain text).</returns>
+    /// <exception cref="std::bad_alloc">If the line cannot be allocated.</exception>
+    inline std::wstring ChannelChoiceLabel(const ChannelChoice& c)
+    {
+        std::wstring line = c.teamName.empty() ? std::wstring{ L"(a team without a name)" } : c.teamName;
+        line += L" › ";
+        line += c.channelName.empty() ? std::wstring{ L"(a channel without a name)" } : c.channelName;
+        switch (c.kind)
+        {
+        case ChannelKind::Private:
+            line += L" · private";
+            break;
+        case ChannelKind::Standard:
+            line += L" · standard (its whole team reads it)";
+            break;
+        case ChannelKind::Shared:
+            line += L" · shared (people of other teams read it)";
+            break;
+        case ChannelKind::Unknown:
+        default:
+            break;
+        }
+        return line;
+    }
+
+    /// <summary>
+    /// The cog's line under the channel list: why there is no list, or how many channels it holds, how many of them are
+    /// private, and what was left out.
+    /// </summary>
+    /// <param name="r">What the list came to.</param>
+    /// <returns>The line (plain text).</returns>
+    /// <exception cref="std::bad_alloc">If the line cannot be allocated.</exception>
+    inline std::wstring ChannelListSummary(const ChannelListResult& r)
+    {
+        if (!r.problem.empty())
+        {
+            return L"No list: " + r.problem;
+        }
+        size_t privateOnes = 0;
+        for (const ChannelChoice& c : r.choices)
+        {
+            if (c.kind == ChannelKind::Private)
+            {
+                ++privateOnes;
+            }
+        }
+        std::wstring s = std::to_wstring(r.choices.size()) + (r.choices.size() == 1 ? L" channel" : L" channels") + L" in " + std::to_wstring(r.teamsRead) +
+                         (r.teamsRead == 1 ? L" team" : L" teams") + L", " + std::to_wstring(privateOnes) + L" private";
+        if (r.teamsLeftOut > 0)
+        {
+            s += L" · " + std::to_wstring(r.teamsLeftOut) + (r.teamsLeftOut == 1 ? L" team was left out" : L" teams were left out") +
+                 L" (not readable, or beyond the first " + std::to_wstring(kChannelListMaxTeams) + L")";
+        }
+        s += r.choices.empty() ? L". Type the two ids above instead." : L". Pick one: its two ids go into the boxes above (then Save).";
+        return s;
+    }
+
+    // ----- Take over (§15.3) -----
+
+    /// <summary>
+    /// Does the cog offer Take over (§15.3)? Only while the connector RUNS and another install's lease keeps it silent:
+    /// then the owner's click moves the channel to this install. While the checks run, while it works, in a channel whose
+    /// kind refused it and while it is stopped there is nothing to take, and the button is greyed.
+    /// </summary>
+    /// <param name="running">The connector's threads run.</param>
+    /// <param name="hold">Where it stands with the start's checks.</param>
+    /// <returns>True when the button acts.</returns>
+    inline bool TakeOverIsOffered(bool running, Hold hold) noexcept
+    {
+        return running && hold == Hold::Silent;
+    }
+
+    // ----- The PC's notification of a lost reader (§15.10) -----
+    //
+    // When the app's sign-in is lost, the channel goes deaf: the owner's replies and emoji do nothing. The channel is told
+    // under the legend (ReadLostNoticeHtml) — which needs a legend and a token that still posts. The PC is told by a
+    // notification, which needs neither. Each is told once per loss (ChannelState::toldReadLost, toldReadLostAtPc).
+
+    /// <summary>The title of the PC's notification that the connector cannot read the channel any more.</summary>
+    /// <returns>The title (plain text).</returns>
+    /// <exception cref="std::bad_alloc">If the title cannot be allocated.</exception>
+    inline std::wstring ReadLostPcTitle()
+    {
+        return L"Agentmaster cannot read your Teams replies";
+    }
+
+    /// <summary>The text of the PC's notification that the connector cannot read the channel any more: what to do, and what it means until then.</summary>
+    /// <returns>The text (plain text).</returns>
+    /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+    inline std::wstring ReadLostPcText()
+    {
+        return L"Its sign-in to Teams was lost. Open Settings, Messaging, Teams channel and press Sign in. Until then nothing that you write or react in the channel acts.";
     }
 }

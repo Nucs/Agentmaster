@@ -201,6 +201,11 @@ file while its lines come:
     failed)`, `[teams] <sid8> btw from Teams answered via <way> in N ms (N chars, #n[; cache read N, written N])`,
     `[teams] <sid8> btw from Teams: no answer via <way> in N ms: <why>` and `[teams] <sid8> btw answer not kept in the
     btw thread (its file could not be read or written)` — never the question or the answer.
+    The cog and the PC (§15.3, §15.4, §15.10): `[nav] teams-find-channels (cog)`, then `[teams] channel list: N
+    channel(s) in N team(s) by app | azure-cli[, N team(s) left out]`, or `[teams] channel list: <why there is no
+    list>` — counts only, never a team's or a channel's name; `[nav] teams-take-over (cog)` beside the service's
+    `remote teams take over -> asked at the PC`; and `[teams] nothing can read the channel any more: told at the PC (a
+    notification)`, once per loss, beside the channel's own `… told under the legend`.
   - **Prompt Queue:** `queue`, `queue-pop`, `send-now` (delivered or rolled back), `autorunner -> Off|Full`,
     `pause-all`, `template-save`, `template-apply` (one session, or every session in a folder with the
     count), `compose pull-draft`.

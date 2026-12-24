@@ -1,13 +1,18 @@
 # Agentmaster — the fleet in a Teams channel, posted as the owner (no bot)
 
-> **Status: DESIGN (2026-11-18), decided with the owner; implemented in the milestones of §13.** The research, the
-> measurements and the bot shapes are in [`TEAMS.md`](TEAMS.md) (§15 measures this shape). This connector needs **no
-> administrator, no app registration and no bot**: it works in a locked-down tenant (TEAMS.md §3) through two delegated
-> tokens that a normal user already has.
+> **Status: BUILT, and NOT COMPILED (D-C11).** The design of 2026-11-18 (D-C1 to D-C12) and its second version of
+> 2026-12-23 (§15; D-C13 to D-C17, approved by the owner in a design review) are in the code: milestones M1 to M8 (§13)
+> and M9 to M16 (§15.13). No line of it was compiled or run on the PC that it was written on. The owner compiles it and
+> runs its tests at home, and the checks that only the owner's own channel can answer are open ([`TEAMS.md`](TEAMS.md)
+> §15.2). The research, the measurements and the bot shapes are in TEAMS.md (§15 measures this shape). This connector
+> needs **no administrator, no app registration and no bot**: it works in a locked-down tenant (TEAMS.md §3) through two
+> delegated tokens that a normal user already has.
 >
-> **v2 (2026-12-23):** an audit of this design and of its code found 16 gaps; §15 is the design that closes them, with
-> the owner's four decisions of that day (D-C13 to D-C16), approved by the owner in a design review. Until a v2 milestone
-> is built (§15.13 says which are), §2 to §12 describe the code as it is, and §15 says what changes.
+> **How to read this document.** §0 to §12 describe the connector as it is built. Where a rule has its exact wording in
+> §15 — the sign rule, one install per channel, the channel's kind, Graph's clock, the poll's pace, a thread's read,
+> the age rule, sending, the state store, the features of §15.12 — the earlier section says the rule in a line and
+> names its place. §15.1 is the audit that led to the second version, §15.14 what was measured for it, and §13 and
+> §15.15 say what each milestone built and what was found on the way.
 
 ## 0. Summary
 
@@ -25,6 +30,10 @@
 - **A new post by the owner opens a new session**, its text the first prompt (§9). Posts of other tools in the same
   channel (a marker prefix) and Agentmaster's own posts never do.
 - It runs beside the Telegram bot: each connector keeps its own state; either one or both can be on.
+- **Every post starts with a sign** (🤖 Claude, 👤 the owner's words written elsewhere, ⚙️ Agentmaster), and a message
+  that starts with one is never read as the owner's (§15.2). **One install works in a channel at a time** (§15.3). The
+  channel must be **private**, and the owner confirms that they are its only member (§15.4). `teamsInbound` says how
+  much the owner's Teams account may do on the PC (§15.6).
 
 ## 1. Decisions (the owner, 2026-11-18)
 
@@ -77,7 +86,7 @@ The private channel (posts layout; the chat layout works the same)
 | Status reactions | ✅ The same emoji |
 | One sound per turn | ✅ An @mention of the owner (§6.4) |
 | Topics in recent order | ✅ Teams orders threads by their latest activity |
-| No lost message while closed | ✅ The delta read at start; a backlog reply is offered, not run (§7.4) |
+| No lost message while closed | ✅ The delta read at start; a reply under 10 minutes old runs, an older one is offered, one older than a day is history (§7.4) |
 | Card buttons, question cards, menus | 🔧 Emoji reactions and the legend (§8) |
 | The new-thread wizard | 🔧 Numbered replies answered by reactions (§9) |
 | The pinned directory | 🔧 The legend post, pinned by hand |
@@ -139,21 +148,23 @@ The private channel (posts layout; the chat layout works the same)
 
 ## 5. The channel and its threads
 
-- **State:** one file per channel, `<profile>\messaging\teams\state-<8 hex of the team and the channel>.json`
-  (`ChannelStateFileLeaf`), so a channel switched away from and back to finds its threads again; written through
-  `WriteStateDocument` (PERSISTENCE.md §17): the legend's and the Search thread's root ids; per session the root id, the
-  card's last hash (subject + body), the transcript cursor, the last reply read, the watched messages (§7.2) and the
-  alert bookkeeping; the journal of Agentmaster's own posts and reactions (ids, kept 14 days); the delta link. A file the
-  start cannot use is kept aside before it is next written (PERSISTENCE.md §16), and its previous copy (`.prev`,
-  refreshed at most once a minute from a file the run could read) is the state to run with.
+- **State:** one store per channel, `<profile>\messaging\teams\state-<8 hex of the team and the channel>.db`
+  (`ChannelStateDbLeaf`), so a channel switched away from and back to finds its threads again. It is the Telegram bot's
+  row store (`Msg::StateDb`, SQLite): one row per thread — the root id, what the card shows (its hash, its facts' hash,
+  its state line, the model, the effort and the context size), the transcript cursor, the thread's read memory and the
+  posts Agentmaster made in it that no read met yet — and one head row with the legend's and the Search thread's root
+  ids, the watched messages (§7.2), the delta link, the new sessions' defaults and what the owner was told. Every save
+  is durable and writes only the rows that changed. A store that cannot be used is never worked around (§15.11).
 - **A thread is created** when a session qualifies by Telegram's rule (`QualifiesForThread` = `QualifiesForTopic`: a
   Claude tab that is not Idle, pinned, or used within the idle grace — `messagingIdleGraceMinutes`, one setting for both
-  connectors), and never deleted. The root is posted with the subject and the card (journaled: never read as the owner's
-  new session); the history replay follows (§6.3), then the live mirror. A failed root post is tried again a minute later.
+  connectors), and never deleted. The root is posted with the subject and the card (signed ⚙️: never read as the owner's
+  new session, §15.2); the history replay follows (§6.3), then the live mirror. A failed root post is tried again a minute later.
 - **The card** (`CardFactsFromSession` → `BuildCardHtml`, `CardSubject`) is edited on a change of state, title, facts or
   legend line, at most once per 10 s per card (changes in between are merged), always subject and body together. A card
   edit answered 404 means the owner deleted the thread: its record goes, and the next pass makes a new thread with the
   whole history. With no source that can edit (§4.2), a changed state line is posted as a short reply instead.
+  Under its title the card shows the automatic restart that its window plans and the session's note (§15.12); its last
+  line names the install and the session (§15.11). Which edits are worth a call is §15.10's rule.
 - **An idle or closed session** keeps its thread. A session that leaves the live set gets its transcript finished (it
   rests: a held text is its final reply) and its card brought up to date ("· closed") once. A session that opens again
   continues in it.
@@ -189,8 +200,8 @@ The private channel (posts layout; the chat layout works the same)
 - **The cursor is committed** only when the posts that cover it are answered, and never past a held text: a restart reads
   again what was not posted (at least once; a post whose answer was lost may show twice), and a held text is never lost.
   A post given up after its retries commits too (it would only fail again).
-- Every post starts with Claude's 🤖 marker or the owner's 👤 line, so the channel tells them apart. Every post Agentmaster
-  makes is journaled (§7.2).
+- Every post starts with a sign — Claude's 🤖, the owner's 👤 line, Agentmaster's own ⚙️ — so the channel tells them
+  apart, and no read takes one for the owner's words (§15.2).
 
 ### 6.2 Formatting
 
@@ -239,46 +250,53 @@ The private channel (posts layout; the chat layout works the same)
   at most) and keeps the call's place; a 5xx or no answer retries 1 s, 2 s, 4 s … 60 s and gives up after 8 attempts
   (about 2 minutes, logged). A call no token can make is answered at once ("no token can edit"), and the feature
   degrades (§4.2).
-- v1 keeps the queue in memory (a stop drops it, logged with the count); the durable journal of the Telegram outbox
-  (MESSAGING_OUTBOX.md) is a later step.
+- The queue is kept in memory (a stop drops it, logged with the count); the durable journal of the Telegram outbox
+  (MESSAGING_OUTBOX.md) is a later step. A message POST whose try got no answer is LOOKED FOR in the channel before it
+  is sent again (§15.10).
 
 ## 7. Inbound: polling
 
 ### 7.1 The poll
 
-- **At start:** the delta read is drained (all pages) to a delta link. Nothing in that first read runs an action; it
-  only records what exists, and the backlog rule (§7.4) takes the owner's replies written while Agentmaster was closed.
+- **At start:** the install first passes its checks — the channel's kind, the legend, the lease (§15.3, §15.4) — and
+  nothing of the channel is acted on before that. The delta read is then drained (all pages) to a delta link. What the
+  first read lists is judged by its AGE, by Graph's clock (§7.4): no memory of "this run" decides.
 - **Each poll:** one `GET` of the delta link. An unchanged channel answers in ~600 bytes. Each root in the answer is a
   thread that changed: a new or edited root, a new reply, or a reaction on any of its messages (measured, TEAMS.md §15.1
-  #14b).
-- A poll reads at most 20 pages; each page's roots are handled at once and the link is saved after every page, so a long
+  #14b). Then at most 8 thread reads, the threads with an open watch first; a thread that did not fit is read at the
+  next poll (§15.7).
+- A poll reads at most 20 pages; each page's roots are noted at once and the link is saved after every page, so a long
   first sync goes on at the next poll from where it stopped. A link that is no longer good (400, 404, 410) is dropped and
-  the next poll syncs from the channel's start. A root older than the run's start is history at EVERY poll, never a
-  request: the delta returns an old post again when a reply or a reaction is added to it, and that does not make it new;
-  a re-sync's roots that this run handled already are known by their threads and steps. The poll waits for the tick's
-  state load at a start; with no source that can read, it looks again every 30 s.
+  the next poll syncs from the channel's start. The delta returns an old post again when a reply or a reaction is added
+  to it, and that does not make it new: a new post is handled once (`ChannelState::doneRoots`), and a re-sync's roots
+  are known by their threads and steps. The poll waits for the tick's state load at a start; with no source that can
+  read, it looks again every 30 s; with `teamsInbound: none` it does not run (§15.6).
 
 ### 7.2 A changed thread
 
-- **A session's thread:** (a) the root's reactions, compared with the last set read → card actions (§8); (b) `GET
-  replies?$top=20` (newest first) → the owner's replies newer than the last one read → prompts and commands (§7.5); (c)
-  a `GET` of each WATCHED reply in the thread (an open question, a confirm, a queued prompt) → its reactions.
+- **A session's thread:** (a) the root's reactions, compared with the last set read → card actions (§8); (b) the
+  thread's replies, read by pages against the thread's memory (`GET replies?$top=50`, newest first, until a reply the
+  thread has seen: §15.8) → the owner's replies → prompts and commands (§7.5); (c) the reactions of each WATCHED reply
+  in the thread (an open question, a confirm, a queued prompt, a hold's notice), taken from the page just read, or by
+  a `GET` of its own for an older one.
 - **The legend:** its reactions (➕ says how a new session is opened, §9.2), and the owner's replies under it:
   `/defaults`, `/status`, `/help` (§9.2).
 - **The 🔎 Search thread:** the owner's number emoji on the newest answer, then the owner's new replies: search
   requests, picks, `/clear` (§9.3).
 - **A post whose new session is under way** (its step waits, or this run started one for it): the step's reactions and
   the owner's replies under it (§9.1).
-- **A new root:** written by the owner in this run, not Agentmaster's (the journal), not starting with a marker prefix of another
-  tool (`teamsForeignMarkers`), not a system message → a new session (§9).
+- **A new root:** the owner's (§15.2's tests: not another user's, no system message, no sign, no marker prefix of
+  another tool — `teamsForeignMarkers`), handled once (`ChannelState::doneRoots`) and by its age (§7.4) → a new session
+  (§9).
 - **Anything else** (other tools' threads and replies) is ignored.
-- **"The owner wrote it"** = `from.user.id` is the owner AND the id is not in Agentmaster's journal (both write as the
-  owner). Agentmaster's own reactions are journaled too (when they are queued) and never read as actions.
-- **The fingerprint** closes the gap before a post's id is journaled (the poll can read a reply before the send's answer
-  comes back, and Claude's reply read as the owner's would come back as a prompt): every post is fingerprinted when it is
-  queued (`PostFingerprint`: an FNV-1a hash of its plain text's ASCII letters and digits, lowercased — what Teams rewrites
-  in a stored post, emoji, spacing and tags, does not count), and a reply or a root that matches one of the last 10
-  minutes' posts of its thread is Agentmaster's (journaled on the spot).
+- **"The owner wrote it"** is the sign rule (§15.2, `ClassifyInbound`): `from.user.id` is the owner, the message is no
+  system message and is not deleted, its text starts with none of the three signs and with no marker of another tool,
+  and its id is not in the thread's list of Agentmaster's own posts. Nothing in it depends on a memory that a restart
+  or a lost answer could lose. Agentmaster's own reactions are journaled when they are queued, and never read as
+  actions.
+- **The fingerprint** (`PostFingerprint`: an FNV-1a hash of a post's plain ASCII letters and digits, lowercased — what
+  Teams rewrites in a stored post, emoji, spacing and tags, does not count) is no test of the reader any more. It finds
+  a post whose send got no answer, before that post is sent again (§15.10).
 
 ### 7.3 Cadence (D-C14, `NextPollDelayMs`, pure)
 
@@ -299,21 +317,26 @@ action in Teams, or the connector's start:
 
 ### 7.4 The backlog
 
-- A reply the owner wrote while Agentmaster was closed (older than the run's start) is not run. Agentmaster answers it:
-  "📥 written while Agentmaster was closed (2 h ago): “…” — react ✅ to send it now, ❌ to drop it" (`BacklogOfferHtml`),
-  and watches that answer for 2 hours (a `Watched` entry of kind Backlog, persisted; the reactions are M5's).
+- **Age decides, by Graph's clock** (§15.5, §15.9; `ClassifyAge`, the Telegram bot's `Msg::IsBacklogUpdate`): a reply
+  or a new post younger than 10 minutes when it is first read acts. An older one, up to 24 hours, is not run:
+  Agentmaster answers it, "📥 written 2 h ago: “…” — react ✅ to send it now, ❌ to drop it" (`BacklogOfferHtml`; for a
+  new post ✅ opens its session), and watches that answer for 2 hours (a `Watched` entry of kind Backlog, in the store).
+  One older than 24 hours is history: it is remembered as read, and nothing is posted. So a restart of seconds changes
+  nothing for the owner, and the first read of an old channel posts no offer.
 
 ### 7.5 What a reply in a session's thread does
 
-- The changed thread's newest 20 replies are read (`replies?$top=20`), and the owner's new ones (`NewOwnerReplies`:
-  the owner's, not journaled, plain messages, not deleted, newer than the last read) are handled oldest first.
+- The changed thread is read by pages against its memory (§15.8), all or nothing. The owner's new replies
+  (`ClassifyInbound`, §15.2) are remembered, and the state is saved, BEFORE the first one runs; they are handled oldest
+  first.
 - A plain text, or a Claude Code command that leaves a record (`/compact …`): a queued prompt, built field by field as
   Telegram's (next in line before the runner's own prompts; the Autorun origin; the question guard's pass; `remoteSource`
   `teams:<reply id>`; `RemotePromptWait` stamps a waiting one); a dormant tab is started. A bare `/add-dir` gets its usage
   line (its path input cannot be filled from here).
-- **Its status** shows on the owner's reply as one emoji at a time (`PromptReactionFor`): 👀 queued (or sent and not
-  echoed), 👨‍💻 its turn runs, 👌 the turn is over, ⚠️ it failed; the follow ends at 👌 or ⚠️, when the queue no longer
-  holds the prompt, or after 6 hours. With no source that can react (§4.2) no status is shown.
+- **Its status** shows on the owner's reply as one emoji at a time (`PromptStatusToShow`): 👀 only when the prompt has
+  waited longer than 5 s, 👨‍💻 while its turn runs, 👌 when the turn is over, ⚠️ when it failed; the follow ends at 👌 or
+  ⚠️, when the queue no longer holds the prompt, or after 6 hours. With no source that can react (§4.2) no status is
+  shown.
 - The mirror posts no "👤 You" line for a prompt the owner wrote in the thread (their own reply is there): the prompt's
   compare form (`NormalizePromptTextForCompare`) is matched once in its transcript echo.
 - A command: Telegram's parser (`ParseRemoteCommand`) and its meanings. In the code now: `/steer` (MessagingSteer.h: sent
@@ -349,8 +372,10 @@ action in Teams, or the connector's start:
   action's own answer (a reply in the thread) says what happened or why not. No 👌 is added to the card: it would stay
   there for good.
 - **Read:** a changed thread's root reactions are compared with the last set read (`DiffReactions`); only what the owner
-  ADDED since, minus Agentmaster's own (the journal) and the status emoji (`OwnerReactionsToAct`), acts. An emoji added
-  while Agentmaster was closed is removed and not acted on (a note says to add it again). The watched replies of the
+  ADDED since, minus Agentmaster's own (the journal) and the status emoji (`OwnerReactionsToAct`), acts. An emoji that
+  is 10 minutes old or older by Graph's clock when it is read is removed and not acted on (a note says to add it
+  again). Only an emoji that the legend gives a meaning on that kind of message is taken at all: any other emoji of
+  the owner's stays where it is (§15.9). The watched replies of the
   thread (a confirm, a backlog offer, a queued prompt) are read one by one, and a watch acts once: its first meaningful
   emoji ends it. A question's reply is the exception: it takes EVERY pick the owner set since the last read, each emoji
   is removed as it is taken, and its watch stays until its dialog ends (§15.12).
@@ -401,9 +426,10 @@ action in Teams, or the connector's start:
 
 ### 9.1 From a new post (D-C9)
 
-- **Which posts:** the owner's new post (§7.2's rule) written while Agentmaster runs. A post older than the run is
-  history at every poll (§7.1): a post written while Agentmaster was closed opens nothing. A post is asked about once
-  per run (`_wizardRoots`): every reply under it changes it again in the delta.
+- **Which posts:** the owner's new post (§7.2's rule). Its age decides (§7.4): younger than 10 minutes, its steps are
+  asked; up to a day old, a session is offered first (✅ opens it); older, it is history. A post is handled once — in a
+  run by `_wizardRoots`, across runs by `ChannelState::doneRoots` in the store —, because every reply under it changes
+  it again in the delta.
 - **Three steps** (D-C16; §15.12 has the owner's view): the folder, the model, the window. Each is a reply under the
   post that is watched for an hour (`kWizardStepMs`; a `Watched` of kind Step), and one step waits at a time. A step's
   data rides its watch (`WizardPayload`, a JSON object: the words, the post's link, the step, what the earlier steps
@@ -534,7 +560,7 @@ action in Teams, or the connector's start:
 | Setting | Default | Meaning |
 |---|---|---|
 | `teamsEnabled` | false | The master switch. |
-| `teamsTeamId`, `teamsChannelId` | "" | The channel, typed or pasted (a list of the owner's teams and channels is not built). |
+| `teamsTeamId`, `teamsChannelId` | "" | The channel: picked from the cog's list of the owner's teams and channels (**Find my channels**), or typed or pasted. |
 | `teamsClientId`, `teamsTenantId` | "", "organizations" | The allowed app for the device-code sign-in. |
 | `teamsUseAzureCli` | true | Use the Azure CLI's token for edits. |
 | `teamsVerbose` | false | Post tool lines too. |
@@ -548,16 +574,31 @@ action in Teams, or the connector's start:
   paths encode it again). Another channel, app, tenant or Azure CLI switch, the shared-channel switch, and `teamsInbound`
   to or from `none` restart the service; verbose, the markers and a change between `all` and `actions` apply while it
   runs (`RestartNeeded`, pure).
-- **The cog's Messaging tab, TEAMS CHANNEL (NO BOT)** (M7, `AgentManagerContent.Settings.cpp`), under the Telegram bot's
-  sections: the setup steps (where the two ids are in a channel's link; `az login`; an allowed app's id), the switch, the
-  team and channel ids, the app id and the tenant (empty = `organizations`, its placeholder), the Azure CLI switch,
-  verbose, the markers, **Sign in** and **Sign out**, and the status line (`BuildStatusLine`, pure: "Teams: on as Owner ·
-  12 threads · posts by the app, edits by the Azure CLI, reads by the app, reactions by the app", the degraded features
-  named, the code to enter while a sign-in waits, and the newest problem). The fields are saved and applied by the cog's
-  Save like the bot's (the settings sink calls `TeamsService::Apply`). The two buttons act on the RUNNING service at once
-  (`RequestSignIn`, `SignOut`: Save first); after Sign in the status line is read again 2.5 s and 8 s later, when the code
-  has come from the token endpoint. The code is also in `hooks.log` (`[teams] sign in: open … and enter …`), and each
-  Save offers a new code while one is needed. No secret is put into a control.
+- **The cog's Messaging tab, TEAMS CHANNEL (NO BOT)** (`AgentManagerContent.Settings.cpp`), under the Telegram bot's
+  sections. In its order:
+  - The setup steps (where the two ids are in a channel's link; `az login`; an allowed app's id), and the switch.
+  - The team id and the channel id, and under them **Find my channels** with its list. A click reads the owner's teams
+    and each team's channels with their kinds (`TeamsService::ListChannels`: `GET /me/joinedTeams`, then `GET
+    /teams/{id}/channels` per team, at most 60 teams) on a worker thread, with the sign-ins the SAVED settings name
+    (the Azure CLI's is the one that was measured to list them). The list shows the private channels first, each as
+    "Team › Channel · private"; a channel that is not private says who reads it. A pick writes its two ids into the
+    boxes; Save applies them. A line under the list says what was read, or why there is no list (`ChannelListSummary`).
+    The read posts nothing and reads no message.
+  - **"I am the only member of this channel"** (`teamsSoleMemberConfirmed`): the connector does not start without it
+    (§15.4). **Allow a channel that is not private** (`teamsAllowSharedChannel`).
+  - The app id and the tenant (empty = `organizations`, its placeholder), the Azure CLI switch, verbose, the markers.
+  - **What Teams may do on this PC** (`teamsInbound`): prompts, commands and emoji · emoji only · nothing (§15.6).
+  - **Sign in**, **Sign out** and **Take over**, which act on the RUNNING service at once (`RequestSignIn`, `SignOut`,
+    `RequestTakeOver`: Save first). Take over is enabled only while the service offers it (`TakeOverOffered`: it runs,
+    and another install's lease keeps it silent, §15.3). After Sign in and after Take over the status line is read
+    again 2.5 s and 8 s later, when the service's own threads have acted.
+  - The status line (`BuildStatusLine`, pure): "Teams: on as Owner · 12 threads · posts by the app, edits by the Azure
+    CLI, reads by the app, reactions by the app", the degraded features named, the code to enter while a sign-in
+    waits, why a running connector does no work (the channel's kind refused it, another install holds the channel,
+    the start's checks still run), what `teamsInbound` switched off, and the newest problem.
+  - The fields are saved and applied by the cog's Save like the bot's (the settings sink calls `TeamsService::Apply`).
+    The code is also in `hooks.log` (`[teams] sign in: open … and enter …`), and each Save offers a new code while one
+    is needed. No secret is put into a control.
 
 ## 11. Architecture
 
@@ -571,7 +612,10 @@ action in Teams, or the connector's start:
 | `SessionModels.h`, `Persistence.cpp` | The settings of §10. |
 | `AgentManagerContent.Settings.cpp` | The cog's TEAMS section. |
 | Build lists | `TerminalAppLib.vcxproj`, `tests/run-m5-tests.bat`, `tests/run-harness-live.bat` (the new `.cpp` files are link dependencies of `Engine.cpp`). |
-| Logs | `hooks.log` lines `[teams] …`. |
+| `AgentMaster/MessagingStateDb.{h,cpp}` | The Telegram bot's row store, used as it is for the channel's state (§15.11). |
+| `TerminalPage.AgentEngine.cpp` | What only the app layer has: the Search agent's factory, the launch menu's list, and the PC's notifier (a Windows notification, §15.10). |
+| `tests/tests_teams_service.cpp`, `tests/teams_test_peer.h` | The real service against a stand-in for its channel (`FakeChannel`, a `GraphClient`), with no thread, no wait and no network. |
+| Logs | `hooks.log` lines `[teams] …` and `[nav] remote teams …`; the cog's own clicks as `[nav] teams-… (cog)`. |
 
 - **Reused as they are:** `MessagingModels.h` (the line classifier, `TabFact` and `QualifiesForTopic`, the state icons
   and names, `ParseRemoteCommand`, `CardButtonFacts`, the history packing, `IsBacklogUpdate`), `AskQuestion.h`,
@@ -583,10 +627,19 @@ action in Teams, or the connector's start:
 
 ## 12. Threads and safety
 
-- Three threads as in `MessagingService`: **poll** (the delta reads), **send** (the outbox), **tick** (the fleet
-  facts, the mirror's transcript reads, the card and legend edits). Nothing runs on a UI thread.
+- Three threads as in `MessagingService`: **poll** (the delta reads and the thread reads), **send** (the outbox),
+  **tick** (the fleet facts, the mirror's transcript reads, the card and legend edits, the start's checks, the
+  notices). Nothing runs on a UI thread.
+- **Workers, each for one piece of work that blocks:** a picture's drawing (the screen, the whole conversation), the
+  status report (📊), the windows' census for a new session's window step, a side question (`/btw`, two at once), and
+  the cog's channel list (a thread of the cog's own). Each is detached and holds the service weakly or by a shared
+  pointer; a stop joins only the three threads above.
 - Every entry point is no-throw; every `catch` logs (Rule #18). `Stop` aborts the requests in flight.
-- The state file is replaced only through `WriteStateDocument` (Rule #16).
+- The state is the row store of §15.11: a save is durable, and a store that cannot be used is set aside with its
+  bytes or waited for, never written over (Rule #16).
+- A bearer token goes to `graph.microsoft.com` only (§4.1). The app's refresh token is in Windows Credential Manager.
+  The log never holds a token or a device code. The lines about a note, a side question and the channel list carry
+  sizes and counts: never the note's text, the question, its answer, or a team's or a channel's name.
 
 ## 13. Milestones
 
@@ -601,6 +654,8 @@ action in Teams, or the connector's start:
 | M7 | The cog's TEAMS section — built: the Messaging tab's TEAMS CHANNEL (NO BOT) section (§10), with the channel id's decode in `TeamsConfigFrom` (§16, tested) | the owner's eyes |
 | M8 | CLAUDE.md, SETTINGS.md, LOGGING.md entries (written after M5; each later milestone updates them) | review |
 
+The second version's milestones, M9 to M16, are in §15.13. §15.15 says what each of them built.
+
 ## 14. Risks
 
 - **Polling** breaks Microsoft's polling rule; the owner accepted the risk (D-C6). The load is kept minimal (one small
@@ -613,9 +668,9 @@ action in Teams, or the connector's start:
 
 ## 15. v2 (2026-12-23): the audit, and the design that closes it
 
-> **Status: DESIGN, approved by the owner on 2026-12-23 (D-C17); built milestone by milestone (§15.13).** The shape of §0
-> stays. This section says what changes. A rule here that its milestone has not built yet is NOT in the code: until then
-> the code is what §2 to §12 describe.
+> **Status: BUILT (§15.13: M9 to M16), not compiled (D-C11).** The design was approved by the owner on 2026-12-23
+> (D-C17). The shape of §0 stays; this section holds the exact rules that the second version added, and §0 to §12 name
+> them where they apply.
 
 ### 15.1 What the audit found
 
@@ -685,7 +740,10 @@ rights. So every read first asks whose message it is, and the answer must not de
   - no lease, or the newest lease is its own → it is the holder (it posts a lease when there is none) and runs;
   - the newest lease names another install → it is **silent**: it posts nothing, reads no reply, and its tick does no
     thread work. The status line names the holder and the time its lease says, and **Take over** is offered.
-- **Take over** (`RequestTakeOver`, the cog's button) posts a new lease. The install then runs. The old holder sees the
+- **Take over** (`RequestTakeOver`, the cog's button) posts a new lease. The install then runs. The button acts only
+  while the service offers it (`TakeOverOffered` → `TakeOverIsOffered`, pure: the connector runs, and another install's
+  lease keeps it silent); in every other state the cog greys it, because a click would post a lease that the owner did
+  not mean. The old holder sees the
   legend's thread change at its next poll (60 s at most), reads the newer lease and goes silent.
 - **A silent install looks at the newest lease again every 5 minutes** (one read). So it works again by itself when the
   lease that silenced it is gone: a lease reply that the owner deletes in Teams does not count, and the lease before it
@@ -720,8 +778,22 @@ rights. So every read first asks whose message it is, and the answer must not de
 - The member list cannot be read with these tokens (`/members` and `/allMembers` answered 403 for the Azure CLI's token
   on 2026-12-23). So the cog asks once, as a check box the connector needs before it starts
   (`teamsSoleMemberConfirmed`): "I am the only member of this channel."
-- **The cog lists the owner's teams and channels** (`GET /me/joinedTeams`, `GET /teams/{id}/channels`: measured 200 with
-  the Azure CLI's token) with each channel's kind, so the two ids need no typing. A typed id still works.
+- **The cog lists the owner's teams and channels** with each channel's kind, so the two ids need no typing; a typed id
+  still works. As built (M16, `TeamsService::ListChannels`, section 29 of `TeamsModels.h`):
+  - **The requests:** `GET /v1.0/me/joinedTeams?$select=id,displayName` (`JoinedTeamsPath`), then per team `GET
+    /v1.0/teams/{id}/channels?$select=id,displayName,membershipType` (`TeamChannelsPath`); a list's
+    `@odata.nextLink` is followed for 5 pages at most. The first two were measured to answer 200 for the Azure CLI's
+    token (§15.14); the `$select` on the channels' list is open check O19.
+  - **Who asks:** the sources that the SAVED settings name, the router's first choice for `GraphOp::ReadMeta` first; a
+    source that is refused is left out and the next one is asked, as for the channel's kind. The Azure CLI's token
+    comes from a background run of `az`, so the list waits up to 35 s for it (6 s when the CLI's last run failed).
+  - **Bounds:** at most 60 teams are asked for their channels (`kChannelListMaxTeams`); the teams beyond that, and a
+    team whose channels are refused, are counted as left out and said under the list.
+  - **The order** (`SortChannelChoices`): the private channels first, then the ones whose kind Graph did not name,
+    the standard ones, the shared ones; inside a kind by the team's name, then the channel's, without case.
+  - **It works while the connector does not run** (no channel is set yet — the case the list is for): the call then
+    uses a client of its own. It blocks, so the cog runs it on a worker thread. It posts nothing, reads no message,
+    and logs counts only: a team's or a channel's name is the owner's own data.
 
 ### 15.5 Graph's clock
 
@@ -881,6 +953,15 @@ moment where that is too much. The last gates are the functions that hand words 
   not edited any more. Each is told once per loss, and its end is told once. A loss is one only for a capability that
   WORKED in this channel before (a first start that waits for its sign-in lost nothing), and only after 2 minutes (a
   token's renewal looks the same for a moment): `DecideCapabilityNotice`.
+  - **The notification on the PC** (M16; `_pcNoticeStep`, `SetPcNotifier`): one Windows notification per loss of the
+    READER — "Agentmaster cannot read your Teams replies", and what to do (`ReadLostPcTitle`, `ReadLostPcText`) —
+    shown by the app layer (`TerminalPage.AgentEngine.cpp`: a plain notification of no session; a click only brings
+    the app forward). It follows the same rule as the channel's notice (a capability that worked here, after the
+    2 minutes, once), with a mark of its own in the store (`ChannelState::toldReadLostAtPc`): it needs no legend and
+    no token that still posts, so it also tells a loss that the channel's notice cannot. The loss's end shows nothing
+    at the PC (it is the owner's own act there) and clears the mark. With the app's notifications switched off
+    (`notificationsEnabled`), or with no notifier, nothing is shown and nothing is marked: the loss is told when a
+    way comes. A lost editor is told in the channel only.
 - The log line of a sign-in shows the USER code (the short code the owner types). The device code and the tokens are
   never logged (§4.1 says "a device code" for both; this is the exact rule).
 - One pacer for every write stays (1.2 s). Whether replies, edits and reactions have separate budgets is open check O12.
@@ -1106,7 +1187,7 @@ moment where that is too much. The last gates are the functions that hand words 
 | M13 | Questions; the raw ↩️; the approval alert with the screen (§15.12, §15.9) | yes (§15.15; not compiled: D-C11) | the harness; a live question |
 | M14 | A new session's three steps, the defaults, `/defaults`, the refusals; Search picks by emoji (§15.12) | yes (§15.15; not compiled: D-C11) | the harness; a live post |
 | M15 | The hold, the restart plan, `/retitle`, `/note`, `/btw`, `/queue`, ⚡ and ⏫, an edited or deleted waiting reply (§15.12, §15.9) | yes, in two parts (§15.15; not compiled: D-C11): the waiting reply, the queue's emoji and the check before a send; the hold, the restart plan, the note, `/retitle`, `/btw` | the harness; O11, O17, O18 |
-| M16 | The cog: the channel list, the holder and Take over, the new settings (the check box of `teamsSoleMemberConfirmed` among them); the PC's notification of a lost reader (§15.10); this document rewritten as built; SETTINGS.md, LOGGING.md, CLAUDE.md | no | the owner's eyes |
+| M16 | The cog: the channel list, the holder and Take over, the new settings (the check box of `teamsSoleMemberConfirmed` among them); the PC's notification of a lost reader (§15.10); this document rewritten as built; SETTINGS.md, LOGGING.md, CLAUDE.md | yes (§15.15; not compiled: D-C11) | the owner's eyes; the harness for the list and the notice; O19 |
 
 ### 15.14 Measured on 2026-12-23
 
@@ -1617,3 +1698,46 @@ moment where that is too much. The last gates are the functions that hand words 
   thread, and ▶️ on that notice starts it. A session whose turn died on an API error shows on its card when it restarts
   by itself; 🔁 restarts it now, ✋ stops that. The card shows the session's note, and `/note` reads and writes it.
   `/retitle` asks AI for a new title. `/btw <question>` asks a side question while the session works.
+
+**M16: the cog's last controls, the channel list, Take over's offer, the PC's notification, this document as built (2026-12-24; not compiled, D-C11).**
+
+- **The rules are pure** (`TeamsModels.h`, section 29): the two list requests (`JoinedTeamsPath`, `TeamChannelsPath`),
+  their readers (`ParseJoinedTeams`, `ParseTeamChannels`), the list's order (`SortChannelChoices`), a channel's line
+  (`ChannelChoiceLabel`), the line under the list (`ChannelListSummary`), when Take over is offered
+  (`TakeOverIsOffered`), and the notification's two texts. `ChannelState` gained `toldReadLostAtPc`.
+- **The service** (`TeamsService`): three public calls — `ListChannels` (it blocks: a worker thread's call),
+  `TakeOverOffered`, `SetPcNotifier` — and one step of the tick, `_pcNoticeStep`, right after `_capabilityStep`, which
+  keeps the loss's clock. `Apply` reads the app's switch for notifications.
+- **The app layer:** the cog's TEAMS section (`AgentManagerContent.Settings.cpp`) gained Find my channels with its
+  list and its line, the check box of `teamsSoleMemberConfirmed`, the switch of `teamsAllowSharedChannel`, the list of
+  `teamsInbound`, and Take over (§10). The cog's header holds no type of the connector: the list comes back to the UI
+  thread as plain strings. `TerminalPage.AgentEngine.cpp` sets the PC's notifier once per process
+  (`_ShowAgentmasterPlainToast`: it runs on the connector's tick thread, so it enters the multithreaded apartment for
+  the call and leaves it again).
+- **Found on the way:**
+  - The channel's notice of a lost reader needs a legend and a token that still posts. With neither — a channel whose
+    legend was not posted yet, or an install whose only token was the lost one — the loss was told nowhere but in the
+    cog's status line. The PC's notification has a mark of its own and needs neither.
+  - A Take over button that is always enabled would post a lease at an install that holds the channel already, or
+    start nothing at a stopped one and leave the wish for the next start. `_start` drops such a wish; the button is
+    enabled only while there is something to take.
+  - The list must work before a channel is set, when the connector does not run and has no client: `ListChannels`
+    makes one for the call.
+  - The Azure CLI's state words are those of its LAST run. A list that stopped at "run az login" right after the owner
+    ran it would say so for a minute. The list waits a few seconds for the new run's answer before it reports a failure.
+- **The harness.** The stand-in channel got the owner's teams and their channels (`AddTeam`, `AddTeamChannel`,
+  `SetTeamsStatus`, `SetTeamChannelsStatus`); the peer's tick runs the new step, and `SetPcNotifications` sets the
+  app's switch. `tests_teams.cpp`: `TestTeamsChannelListAndPcNotice`, and the state's new mark in the round trip.
+  `tests_teams_service.cpp`: scenarios 50 (the channel list: no team, two teams in the list's order, a refused team,
+  more teams than the list asks for, a refused list, a sign-in with no permission) and 51 (the PC's notification:
+  after the grace, once per loss, again for a new loss, not with the app's notifications off, also with nothing that
+  posts).
+- **Not checked by the harness:** the cog's controls and the Windows notification are app-layer code (WinRT), which no
+  harness reaches: they are the owner's eyes' to check (TEAMS.md §15.2, O19).
+- **This document:** §0 to §12 now describe the connector as built — the state store (§5), the poll and what a changed
+  thread does (§7.1, §7.2), the age rule (§7.4), a reply (§7.5), the emoji's age (§8), which posts open a session
+  (§9.1), the settings and the cog (§10), the files (§11), the threads (§12) — and name §15's rules where they apply.
+- **What the owner sees differently:** the two ids are picked from a list. The connector is started by a check box,
+  not by a line in `settings.json`. What Teams may do, and a channel that is not private, are set in the cog. Take
+  over is a button that is live only when another install holds the channel. When the sign-in that reads the channel
+  is lost, Windows shows one notification at the PC.
