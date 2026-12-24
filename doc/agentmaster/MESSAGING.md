@@ -826,7 +826,8 @@ Action tokens are single use and expire (2 h; reads 24 h).
 ### 7.6 Later: files, photos, voice
 
 A photo or file in a topic → saved under the session's folder (`.agentmaster\inbox\`) and referenced in
-the queued prompt as an `@` path; a voice note → a transcription connector.
+the queued prompt as an `@` path; a voice note → a transcription connector. *(Voice: built on 2026-10-27, §21.43. Files: built on
+2026-12-24, §21.68 — the copies are temporary and go to `%TEMP%`, the user's pick, not into the session's folder.)*
 
 ## 8. The Fleet Control API (engine)
 
@@ -6938,12 +6939,14 @@ The design, the FluidVoice study, the POC and its measurements: [`VOICE.md`](VOI
   by `_handleTopicMessage` like a typed message: a queued prompt whose reactions go on the
   NOTE, or the answer of an open question card (§21.30), or the backlog question of D2 for a note sent while Agentmaster was
   closed — judged when the note ARRIVED (`am_voice_live`), so a slow transcription never makes a live note backlog. A caption
-  typed under the recording follows the transcript.
+  typed under the recording follows the transcript. *(Since 2026-12-24, §21.68, an audio FILE with a caption is no note: it goes to
+  Claude as a file, its caption the prompt. A voice note or a round video with a caption stays a note.)*
 * **Order:** a message of the same thread that arrives while a note is being transcribed WAITS behind it in the thread's
   lane (`_voiceLanes`; an edit replaces the held message) and is handed to `_handleMessage` again, in order, by the tick.
   *(2026-12-13, §21.65: a note whose transcript will be a prompt gets a SLOT in the queue at its arrival — its ticket, ⚡ Steer,
   🗑 Delete and ⏫ Move Up at once — and holds no lane: the messages after it are queued behind its slot at once. The lane is left
   for the notes that may not be a prompt: a backlog note, one sent while a question card or a note prompt is open, a Search note.)*
+  *(2026-12-24, §21.68: and for a note sent while a FILE of its topic comes in or waits for words: it is read after the file.)*
 * **In a NEW thread** (§21.17 / §21.25; 2026-10-28, in dev since 0.0.1.39 — production 0.8.0.1 still answers "this thread has no session"): a
   note goes where a typed message of its thread goes (`DecideVoiceNoteRoute`, `MessagingVoice.h`). Writing in "All" opens a
   thread with that very note: the thread's wizard HOLDS it (👀; the folder picker goes up with it), untranscribed until the
@@ -10236,6 +10239,161 @@ priority, a late answer recorded for the next conversation, …), each made it f
 3. A session at work: its card changes at the turn's start and end and when the context moved by 25K. At rest it shows the exact size.
 4. Type in a tab for a minute: its card does not change. Stop for half a minute: it quotes the draft.
 5. ⚙️ Session, then ◀ Back, quickly: the card ends on its main buttons, and both taps stop spinning.
+
+### 21.68 📎 Files: a file dropped in a topic goes to Claude, its caption the prompt (2026-12-24; NOT BUILT — the next build must purge: `MessagingModels.h`'s `MessagingState` and `Messaging.h`'s `MessagingService` gained members)
+
+> The user's request (2026-12-24): "I need you to support file dropping into [Telegram]. And so this way we can actually drop a
+> file with the caption, where the caption is the prompt. I need you to design this and implement it and make it work."
+
+Before, a photo or a document in a topic was answered "Files and photos are not taken yet".
+
+#### 21.68.1 The decisions
+
+The user's picks (2026-12-24):
+
+1. **A file without a caption waits for their words.** The bot says the file is in, and the next message there, typed or spoken,
+   becomes its prompt. ▶ Send it alone and 🗑 Drop it stand under the bot's line. A command such as /queue passes by without using
+   the file up.
+2. **The copy on the PC is temporary.** "Telegram keeps them for us I think so we can download temporarily to TEMP with flag for
+   temporary after restart delete." Read as: once WINDOWS has restarted. A restart of Agentmaster must not delete them, because the
+   prompts that name them are still in the queue then.
+
+Decided without asking, each a rule in one place:
+
+- An **album** is one prompt with all its files. Its message is the one that has the caption.
+- An **audio file with a caption** is a file. One without a caption stays a recording to transcribe (§21.43).
+- A **caption that is a command** is read like a typed one, before anything is downloaded: `/steer …` sends the file into the running
+  turn, a Claude Code command (a skill) takes the file along, and one of the bot's own (`/rename`, `/note`, …), `/add-dir` or a
+  command that is refused when typed gets an answer and no file is taken.
+- An album some of which could not be taken **asks** before it goes without the rest.
+
+#### 21.68.2 What Claude Code does with a file named in a prompt
+
+Measured on Claude Code 2.1.355: the real terminal interface in a pseudo-console, a stand-in for the Messages API, the text pasted the
+way Agentmaster pastes it.
+
+| form | what happens |
+|---|---|
+| `@"C:\…\invoice.pdf"` in the prompt | the box shows it as typed, the hook and the transcript report it unchanged, and no popup takes the Enter |
+| … a picture | reaches the model as a picture in the same request |
+| … a text or csv file | reaches it as its text |
+| … a pdf, docx, zip, mp4, a huge log | reaches it as the path; the model opens it with its tools |
+| … outside the session's folder, or in a session that asks for permissions | the same, with no question |
+| … behind a slash command, a line break between | the command runs, and the file is attached |
+| … sent into a running turn | the path alone; the model opens it |
+| a bare picture path on a line of its own | ✗ claude takes it for a dropped picture and rewrites the box to `[Image #1] …`: the verified delivery (DELIVERY.md) refuses a box that is not its prompt |
+| one file per line | ✗ more than two line breaks collapse the paste to `[Pasted text #1 …]`, as more than 800 characters do |
+| a file name in Hebrew | ✗ the box is read back in visual order, so the delivery refuses it (the flow catalog's PQR-K9) |
+
+So the prompt is the caption, ONE line break, and every file on ONE line: `Book this invoice⏎@"…\18391-invoice.pdf" @"…\18392.jpg"`. Ten
+pictures and a short caption are 640 characters. Agentmaster's own box reader and fill check verified eight such screens, 62 to 120
+columns wide.
+
+#### 21.68.3 The way of one message
+
+1. **It arrives** (`_dropTake`, asked before the voice notes' step in `_handleMessage`). The caption is read (`ReadDropCaption`), so what
+   no file can go with is answered now. 👀 goes on the message. The file takes a place in its topic's LANE (§21.43), so whatever the user
+   sends next waits behind it and the session gets both in order. The message is written down (`pendingDrops`), so a stop does not lose it.
+2. **It is downloaded** on a thread of its own (`_dropLoop`: `getFile`, then the bytes; three tries at most, and a refusal is not tried
+   again). An album stays open until no item came for 1.5 s: Telegram sends one message per file and no count.
+3. **It is read** (`_dropDeliver`, the tick) as the text it stands for, through `_handleTopicMessage`: a queued prompt with its ticket and
+   reactions, a `/steer`, the answer of an open question card, the backlog question for one sent while Agentmaster was closed. Three
+   readings no file can be are skipped: the session's note (§21.59), a side question (§21.56) and the ❌ / ➕ gestures (§21.57.7).
+4. **Without a caption it waits** (`waitingDrops`): "📎 **logo.png** is in. Your next message here goes with it." Several files wait
+   together, and a captioned one takes the waiting ones along. The next plain message or `/steer` takes them (`_joinWaitingDrop`), the
+   line goes, and the message is the prompt.
+
+**A voice note sent after a file** gets no slot in the queue (§21.65) while the file comes in or waits: with one it would be ahead of the
+file, and a message typed after it could take the file instead (`VoiceSlotVerdict::FileWaits`).
+
+**Edits.** A caption changed while the file comes in, or while its prompt waits in the queue, replaces the words and keeps the file. A
+caption added to a file that waits is its prompt. Another file put into the message is refused.
+
+**A new thread** holds a file like any message, and downloads it once its session is up. In the main view a file opens a new session's
+thread, named after its caption; an album is gathered first, or each of its files would open one.
+
+**The topic of a waiting file stays.** An idle session's topic leaves the list after the idle grace; not while a file waits there or
+comes in (`_dropHoldsTopicLocked`), and the card then names no time. A topic made again (/recreate) gets its waiting files with a new
+line. A closed session's go with its topic.
+
+**On the PC** the prompt shows the path. In Telegram every text shows the file by its name (`DropTextForDisplay`): the ticket, /queue, the
+card, the "👤 You" line, a merge's preview.
+
+#### 21.68.4 What is not taken
+
+| what | the answer |
+|---|---|
+| a file over 20 MB (the Bot API's limit for bots) | "it is 48 MB, and Telegram lets a bot download 20 MB at most", when it arrives |
+| a file in the 🔎 Search or the 🎤 voice2text topic, in a closed session's topic, in a topic being made again | why, and where to send it |
+| a download that failed three times, or a file Telegram does not give | "📎 Not taken — invoice.pdf: …" |
+| some files of an album | "📎 Not taken — …", then what is in: "Your prompt waits: send it without the rest?" with ▶ Send without the rest and 🗑 Drop them |
+
+#### 21.68.5 The copies
+
+- `%TEMP%\agentmaster\<4 hex>\<message id>-<name>.<ext>`: a folder per profile, since the message ids of two bots are counted apart.
+- **Why TEMP works:** a packaged app's writes to `%LOCALAPPDATA%` are redirected into its package, where claude.exe would not find them.
+  Writes to `%TEMP%` are not (measured with the package's identity, against a control in `%LOCALAPPDATA%`).
+- **The name** is plain ASCII (`SafeDropFileName`): Hebrew would make the delivery impossible, and a shell's signs (`$`, `` ` ``, `&`, `;`)
+  could run as a command once Claude quotes the path in a shell line — the name may come with someone else's file. What has no ASCII
+  letter is the id alone.
+- They are written whole or not at all (a `.part` file, then a rename) and carry Windows' temporary flag.
+- **Deleted** at the bot's first start after Windows restarted (`_dropSweepCopies`), and at once by 🗑 Drop it.
+- **Fetched again** when a prompt is about to go and its copy is gone (`_dropFetchMissing`, in the check before a send, §21.57.6): the
+  bot remembers the newest 80 files by Telegram's own id. One that cannot be fetched is told in the topic, and the prompt goes.
+
+#### 21.68.6 The code
+
+- `MessagingDrop.h` (pure): which messages carry a file, the route of a thread, the names, the mentions, the records and their JSON, the
+  texts. `ReadDropCaption` is in `MessagingModels.h`, beside the command parser it needs.
+- `Messaging.Drop.cpp`: the service's half. Its batches live under the voice lanes' lock, its records in `MessagingState` (`waitingDrops`,
+  `dropFiles`, `pendingDrops`).
+- `TelegramApi::DownloadFile` ends with a stop now, and takes only a whole file: a body shorter than the server said is a failure. The
+  voice notes gain both.
+
+#### 21.68.7 Logs
+
+hooks.log:
+- `[msg] <id8> file message N is taken (invoice.pdf, 288 KB, caption 17 chars)`, `… joins its album (…)`, `[msg] file message N downloaded
+  (288 KB, 640 ms)` or `… not taken: <why>`.
+- `[nav] remote telegram file <id8> -> read | waits | joined | sent alone | dropped | failed | refused`.
+- `[msg] <id8> file message N is taken again: the last stop cut its download off`, `[msg] <id8> the temporary copy of … was gone before its
+  prompt went; downloaded again`, `[msg] files: N temporary copies from before the PC's restart deleted`.
+- `[msg] the idle topic of <id8> waits: a file the user sent there waits for their words`.
+
+#### 21.68.8 Tests
+
+- `TestMessagingDrop` (94 checks, the pure half) and `TestMessagingDropService` (78, the real service without threads or a network):
+  `tests/tests_messaging_drop.cpp`. Ten breaks, one at a time in a private copy (an idle topic deleted under its file, a note ahead of its
+  file, a `$` kept in a name, …), each made them fail.
+- The service tests found three faults of the first version: an edit during the download was swallowed, a file behind another one was
+  downloaded only in its turn (and lost by a stop), and a file sent right after a start was taken twice.
+- End to end, outside the repository: the real service with its threads, the real scheduler and the real HTTP client against a Bot API
+  server on 127.0.0.1, from `getUpdates` to the text typed into the tab. 25 checks: the copy equals the file byte for byte, a download that
+  broke off half way, an album while a turn runs, a copy that vanished, 🗑, a stop in the middle of a download and the start after it.
+
+#### 21.68.9 Limits and open
+
+- A caption in Hebrew or Arabic is not delivered: no right-to-left prompt is (PQR-K9). It is not the file's doing.
+- A caption of three or more lines, or a prompt over 800 characters, is collapsed by Claude Code, which hands it back in
+  `<pasted_content>` tags since 2.1.354. The delivery checks have to know them, or a prompt that arrived is reported as not delivered:
+  DELIVERY.md §21.
+- Deleting ONE picture of an album in Telegram changes nothing; deleting the message with the caption takes the prompt out, as for any
+  message (§21.57.6).
+- A `/steer` album that waits for an OK goes into the queue when it is given, not into the running turn.
+- Never run against Telegram itself yet: the checks below.
+
+**Check after the build** (dev, the dev bot):
+1. A photo with a caption in a session's topic: 👀, then ✍ on it; the tab gets the caption and `@"…\agentmaster\….jpg"`, and Claude
+   describes the picture.
+2. A PDF without a caption: "📎 … is in. Your next message here goes with it." Send /queue: the line stays. Send words: they go with the
+   file and the line goes. Again, and speak a voice note instead of typing.
+3. Three photos as an album with one caption: one prompt, three files. Then three without a caption, and ▶ Send them alone.
+4. A file while a turn runs: its ticket names it ("📎 invoice.pdf"). Edit the caption: the PC's Prompt Queue shows the new words and the
+   same path.
+5. A file over 20 MB: refused at once.
+6. A photo with a caption in "All" (Android): a new thread opens with the folder picker, and the new session's first prompt has the photo.
+7. Restart Windows with a file's prompt still waiting: the copy is gone from `%TEMP%\agentmaster`, and comes back when the prompt goes
+   (hooks.log names it).
 
 ## 22. Folder groups — the topics grouped by working folder (2026-10-17; discovery, DESIGN ONLY, nothing built)
 

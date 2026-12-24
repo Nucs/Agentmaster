@@ -3219,8 +3219,9 @@ namespace Agentmaster::Msg
         /// <param name="holdMessage">True: the message's WORDS open the thread — it is named after them (NewThreadNameForMessage),
         /// and holds them as the session's first prompt, remembered as moved (their edits go there, and no reply inside the thread
         /// quotes them). False: /newsession — the thread is named kNewSessionThreadName and holds nothing.</param>
+        /// <param name="more">§21.68: the rest of an album `msg` opens, held behind it in the same thread.</param>
         /// <exception cref="std::bad_alloc">If the outbox item cannot be allocated.</exception>
-        void _openNewSessionThread(const std::wstring& args, const json::Value& msg, int64_t fromThread, bool holdMessage);
+        void _openNewSessionThread(const std::wstring& args, const json::Value& msg, int64_t fromThread, bool holdMessage, const std::vector<json::Value>& more = {});
         /// <summary>
         /// §21.48, a worker started by _openNewSessionThread's answer: what a thread the service just opened starts with — the
         /// message it holds (_holdForNewThread on a copy that names the thread and carries kNewThreadMovedKey: the 👀, the picker
@@ -3229,8 +3230,9 @@ namespace Agentmaster::Msg
         /// <param name="threadId">The thread Telegram made.</param>
         /// <param name="args">/newsession's arguments ("" = none).</param>
         /// <param name="held">The main-view message the thread takes (a Null value = none).</param>
+        /// <param name="more">§21.68: the rest of an album `held` opens, held behind it.</param>
         /// <exception cref="std::bad_alloc">If a copy or a send cannot be allocated (the worker logs it, Rule #18).</exception>
-        void _startOpenedNewThread(int64_t threadId, const std::wstring& args, const json::Value& held);
+        void _startOpenedNewThread(int64_t threadId, const std::wstring& args, const json::Value& held, const std::vector<json::Value>& more = {});
         /// <summary>
         /// §21.48: /newsession in a thread no session owns — the WIZARD itself, never a message held for the session (before, it was
         /// held like words and replayed at the bind as the new topic's own /newsession, which opened a SECOND session). A bare one
@@ -3471,9 +3473,38 @@ namespace Agentmaster::Msg
             std::wstring kind; // "voice" | "audio" | "video_note"
         };
 
-        /// <summary>One item of a thread's lane: a voice note (pending until its transcript is in) or a message held behind one.</summary>
+        /// <summary>§21.68: one file of a batch being taken (DropBatch::items).</summary>
+        struct DropItem
+        {
+            DropFile file; // its ids, its name and the copy's path
+            int64_t size{ 0 }; // Telegram's size (0 = unknown)
+            bool settled{ false }; // downloaded or failed: nothing more to do
+            std::wstring why; // why it could not be taken ("" = it is in, or still to come)
+        };
+        /// <summary>
+        /// §21.68: the files of ONE message or album while they are downloaded. Shared by its lane item, the drop thread and an edit of its
+        /// caption, all under `_voiceMtx`; once `ready` only the tick has it.
+        /// </summary>
+        struct DropBatch
+        {
+            int64_t threadId{ 0 }; // its topic
+            std::wstring album; // media_group_id ("" = one message)
+            std::vector<DropItem> items; // in arrival order
+            std::wstring words; // the caption's words ("" = none yet)
+            bool steer{ false }; // the caption was "/steer …"
+            json::Value message; // the message that stands for the batch: the one with the words, else the first
+            int64_t closeAtMs{ 0 }; // an album takes more items until then (GetTickCount64; 0 = one message, closed at once)
+            int64_t quietMs{ 0 }; // how far each new item moves closeAtMs on
+            bool ready{ false }; // closed, and every file settled: the tick may deliver it
+        };
+
+        /// <summary>
+        /// One item of a thread's lane: a voice note (pending until its transcript is in), dropped files (`drop`: pending until they are
+        /// downloaded, §21.68), or a message held behind one.
+        /// </summary>
         struct VoiceLaneItem
         {
+            std::shared_ptr<DropBatch> drop; // §21.68: the files this item waits for (null for a voice note and a held message)
             uint64_t seq{ 0 };
             bool isVoice{ false };
             bool done{ false }; // a voice item's transcript (or failure) is in
@@ -3519,7 +3550,24 @@ namespace Agentmaster::Msg
         // ones still pending and takes their slots out of the queues.
         std::deque<VoiceLaneItem> _voiceSlots;
 
+        // ----- §21.68: dropped files. Under `_voiceMtx` like the lanes they sit in, and stopped by `_voiceStopping` with the voice thread. -----
+        std::condition_variable _dropCv; // wakes the drop thread: a file to download, an item for an album, or the stop
+        std::thread _dropThread;
+        std::deque<std::shared_ptr<DropBatch>> _dropBatches; // the batches not ready yet, in arrival order
+        std::deque<std::wstring> _dropRefusedAlbums; // albums refused under their first item: the rest is taken without a word (the newest 20)
+        /// <summary>An album sent in the main view, gathered until it is quiet: then ONE thread is opened for all of it.</summary>
+        struct MainViewAlbum
+        {
+            std::wstring album; // its media_group_id
+            std::vector<json::Value> messages; // its messages, in order
+            int64_t closeAtMs{ 0 }; // when it is complete (GetTickCount64)
+        };
+        std::vector<MainViewAlbum> _dropMainAlbums;
+        // Tick thread only: nothing is left of the files whose download the last stop cut off (_dropResume).
+        bool _dropResumed{ false };
+
         mutable std::mutex _mtx; // guards everything below not marked atomic; never held across a network call
+        uint64_t _dropSerial{ 0 }; // §21.68: the last WaitingDrop::serial given
         std::condition_variable _tickCv;
         std::condition_variable _sendCv;
         std::atomic<bool> _stop{ false };
@@ -4627,6 +4675,161 @@ namespace Agentmaster::Msg
         /// <param name="threadId">The note's thread.</param>
         /// <param name="item">The done item.</param>
         void _voiceDeliverSlot(int64_t threadId, VoiceLaneItem& item) noexcept;
+
+        // ----- §21.68: FILES dropped in a topic (Messaging.Drop.cpp; the pure half: MessagingDrop.h) -----
+        //
+        // A document, a photo, a video or a captioned audio file is DOWNLOADED on the drop thread into %TEMP%, then read as the TEXT it
+        // stands for: its caption with an @-mention of the copy (_handleTopicMessage: a queued prompt, a /steer, an open question card's
+        // answer, a backlog question). While it is downloaded it sits in its topic's LANE like a voice note without a slot (§21.43), so a
+        // message sent after it waits behind it and the session gets both in order. A file without a caption WAITS for the user's next
+        // plain message (MessagingState::waitingDrops). Lock order: the batches live under `_voiceMtx` (a leaf), the records under `_mtx`.
+
+        /// <summary>
+        /// _dropTake's first step: an item of an ALBUM (messages that share a media_group_id) whose first item is being taken joins that
+        /// batch, so an album is ONE prompt.
+        /// </summary>
+        /// <param name="msg">The Telegram message.</param>
+        /// <param name="file">Its file.</param>
+        /// <param name="threadId">Its thread.</param>
+        /// <returns>True when it was taken: it joined, or its album was refused as a whole (answered once, under its first item).</returns>
+        /// <exception cref="std::bad_alloc">If the item or a log line cannot be allocated.</exception>
+        bool _dropJoinAlbum(const json::Value& msg, const DroppedFile& file, int64_t threadId);
+        /// <summary>
+        /// _handleMessage, for every message of the owner: takes a dropped FILE where a typed message of its thread would go
+        /// (DecideDropRoute): downloaded now, held by a new thread's wizard or bind, opening a new session's thread from the main view, or
+        /// refused. The caption is read FIRST (ReadDropCaption), so a caption no file can go with is refused before any download. ⚠ Asked
+        /// BEFORE _voiceTake, which holds any other message behind whatever its thread's lane still waits for. Poll thread; also the tick
+        /// thread, for a hand-over and the files a stop left behind.
+        /// </summary>
+        /// <param name="msg">The Telegram message.</param>
+        /// <param name="sessionId">The session whose topic the thread is ("" = none).</param>
+        /// <param name="threadId">The message's thread (0 = the main view).</param>
+        /// <param name="bindHandingOver">The thread's new-thread bind still hands its messages over (§21.17).</param>
+        /// <param name="edited">The update is an edit: see _dropEdited.</param>
+        /// <param name="heldByNewThread">A new thread held it until its session came up: never a backlog question, and a longer wait for the
+        /// rest of its album (kDropHeldAlbumQuietMs).</param>
+        /// <returns>True when the message was taken or answered. False for a message without a file — and for an edit whose new caption
+        /// the caller reads like any edited message (the queued prompt, or "already sent").</returns>
+        /// <exception cref="std::bad_alloc">If the batch, a reply or a log line cannot be allocated.</exception>
+        bool _dropTake(const json::Value& msg, const std::wstring& sessionId, int64_t threadId, bool bindHandingOver, bool edited, bool heldByNewThread = false);
+        /// <summary>
+        /// An EDIT of a file's message: another file in it is answered (an edit cannot change a file that is here); a new caption becomes
+        /// the words of a file still being downloaded, or — when the file WAITS for words — the prompt itself, sent on now. One that waits
+        /// for an OK (a file sent with it could not be taken) gets the new words and goes on waiting.
+        /// </summary>
+        /// <param name="msg">The edited message.</param>
+        /// <param name="file">Its file.</param>
+        /// <param name="sessionId">The topic's session.</param>
+        /// <param name="threadId">The topic.</param>
+        /// <returns>True when the edit is done with; false when the caption still has to be read as an edit of a queued prompt.</returns>
+        /// <exception cref="std::bad_alloc">If a reply cannot be allocated.</exception>
+        bool _dropEdited(const json::Value& msg, const DroppedFile& file, const std::wstring& sessionId, int64_t threadId);
+        /// <summary>A file sent in the chat's main view: it opens a new session's thread that holds it; an album is gathered first, or each of its files would open one.</summary>
+        /// <param name="msg">The Telegram message.</param>
+        /// <exception cref="std::bad_alloc">If the message cannot be kept.</exception>
+        void _dropInMainView(const json::Value& msg);
+        /// <summary>The drop thread: clears the copies of before the PC's start, then downloads one file at a time and closes each album after its quiet time.</summary>
+        void _dropLoop() noexcept;
+        /// <summary>
+        /// Downloads one file (getFile, then the bytes) with a few tries: a dropped connection, a 5xx or a short 429 is tried again, a
+        /// refusal is not. Never takes the chat's paced call slot: getFile sends nothing to the chat. Drop thread, or a send's check.
+        /// </summary>
+        /// <param name="fileId">Telegram's file_id.</param>
+        /// <param name="tries">How often at most.</param>
+        /// <param name="bytes">Receives the file.</param>
+        /// <returns>Why it failed ("" = it is in): no markup, no full stop.</returns>
+        std::wstring _dropFetch(const std::wstring& fileId, int tries, std::string& bytes) noexcept;
+        /// <summary>
+        /// Deletes the temporary copies written before Windows last started (the user's "after restart delete"). One a prompt still waits
+        /// with is no exception: it is fetched again when that prompt goes (_dropFetchMissing). Drop thread, once per bot start.
+        /// </summary>
+        void _dropSweepCopies() noexcept;
+        /// <summary>Tick: one lane's downloaded batch: read as its text, put among the waiting files, or its failure answered.</summary>
+        /// <param name="threadId">Its topic.</param>
+        /// <param name="item">The lane item (VoiceLaneItem::drop is set and ready).</param>
+        void _dropDeliver(int64_t threadId, VoiceLaneItem& item) noexcept;
+        /// <summary>
+        /// After a start, until nothing of it is left (_dropResumed): the files whose download the last stop cut off are taken again, each
+        /// as soon as its session has its tab back — every session reads closed until its window is restored. Tick thread.
+        /// </summary>
+        /// <exception cref="std::bad_alloc">If a record or a batch cannot be allocated; the tick's catch logs it, and the next tick goes on.</exception>
+        void _dropResume();
+        /// <summary>
+        /// Every tick, last: the files a stop cut off (_dropResume); an album of the main view opens its thread; files whose topic was made
+        /// again follow it; and the waiting files' notices are posted (one per topic, below the newest file). Tick thread.
+        /// </summary>
+        void _dropTick() noexcept;
+        /// <summary>
+        /// Adds a message's file to a batch: a file over the bots' limit settles at once with its reason, a caption gives the batch its
+        /// words, and an album stays open for its quiet time again. Under `_voiceMtx`.
+        /// </summary>
+        /// <param name="b">The batch.</param>
+        /// <param name="msg">The message.</param>
+        /// <param name="f">Its file.</param>
+        /// <param name="path">Where its copy goes (_dropPathFor, asked before the lock).</param>
+        /// <exception cref="std::bad_alloc">If the item cannot be allocated.</exception>
+        static void _dropAddLocked(DropBatch& b, const json::Value& msg, const DroppedFile& f, std::wstring path);
+        /// <summary>
+        /// Records a message whose file is about to be downloaded, so the next start takes it again if a stop comes first. ⚠ BEFORE the
+        /// drop thread can see its batch: recorded after it, a message already delivered could be sent a second time at the next start.
+        /// </summary>
+        /// <param name="threadId">Its topic.</param>
+        /// <param name="msg">The Telegram message.</param>
+        /// <exception cref="std::bad_alloc">If the record cannot be allocated.</exception>
+        void _dropNotePending(int64_t threadId, const json::Value& msg);
+        /// <summary>Forgets those records: the files are in (or could not be taken), or the message joined no batch after all.</summary>
+        /// <param name="messageIds">The messages.</param>
+        void _dropForgetPending(const std::vector<int64_t>& messageIds);
+        /// <summary>Where a file's temporary copy goes: %TEMP%\agentmaster\&lt;this profile's tag&gt;\&lt;SafeDropFileName&gt;.</summary>
+        /// <param name="messageId">The message that carried it.</param>
+        /// <param name="f">The file.</param>
+        /// <returns>The path.</returns>
+        /// <exception cref="std::bad_alloc">If the path cannot be allocated.</exception>
+        std::wstring _dropPathFor(int64_t messageId, const DroppedFile& f) const;
+        /// <summary>
+        /// Does a file keep this topic in the list — one that waits there for the user's words, or is still being downloaded? Such a topic
+        /// never leaves as idle (_deleteTopic), however long the user takes: the file, and the notice that says it is in, would go with it.
+        /// Under `_mtx`.
+        /// </summary>
+        /// <param name="threadId">The topic.</param>
+        /// <returns>True when it must stay.</returns>
+        bool _dropHoldsTopicLocked(int64_t threadId) const;
+        /// <summary>Takes a waiting files' notice out of the chat; one too old for a bot to delete (48 h) loses its buttons instead.</summary>
+        /// <param name="noticeId">The notice (0 or less: nothing to do — one still on its way is deleted by its own answer).</param>
+        /// <param name="postedMs">When it was posted.</param>
+        /// <exception cref="std::bad_alloc">If the call cannot be queued.</exception>
+        void _endDropNotice(int64_t noticeId, int64_t postedMs);
+        /// <summary>Takes the files that wait in a topic: the record goes, its notice leaves the chat, the 👀 come off.</summary>
+        /// <param name="threadId">The topic.</param>
+        /// <param name="wordless">Only files that wait for the user's WORDS: ones that came with their words wait for ▶, never for a message.</param>
+        /// <returns>The files, or nullopt when none (of that kind) wait.</returns>
+        /// <exception cref="std::bad_alloc">If a delete or an edit cannot be allocated.</exception>
+        std::optional<WaitingDrop> _takeWaitingDrop(int64_t threadId, bool wordless);
+        /// <summary>
+        /// The message that waiting files wait for: plain words, or a /steer. It takes them: their mentions follow its words. A command
+        /// passes by, so /queue or /status never uses the files up.
+        /// </summary>
+        /// <param name="text">The message's text.</param>
+        /// <param name="threadId">Its topic.</param>
+        /// <returns>The text with the files; nullopt when none wait or the message is not for them.</returns>
+        /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+        std::optional<std::wstring> _joinWaitingDrop(const std::wstring& text, int64_t threadId);
+        /// <summary>A tap on the waiting files' notice: ▶ queues them as a prompt of their own (with their words, when they have some), 🗑 forgets them and deletes the copies.</summary>
+        /// <param name="data">kDropCallbackSend or kDropCallbackForget.</param>
+        /// <param name="threadId">The topic the button sits in.</param>
+        /// <param name="messageId">The notice.</param>
+        /// <returns>The toast.</returns>
+        /// <exception cref="std::bad_alloc">If the prompt or the toast cannot be allocated.</exception>
+        std::wstring _onDropTap(const std::wstring& data, int64_t threadId, int64_t messageId);
+        /// <summary>
+        /// Just before a phone prompt is sent (_remotePreSendCheck): every dropped file it names whose copy is gone (a PC restart, a cleaned
+        /// TEMP) is downloaded again to the same place. One that cannot be is told in the topic; the prompt goes either way, as Claude says
+        /// what it could not open. Blocks for the download: the copy is nearly always there, and then this is one file check.
+        /// </summary>
+        /// <param name="sessionId">The session.</param>
+        /// <param name="prompt">The prompt about to go.</param>
+        /// <exception cref="std::bad_alloc">If a reply cannot be allocated.</exception>
+        void _dropFetchMissing(const std::wstring& sessionId, const QueuedPrompt& prompt);
 
         // ----- §21.66: the 🎤 VOICE2TEXT topic (Messaging.VoiceText.cpp; its pure half: MessagingVoiceText.h) -----
         // A dedicated topic like 🔎 Search: a voice note there comes back as TEXT (its words and nothing else, never cut: a copy of the

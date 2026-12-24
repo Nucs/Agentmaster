@@ -4,7 +4,8 @@
 // Agentmaster M5 — the harness's way INTO the real MessagingService: MessagingServiceTestPeer, the friend Messaging.h names. It does what
 // the bot's threads would — queue an item, take the one the send loop would send next, answer it as Telegram would — with no thread,
 // no clock to wait for and no network. A header of its own, because the service's tests are split over files (tests_messaging_cardedits.cpp:
-// the cards, MESSAGING.md §21.67; tests_voice_text.cpp: the voice2text topic, §21.66) and one program may define a class only once.
+// the cards, MESSAGING.md §21.67; tests_voice_text.cpp: the voice2text topic, §21.66; tests_messaging_drop.cpp: dropped files, §21.68)
+// and one program may define a class only once.
 
 #pragma once
 
@@ -276,6 +277,182 @@ namespace Agentmaster::Msg
         {
             std::lock_guard lk{ bot._mtx };
             bot._voiceTextPlainRetryAtMs = 0;
+        }
+
+        // ----- §21.68: dropped files -----
+
+        /// <summary>A message of the paired user's chat, as the poll thread reads it (_handleMessage).</summary>
+        /// <param name="bot">The service (paired by AddTopic).</param>
+        /// <param name="message">The message (from and chat included: the sender is checked first).</param>
+        /// <param name="edited">The update is an edit.</param>
+        static void Receive(MessagingService& bot, const json::Value& message, bool edited = false)
+        {
+            bot._handleMessage(message, edited);
+        }
+
+        /// <summary>
+        /// The drop thread's part for every file still to come: `download` stands in for Telegram and the disk, every album counts as
+        /// quiet, and the batches are handed to the tick. A file that is in is remembered as the real thread does.
+        /// </summary>
+        /// <param name="bot">The service.</param>
+        /// <param name="download">Called once per file: why it could not be taken ("" = it is in).</param>
+        static void SettleDrops(MessagingService& bot, const std::function<std::wstring(const DropFile&)>& download)
+        {
+            std::vector<DropFile> in;
+            {
+                std::lock_guard lk{ bot._voiceMtx };
+                for (const auto& batch : bot._dropBatches)
+                {
+                    for (auto& item : batch->items)
+                    {
+                        if (item.settled)
+                        {
+                            continue; // refused before any download (over the limit)
+                        }
+                        item.settled = true;
+                        item.why = download(item.file);
+                        if (item.why.empty())
+                        {
+                            in.push_back(item.file);
+                        }
+                    }
+                    batch->ready = true;
+                }
+                bot._dropBatches.clear();
+            }
+            std::lock_guard lk{ bot._mtx };
+            for (auto& file : in)
+            {
+                file.eyes = false;
+                RememberDropFile(bot._state.dropFiles, std::move(file));
+            }
+        }
+
+        /// <summary>The tick's two passes that read dropped files: the lanes (_voiceTick), then the notices and the rest (_dropTick).</summary>
+        /// <param name="bot">The service.</param>
+        static void DropTick(MessagingService& bot)
+        {
+            bot._voiceTick();
+            bot._dropTick();
+        }
+
+        /// <summary>A tap on the waiting files' notice.</summary>
+        /// <param name="bot">The service.</param>
+        /// <param name="data">kDropCallbackSend or kDropCallbackForget.</param>
+        /// <param name="threadId">The topic.</param>
+        /// <param name="messageId">The notice.</param>
+        /// <returns>The toast.</returns>
+        static std::wstring TapDrop(MessagingService& bot, std::wstring_view data, int64_t threadId, int64_t messageId)
+        {
+            return bot._onDropTap(std::wstring{ data }, threadId, messageId);
+        }
+
+        /// <summary>The bot's state, as it stands (what waits, what is being downloaded, what can be fetched again).</summary>
+        /// <param name="bot">The service.</param>
+        /// <returns>A copy.</returns>
+        static MessagingState State(MessagingService& bot)
+        {
+            std::lock_guard lk{ bot._mtx };
+            return bot._state;
+        }
+
+        /// <summary>Gives a new service another one's saved state and its paired user, as a start reads them.</summary>
+        /// <param name="bot">The new service.</param>
+        /// <param name="saved">Saved()'s document.</param>
+        /// <param name="holdOpen">The start-up hold is still on: the windows have not brought their tabs back.</param>
+        static void Restart(MessagingService& bot, const json::Value& saved, bool holdOpen)
+        {
+            bot._ownerId = 777;
+            bot._startedMs = 1; // another run than the one that saved it
+            bot._startupHoldOpen = holdOpen;
+            std::lock_guard lk{ bot._mtx };
+            bot._state = StateFromJson(saved).value_or(MessagingState{});
+        }
+
+        /// <summary>Ends the start-up hold.</summary>
+        /// <param name="bot">The service.</param>
+        static void EndStartupHold(MessagingService& bot)
+        {
+            bot._startupHoldOpen = false;
+        }
+
+        /// <summary>Names the dedicated topics (0 = none).</summary>
+        /// <param name="bot">The service.</param>
+        /// <param name="searchThread">The 🔎 Search topic.</param>
+        /// <param name="voiceTextThread">The 🎤 voice2text topic.</param>
+        static void SetDedicatedTopics(MessagingService& bot, int64_t searchThread, int64_t voiceTextThread)
+        {
+            std::lock_guard lk{ bot._mtx };
+            bot._state.searchThreadId = searchThread;
+            bot._state.voiceTextThreadId = voiceTextThread;
+        }
+
+        /// <summary>Forgets a session's topic, as every way of deleting one does (its thread is gone from the chat).</summary>
+        /// <param name="bot">The service.</param>
+        /// <param name="id">The session.</param>
+        static void ForgetTopic(MessagingService& bot, const std::wstring& id)
+        {
+            std::lock_guard lk{ bot._mtx };
+            bot._state.topics.erase(id);
+        }
+
+        /// <summary>
+        /// The delete the sync plans for a topic whose session went idle. ⚠ The call itself is never made: the service counts as
+        /// stopping meanwhile, so the call slot is refused (there is no client to call).
+        /// </summary>
+        /// <param name="bot">The service.</param>
+        /// <param name="id">The session.</param>
+        /// <returns>True when the topic was kept because something waits in it; false when its delete was about to go.</returns>
+        static bool IdleDeleteWaits(MessagingService& bot, const std::wstring& id)
+        {
+            bot._idleDeleteWaitLoggedMs.erase(id);
+            const bool was = bot._stop.exchange(true);
+            bot._deleteTopic(id, L"idle");
+            bot._stop.store(was);
+            return bot._idleDeleteWaitLoggedMs.count(id) > 0;
+        }
+
+        /// <summary>Switches voice notes on with an engine that is never asked (its thread is not running): a note is taken and waits.</summary>
+        /// <param name="bot">The service.</param>
+        static void VoiceEngineThatNeverRuns(MessagingService& bot)
+        {
+            std::lock_guard lk{ bot._voiceMtx };
+            bot._voiceOn = true;
+            bot._voiceFactory = [] { return std::unique_ptr<Voice::VoiceBridge>{}; };
+        }
+
+        /// <summary>The transcriber's part for every note taken so far: all of them say these words.</summary>
+        /// <param name="bot">The service.</param>
+        /// <param name="words">The words.</param>
+        static void Transcribe(MessagingService& bot, const std::wstring& words)
+        {
+            std::lock_guard lk{ bot._voiceMtx };
+            const auto hear = [&words](auto& items) {
+                for (auto& item : items)
+                {
+                    if (item.isVoice && !item.done)
+                    {
+                        item.done = true;
+                        item.result.ok = true;
+                        item.result.text = words;
+                    }
+                }
+            };
+            for (auto& lane : bot._voiceLanes)
+            {
+                hear(lane.second);
+            }
+            hear(bot._voiceSlots);
+            bot._voiceJobs.clear();
+        }
+
+        /// <summary>The check just before a phone prompt is sent, for its files alone (_dropFetchMissing).</summary>
+        /// <param name="bot">The service (without a client: a file that is gone cannot be fetched).</param>
+        /// <param name="sessionId">The session.</param>
+        /// <param name="prompt">The prompt.</param>
+        static void FetchMissing(MessagingService& bot, const std::wstring& sessionId, const QueuedPrompt& prompt)
+        {
+            bot._dropFetchMissing(sessionId, prompt);
         }
     };
 }

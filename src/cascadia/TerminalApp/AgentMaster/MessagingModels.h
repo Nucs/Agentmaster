@@ -28,6 +28,7 @@
 
 #include "Json.h"
 #include "MessagingCardPicture.h" // §21.42: the card's screenshot (CardPicture, its plan, its rich block and media list)
+#include "MessagingDrop.h" // §21.68: files dropped in a topic (their records in MessagingState, DropTextForDisplay)
 #include "MessagingSessionControl.h" // §21.41: who gets the card's ⎋ Esc and 🌙 Deactivate (SessionTakesEsc, SessionIsDeactivatable)
 #include "MessagingVoiceText.h" // §21.66: the 🎤 voice2text topic's transcript records (MessagingState::voiceTextEntries) and their JSON
 #include "ProcessInspect.h" // NormalizeRecapText (the one away_summary normalizer every recap reader shares)
@@ -1097,10 +1098,11 @@ namespace Agentmaster::Msg
         }
 
         // The user's words below the header: escaped as they are when short, else in an expandable quote; cut at
-        // kUserLineMaxChars (never between the halves of a surrogate pair).
+        // kUserLineMaxChars (never between the halves of a surrogate pair). §21.68: a dropped file reads "📎 invoice.pdf", not its
+        // temporary path; only this render changes, never the prompt.
         inline std::wstring UserLineBody(std::wstring_view text)
         {
-            std::wstring t{ text };
+            std::wstring t = DropTextForDisplay(text);
             while (!t.empty() && (t.back() == L'\n' || t.back() == L'\r' || t.back() == L' '))
             {
                 t.pop_back();
@@ -1545,7 +1547,7 @@ namespace Agentmaster::Msg
             // prompt does).
             HistoryPost p;
             p.fromUser = true;
-            p.userText = it.text;
+            p.userText = DropTextForDisplay(it.text); // §21.68: a dropped file by its name, as the line below shows it
             p.turnPrompt = !midTurn;
             const PromptSource source = promptSource ? promptSource(it.text) : PromptSource::Pc;
             p.html = BuildPromptLineHtml(it.tsMs, source, it.text, PromptTurnStatus::None, midTurn, titleRow);
@@ -2629,6 +2631,24 @@ namespace Agentmaster::Msg
         /// or another bot). Persisted as `voiceTextEntries` (omitted while empty; a record whose post was never answered is not written).
         /// </summary>
         std::vector<VoiceTextEntry> voiceTextEntries;
+        /// <summary>
+        /// §21.68: the dropped files that WAIT in a topic for the user's words, by thread (MessagingDrop.h WaitingDrop): the next plain
+        /// message there takes them. Per bot like everything here. Persisted as `waitingDrops` (omitted while empty); volatile for the
+        /// older-writer repair — a record is gone once its files were sent or dropped, and one brought back would attach them again.
+        /// </summary>
+        std::map<int64_t, WaitingDrop> waitingDrops;
+        /// <summary>
+        /// §21.68: the newest files the bot downloaded (at most kDropFilesRemembered, oldest first), so that one a prompt still waits
+        /// with can be fetched from Telegram again when its temporary copy is gone. Persisted as `dropFiles` (omitted while empty).
+        /// </summary>
+        std::vector<DropFile> dropFiles;
+        /// <summary>
+        /// §21.68: the messages whose files are being downloaded NOW, as Telegram sent them ({run, thread, message}): the download
+        /// lives in memory, so the next start takes each of them again and a file sent just before a stop is not lost. Opaque here (an
+        /// array of objects the service writes and reads). Persisted as `pendingDrops` (omitted while empty); volatile for the repair,
+        /// like the waiting ones.
+        /// </summary>
+        std::vector<json::Value> pendingDrops;
         int64_t setupNoticeMs{ 0 }; // when the "turn Threaded Mode on" notice was last sent (0 = never)
         /// <summary>
         /// The bot this state belongs to (getMe's user id; 0 = written before the key existed, or never connected).
@@ -2757,6 +2777,24 @@ namespace Agentmaster::Msg
         {
             // §21.66: the voice2text topic's transcripts (omitted while none is posted: a file without the key reads as none).
             o.Set(L"voiceTextEntries", std::move(entries));
+        }
+        // §21.68: the dropped files' records, each omitted while empty: a file without them reads as none.
+        if (!s.waitingDrops.empty())
+        {
+            o.Set(L"waitingDrops", WaitingDropsToJson(s.waitingDrops));
+        }
+        if (!s.dropFiles.empty())
+        {
+            o.Set(L"dropFiles", DropFilesToJson(s.dropFiles));
+        }
+        if (!s.pendingDrops.empty())
+        {
+            auto pending = json::Value::MkArr();
+            for (const auto& p : s.pendingDrops)
+            {
+                pending.Push(p);
+            }
+            o.Set(L"pendingDrops", std::move(pending));
         }
         o.Set(L"setupNoticeMs", json::Value::MkNum(static_cast<double>(s.setupNoticeMs)));
         o.Set(L"botId", json::Value::MkNum(static_cast<double>(s.botId)));
@@ -2915,6 +2953,13 @@ namespace Agentmaster::Msg
         if (s.voiceTextThreadId > 0)
         {
             s.voiceTextEntries = std::move(voiceTextEntries);
+        }
+        // §21.68 (absent in a file written before it, or while nothing waits: none).
+        s.waitingDrops = WaitingDropsFromJson(v.Find(L"waitingDrops"));
+        s.dropFiles = DropFilesFromJson(v.Find(L"dropFiles"));
+        if (const auto* pending = v.Find(L"pendingDrops"); pending && pending->type == json::Value::Type::Arr)
+        {
+            s.pendingDrops = pending->arr;
         }
         s.setupNoticeMs = v.I64At(L"setupNoticeMs", 0);
         s.botId = v.I64At(L"botId", 0); // absent in a file written before the key: 0 = "take the first bot seen"
@@ -4436,6 +4481,57 @@ namespace Agentmaster::Msg
         }
         classifyClaude(std::move(word), std::move(args), r.text);
         return r;
+    }
+
+    /// <summary>§21.68: what a dropped file's CAPTION is (ReadDropCaption).</summary>
+    enum class DropCaptionKind
+    {
+        NoWords, // no caption: the file waits for the user's next message
+        Prompt, // the prompt, a Claude Code command (a skill) included: the file goes with it
+        Steer, // "/steer words": sent NOW, into a running turn too, once the file is in
+        Refused, // a command no file can go with: one of the bot's own (/rename, /btw, …), /add-dir, or one refused when typed (§7.2)
+    };
+
+    /// <summary>§21.68: a caption's reading.</summary>
+    struct DropCaption
+    {
+        DropCaptionKind kind{ DropCaptionKind::NoWords };
+        std::wstring words; // the prompt's words (Prompt, Steer)
+        std::wstring name; // the command's name, for a refusal
+    };
+
+    /// <summary>
+    /// §21.68: reads a dropped file's caption the way a typed message is read (ParseRemoteCommand), BEFORE the file is downloaded: a
+    /// caption that no file can go with is refused at once. "btw …" without its slash is the prompt here: the typed form is a side
+    /// question, and a side question cannot open a file.
+    /// </summary>
+    /// <param name="caption">The caption.</param>
+    /// <returns>What it is, with its words.</returns>
+    /// <exception cref="std::bad_alloc">If the words cannot be allocated.</exception>
+    inline DropCaption ReadDropCaption(std::wstring_view caption)
+    {
+        RemoteCommand cmd = ParseRemoteCommand(caption);
+        switch (cmd.kind)
+        {
+        case RemoteKind::AgentmasterCommand:
+            if (cmd.name == L"steer") // kSteerCommand (MessagingSteer.h, which includes this header)
+            {
+                return { DropCaptionKind::Steer, std::move(cmd.args), std::move(cmd.name) };
+            }
+            return { DropCaptionKind::Refused, {}, std::move(cmd.name) };
+        case RemoteKind::RefusedNoRecord:
+        case RemoteKind::RefusedLeavesTab:
+            return { DropCaptionKind::Refused, {}, std::move(cmd.name) };
+        case RemoteKind::ClaudeCommand:
+            if (cmd.name == L"add-dir")
+            {
+                return { DropCaptionKind::Refused, {}, std::move(cmd.name) }; // its argument is a folder: a file after it would break the path
+            }
+            return { DropCaptionKind::Prompt, std::move(cmd.text), std::move(cmd.name) };
+        case RemoteKind::Text:
+        default:
+            return { cmd.text.empty() ? DropCaptionKind::NoWords : DropCaptionKind::Prompt, std::move(cmd.text), {} };
+        }
     }
 
     /// <summary>
@@ -6598,7 +6694,8 @@ namespace Agentmaster::Msg
                     {
                         // MESSAGING.md §21.65: a voice note whose words are still being transcribed has an empty text — its label
                         // ("🎤 voice note (transcribing…)") is what comes next.
-                        next = TgFirstLine(q.remoteTranscribing ? q.label : q.text, 60);
+                        // §21.68: a prompt that is a file alone reads "📎 invoice.pdf", not its temporary path.
+                        next = TgFirstLine(q.remoteTranscribing ? q.label : DropTextForDisplay(q.text), 60);
                     }
                     ++pending;
                 }

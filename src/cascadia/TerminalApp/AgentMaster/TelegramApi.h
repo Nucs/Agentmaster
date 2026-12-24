@@ -148,8 +148,9 @@ namespace Agentmaster::Msg
         /// <param name="maxBytes">The most bytes accepted (the Bot API serves files up to 20 MB); a larger body is a failure.</param>
         /// <param name="out">Receives the bytes (cleared first).</param>
         /// <param name="timeoutMs">The receive timeout.</param>
-        /// <returns>`ok` with httpStatus 200 on success (`result` stays Null); a failure says why. Never throws; the URL holds the
-        /// token, so no failure text ever contains the URL.</returns>
+        /// <returns>`ok` with httpStatus 200 on success (`result` stays Null) — only for the WHOLE file: a body that broke off, or is
+        /// not as long as the server said, is a failure. A failure says why. Never throws; the URL holds the token, so no failure
+        /// text ever contains the URL.</returns>
         TgResult DownloadFile(std::wstring_view filePath, size_t maxBytes, std::string& out, uint32_t timeoutMs = 60000) noexcept;
 
         /// <summary>
@@ -166,9 +167,9 @@ namespace Agentmaster::Msg
         /// <summary>
         /// Abort, and refuse every call that starts afterwards at once (a transport failure "the client is shut
         /// down", no network): the service's Stop, so a thread that is still finishing a pass cannot start a
-        /// new 40 s long poll or a 20 s topic call after the abort. File downloads (DownloadFile) are not
-        /// tracked and run to their own timeouts. There is no way back: the service makes a new client at its
-        /// next start. Never throws.
+        /// new 40 s long poll or a 20 s topic call after the abort. A file download (DownloadFile) in flight ends
+        /// too (MESSAGING.md §21.68: a 20 MB file on a slow line must not hold a stop, which a cog Save runs on the UI
+        /// thread). There is no way back: the service makes a new client at its next start. Never throws.
         /// </summary>
         void Shutdown() noexcept;
 

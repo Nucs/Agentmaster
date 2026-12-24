@@ -978,18 +978,22 @@ namespace Agentmaster::Msg
         // and any later message of a thread whose lane still holds something waits there behind it — so a note and a typed
         // follow-up reach the session (or, in the 🔎 Search topic, the Search agent) in the order the user sent them. The tick
         // hands a held message back here with fromVoiceLane set, which skips this step (it must never be held twice).
+        // §21.68: a dropped FILE (a document, a photo, a video) comes first: it takes its own place in the lane and is downloaded at once,
+        // then read as its caption with the file. Held in the lane like a typed message, it would be downloaded only once its turn came, a
+        // stop would lose it, and an edit of its caption would change nothing.
+        if (_dropTake(msg, sessionId, threadId, bindHandingOver, edited))
+        {
+            return;
+        }
         if (!fromVoiceLane && _voiceTake(msg, sessionId, threadId, bindHandingOver, edited))
         {
             return;
         }
-        const std::wstring text = msg.StrAt(L"text");
+        // An EDIT of a file's message whose prompt waits in the queue reads its new caption like any edited text (below).
+        const std::wstring text = edited ? MessageWords(msg) : msg.StrAt(L"text");
         if (text.empty())
         {
-            if (msg.Find(L"photo") || msg.Find(L"document"))
-            {
-                _reply(threadId, L"Files and photos are not taken yet (a later build). Text and voice notes only for now.", false, json::Value{}, msg.I64At(L"message_id", 0));
-            }
-            return;
+            return; // a sticker, a location, a service message: nothing to read
         }
         if (!edited && threadId != 0 && _takeSecretaryEcho(threadId, text))
         {
@@ -1120,9 +1124,10 @@ namespace Agentmaster::Msg
                         {
                             break;
                         }
+                        // §21.68: the new words, with the files the prompt already has (their mentions stay; no file, no change).
                         if (q.remoteParts.empty())
                         {
-                            q.text = decision.text;
+                            q.text = ReplaceDropWords(q.text, decision.text);
                         }
                         else
                         {
@@ -1130,12 +1135,12 @@ namespace Agentmaster::Msg
                             {
                                 if (part.messageId == msgId)
                                 {
-                                    part.text = decision.text;
+                                    part.text = ReplaceDropWords(part.text, decision.text);
                                 }
                             }
                             q.text = MergedRemoteText(q.remoteParts);
                         }
-                        q.label = TgFirstLine(q.text, 56);
+                        q.label = TgFirstLine(DropTextForDisplay(q.text), 56);
                         replaced = true;
                         break;
                     }
@@ -1261,6 +1266,9 @@ namespace Agentmaster::Msg
         // readings that arrival decided are skipped below — no note prompt, no question card could take it then, and a voice note is
         // no ❌ / ➕ gesture — and a plain prompt FILLS that slot. The readings its WORDS decide (/btw, a command) still apply.
         const std::wstring voiceSlot = msg.StrAt(std::wstring{ kVoiceSlotMessageKey });
+        // §21.68: a dropped file, read as its caption and the mention of its copy. A file is no note, no side question ("btw, here is the
+        // logo" is its prompt: a side question cannot open a file) and no ❌ / ➕ gesture, so those three readings are skipped.
+        const bool droppedFile = msg.BoolAt(kDropMessageKey);
         // Any action in a topic marks the session READ on the PC (the Waiting -> Idle decay then works for a
         // session handled only from the phone).
         _registry->UpdateQuiet(sessionId, [](SessionInfo& s) { s.readUnixMs = WallMs(); });
@@ -1271,7 +1279,7 @@ namespace Agentmaster::Msg
         // /btw's "btw …" included: the user asked to write and is writing. A /command, a ❌ / ➕ reply to another message (the
         // queue's gesture) and a message a new thread held go their usual way (DecideNoteWindowMessage). §21.65: a voice note with a
         // slot was a prompt when it arrived (DecideVoiceSlot: no prompt waited then), so a prompt opened since never takes it.
-        if (voiceSlot.empty() && _takeNoteText(sessionId, msg, threadId, held))
+        if (voiceSlot.empty() && !droppedFile && _takeNoteText(sessionId, msg, threadId, held))
         {
             return;
         }
@@ -1279,27 +1287,36 @@ namespace Agentmaster::Msg
         // open note prompt's text above, which lets every /command through, so "/clear btw" still lands here): it is
         // never the session's next prompt, never a question card's answer, and "/clear btw" must never reach Claude Code's /clear
         // (which would clear the session itself). A message a new thread held counts only as a typed /btw.
-        if (_takeBtwMessage(sessionId, msg, threadId, held))
+        if (!droppedFile && _takeBtwMessage(sessionId, msg, threadId, held))
         {
             return;
         }
         // §21.57.7: a REPLY made of an X alone (❌ … x) removes the replied-to waiting message, a plus alone (➕ +) queues it again — taken
         // before a question card's text, so a lone ❌ is never read as a question's answer. A held message was written before its
         // session existed: no gesture. §21.65: neither is a voice note with a slot (it is a prompt already, whatever it says).
-        if (!held && voiceSlot.empty() && _takeQueueReply(sessionId, msg, threadId))
+        if (!held && voiceSlot.empty() && !droppedFile && _takeQueueReply(sessionId, msg, threadId))
         {
             return;
+        }
+        // §21.68: files sent without a caption WAIT for the user's words (their pick, 2026-12-24) — these: the next plain message, typed or
+        // spoken, or a /steer. From here on the message is read with them, whether a question card or the queue takes it.
+        json::Value withFiles;
+        const json::Value* read = &msg;
+        if (const std::optional<std::wstring> joined = _joinWaitingDrop(text, threadId))
+        {
+            withFiles = WithMember(msg, L"text", json::Value::MkStr(*joined));
+            read = &withFiles;
         }
         // §21.30: while the session's QUESTION CARD is open, a plain message is the card's — the answer or the note the user asked
         // to write (✍️ / 📝) or replied to the card with, else asked about (the answer, or the next prompt?). A /command stays a
         // command; a message a new thread held was written before any question. §21.65: a voice note with a slot was sent before
         // any open card (DecideVoiceSlot refused a slot while one was open), so it is the session's prompt, not a card's answer.
-        if (!held && voiceSlot.empty() && _takeQuestionText(sessionId, msg, threadId))
+        if (!held && voiceSlot.empty() && _takeQuestionText(sessionId, *read, threadId))
         {
             return;
         }
 
-        const RemoteCommand cmd = ParseRemoteCommand(text);
+        const RemoteCommand cmd = ParseRemoteCommand(read->StrAt(L"text"));
         switch (cmd.kind)
         {
         case RemoteKind::AgentmasterCommand:
@@ -1397,7 +1414,7 @@ namespace Agentmaster::Msg
         QueuedPrompt p;
         p.id = NewSessionId();
         p.text = text;
-        p.label = TgFirstLine(text, 56);
+        p.label = TgFirstLine(DropTextForDisplay(text), 56); // §21.68: a file sent alone is labelled "📎 invoice.pdf", not its path
         p.status = PromptStatus::Pending;
         p.gate = PromptGate::OnTurnComplete;
         p.origin = PromptOrigin::Autorun; // every delivery-evidence rule keys on Autorun (QueuedPrompt::remoteSource)
@@ -1841,7 +1858,7 @@ namespace Agentmaster::Msg
                 std::lock_guard lk{ _mtx };
                 if (const auto it = _state.topics.find(sessionId); it != _state.topics.end())
                 {
-                    idleLeaves = IdleTopicLeavesAtMs(it->second.idleSinceMs, s->lastActivityUnixMs, _idleGraceMs.load());
+                    idleLeaves = _dropHoldsTopicLocked(it->second.threadId) ? 0 : IdleTopicLeavesAtMs(it->second.idleSinceMs, s->lastActivityUnixMs, _idleGraceMs.load());
                     extras.place = CardPlaceFactsFor(*s, it->second); // §21.67: the copy names the model and the effort the card names
                 }
             }
@@ -3280,6 +3297,12 @@ namespace Agentmaster::Msg
         if (data == kVoiceTextMergeCallbackData)
         {
             answer(_onVoiceTextTap(data, threadId, messageId));
+            return;
+        }
+        // §21.68: the waiting files' notice - ▶ Send it alone, 🗑 Drop it. Stateless: the topic the button sits in says which files.
+        if (data == kDropCallbackSend || data == kDropCallbackForget)
+        {
+            answer(_onDropTap(data, threadId, messageId));
             return;
         }
         // The Search topic's STATELESS buttons (§21.7): "⊘ Clear" and the PICK of an answer's row. They carry no token,
@@ -6092,7 +6115,7 @@ namespace Agentmaster::Msg
                 {
                     _voiceTake(msg, topicSession, threadId, false, false); // an edit never gets here: answered at the top
                 }
-                else
+                else if (!_dropTake(msg, topicSession, threadId, false, false)) // §21.68: a file, the same way
                 {
                     _handleTopicMessage(topicSession, msg, threadId);
                 }
@@ -7627,10 +7650,11 @@ namespace Agentmaster::Msg
         }
     }
 
-    void MessagingService::_openNewSessionThread(const std::wstring& args, const json::Value& msg, int64_t fromThread, bool holdMessage)
+    void MessagingService::_openNewSessionThread(const std::wstring& args, const json::Value& msg, int64_t fromThread, bool holdMessage, const std::vector<json::Value>& more)
     {
         const int64_t msgId = msg.I64At(L"message_id", 0);
-        const std::wstring name = holdMessage ? NewThreadNameForMessage(msg.StrAt(L"text")) : std::wstring{ kNewSessionThreadName };
+        // §21.68: a file opens a thread too, named after its caption (without one, it gets the temporary name).
+        const std::wstring name = holdMessage ? NewThreadNameForMessage(MessageWords(msg)) : std::wstring{ kNewSessionThreadName };
         int64_t voiceTextThread = 0; // §21.66: /newsession works in the voice2text topic too; the logs name where it was asked
         {
             std::lock_guard lk{ _mtx };
@@ -7672,7 +7696,7 @@ namespace Agentmaster::Msg
         auto self = weak_from_this();
         // The words the thread takes (holdMessage): the copy that names the thread is made once Telegram has answered with its id.
         const json::Value held = holdMessage ? msg : json::Value{};
-        item.onDone = [self, args, held, fromThread, msgId, name, where, holdMessage](const TgResult& r) {
+        item.onDone = [self, args, held, more, fromThread, msgId, name, where, holdMessage](const TgResult& r) {
             auto me = self.lock();
             if (!me)
             {
@@ -7703,6 +7727,10 @@ namespace Agentmaster::Msg
                     // The words stay in the main view, where they were written: their edits are routed to this thread, and no reply
                     // inside the thread quotes them (_dropQuoteOfMovedMessage).
                     me->_openerFollow.Remember(held.I64At(L"message_id", 0), thread);
+                    for (const auto& m : more)
+                    {
+                        me->_openerFollow.Remember(m.I64At(L"message_id", 0), thread); // §21.68: the rest of its album, moved with it
+                    }
                 }
             }
             me->_log(L"[msg] new thread " + std::to_wstring(thread) + L" opened by the bot for " + std::wstring{ holdMessage ? L"words written in " : L"/newsession in " } + where +
@@ -7711,12 +7739,12 @@ namespace Agentmaster::Msg
             // What the thread starts with runs on a worker of its own, holding the service weakly (as the window census does): the
             // picker's lists probe every listed folder (up to kNewThreadListProbeBudgetMs) and a folder argument is walked (up to
             // kNewThreadPickProbeWaitMs), and this is the send loop's thread, which every other message waits for.
-            std::thread([self, thread, args, held]() noexcept {
+            std::thread([self, thread, args, held, more]() noexcept {
                 try
                 {
                     if (const auto service = self.lock())
                     {
-                        service->_startOpenedNewThread(thread, args, held);
+                        service->_startOpenedNewThread(thread, args, held, more);
                     }
                 }
                 catch (...)
@@ -7732,16 +7760,22 @@ namespace Agentmaster::Msg
         LogNav(L"remote telegram new-thread open (" + where + L")" + (holdMessage ? L" words" : L" /newsession"));
     }
 
-    void MessagingService::_startOpenedNewThread(int64_t threadId, const std::wstring& args, const json::Value& held)
+    void MessagingService::_startOpenedNewThread(int64_t threadId, const std::wstring& args, const json::Value& held, const std::vector<json::Value>& more)
     {
         if (held.type == json::Value::Type::Obj)
         {
             // The words written in the main view: held by the thread's wizard as if they had been written there — the 👀, the picker
             // counting them, the first prompt of the session it starts (a lone folder path is a folder choice, as there). The copy
             // names the thread and carries the moved mark (persisted with the held messages).
-            _holdForNewThread(threadId,
-                              WithMember(WithMember(held, L"message_thread_id", json::Value::MkNum(static_cast<double>(threadId))), kNewThreadMovedKey, json::Value::MkBool(true)),
-                              false);
+            const auto hold = [&](const json::Value& m) {
+                _holdForNewThread(threadId, WithMember(WithMember(m, L"message_thread_id", json::Value::MkNum(static_cast<double>(threadId))), kNewThreadMovedKey, json::Value::MkBool(true)),
+                                  false);
+            };
+            hold(held);
+            for (const auto& m : more)
+            {
+                hold(m); // §21.68: the rest of the album, in order: one prompt again at the hand-over (its media_group_id)
+            }
             return;
         }
         // /newsession: the wizard, with what the command named pre-picked (a bare one: the folder step). The thread already has the
@@ -8044,6 +8078,8 @@ namespace Agentmaster::Msg
         {
             // §21.33: /steer is the one way into a running turn, so the first line names it beside the rule it is the exception to.
             html = L"<b>In a session's topic</b>\nAny text is queued as the session's next prompt (never typed into a running turn \x2014 /steer &lt;text&gt; does that: it sends the words NOW, like Send now at the PC). Claude Code commands (/compact, /model x, your skills) are queued the same way; commands that leave no record are refused.\n"
+                   // §21.68: files (the caption is the prompt; without one they wait for the next message).
+                   L"\U0001F4CE A file, photo or album goes to Claude with its caption as the prompt (/steer works there too); without a caption it waits for your next message. Up to 20 MB each.\n"
                    L"/add-dir &lt;path&gt; adds a folder to the workspace: Claude Code's question comes here as buttons, and \x201CYes, for this session\x201D is picked by itself after 60 s.\n"
                    // §21.56: the side question, Claude Code's /btw asked from here (no tools, nothing added to the session).
                    L"/btw &lt;question&gt; (or a message that starts with \x201C" L"btw\x201D / \x201C" L"by the way\x201D) \x2014 a side question about the session, answered here while it keeps working: no tools, nothing added to it; each /btw sees the earlier ones, /btw_clear starts over\n"

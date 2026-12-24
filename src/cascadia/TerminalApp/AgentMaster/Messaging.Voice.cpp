@@ -283,12 +283,17 @@ namespace Agentmaster::Msg
                 _voiceJobs.clear();
                 _voiceLanes.clear();
                 _voiceSlots.clear(); // §21.65: _voiceStop gave every pending one up (and took its slot out of the queue)
+                _dropBatches.clear(); // §21.68: what a stop cut off is in the state, and this run takes it again (_dropTick)
+                _dropRefusedAlbums.clear();
+                _dropMainAlbums.clear();
             }
+            _dropResumed = false;
             // §21.65: this run's first voice tick looks for the tickets a run before left "transcribing" (_sweepLostVoiceTickets).
             _voiceLostTicketsSwept.store(false);
             // The transcriber itself is made by the FIRST note (_voiceRun), not here: the app layer may set the factory after the
             // engine's first Apply started the bot (the Search agent's factory has the same order), and a note must still find it.
             _voiceThread = std::thread([this]() noexcept { _voiceLoop(); });
+            _dropThread = std::thread([this]() noexcept { _dropLoop(); }); // §21.68: the files, apart from the voice engine: a download never waits for a transcription
         }
         catch (...)
         {
@@ -313,12 +318,18 @@ namespace Agentmaster::Msg
                 voice->Shutdown();
             }
             _voiceCv.notify_all();
+            _dropCv.notify_all();
             if (_voiceThread.joinable())
             {
                 _voiceThread.join();
             }
+            if (_dropThread.joinable())
+            {
+                _dropThread.join(); // §21.68: a download in flight ended with the client (TelegramApi::Shutdown, before this)
+            }
             size_t notes = 0;
             size_t held = 0;
+            size_t files = 0; // §21.68: not lost — the state has them, and the next start takes them again
             std::deque<VoiceLaneItem> slots; // §21.65: the notes with a slot still pending, given up below
             {
                 std::lock_guard lk{ _voiceMtx };
@@ -327,11 +338,12 @@ namespace Agentmaster::Msg
                     (void)thread;
                     for (const auto& item : lane)
                     {
-                        (item.isVoice ? notes : held)++;
+                        (item.isVoice ? notes : item.drop ? files : held)++;
                     }
                 }
                 _voiceJobs.clear();
                 _voiceLanes.clear();
+                _dropBatches.clear();
                 slots = std::move(_voiceSlots);
                 _voiceSlots.clear();
                 // The transcriber goes with the bot: its worker (and its model's memory) must not outlive a stopped bot. The last
@@ -355,6 +367,10 @@ namespace Agentmaster::Msg
                 std::lock_guard lk{ _mtx };
                 _voiceSteers.clear(); // every remembered steer named one of those slots
                 _voiceLate.clear(); // no ↩ Undo outlives the stop (its records are in memory only)
+            }
+            if (files)
+            {
+                _log(L"[msg] files: the bot stopped while " + std::to_wstring(files) + L" file message(s) were being downloaded; the next start takes them again");
             }
             if (notes || held || !slots.empty())
             {
@@ -530,6 +546,10 @@ namespace Agentmaster::Msg
             facts.liveAtArrival = liveAtArrival;
             facts.noteWindowOpen = !heldByNewThread && _noteWindowOpenIn(sessionId, threadId);
             facts.questionCardOpen = !heldByNewThread && _questionCardOpenFor(sessionId);
+            {
+                std::lock_guard lk{ _mtx };
+                facts.fileWaits = _dropHoldsTopicLocked(threadId); // §21.68, a held note too: the file it was sent after is held with it
+            }
             const auto s = _session(sessionId);
             facts.sessionLive = s && s->live;
             verdict = DecideVoiceSlot(facts);
@@ -864,9 +884,9 @@ namespace Agentmaster::Msg
                             continue;
                         }
                         auto& front = it->second.front();
-                        if (front.isVoice && !front.done)
+                        if ((front.isVoice && !front.done) || (front.drop && !front.drop->ready))
                         {
-                            ++it; // its note is still being transcribed: the whole lane waits
+                            ++it; // its note is still being transcribed, or its files downloaded (§21.68): the whole lane waits
                             continue;
                         }
                         threadId = it->first;
@@ -880,7 +900,11 @@ namespace Agentmaster::Msg
                 {
                     break;
                 }
-                if (item.isVoice)
+                if (item.drop)
+                {
+                    _dropDeliver(threadId, item); // §21.68: the files are in: read as their caption, or put to wait for the user's words
+                }
+                else if (item.isVoice)
                 {
                     _voiceDeliver(threadId, item);
                 }

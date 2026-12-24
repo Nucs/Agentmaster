@@ -267,7 +267,7 @@ namespace Agentmaster::Msg
     {
         QueuedPrompt p;
         p.id = std::move(id);
-        p.label = TgFirstLine(text, 56);
+        p.label = TgFirstLine(DropTextForDisplay(text), 56); // §21.68: a file steered alone is labelled by its name
         p.text = std::move(text);
         p.gate = PromptGate::OnTurnComplete; // what a prompt that comes back to the queue waits for, like any message of the topic
         p.origin = PromptOrigin::Autorun; // every delivery-evidence rule keys on Autorun (QueuedPrompt::remoteSource)

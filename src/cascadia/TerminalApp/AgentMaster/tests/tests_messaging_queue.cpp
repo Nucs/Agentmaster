@@ -544,9 +544,12 @@ void TestMessagingQueue()
         g.sessionLive = false;
         CHECK(DecideVoiceSlot(g) == VoiceSlotVerdict::QuestionCardOpen, "slot: an open question card may take the note as its answer: no slot");
         g = f;
+        g.fileWaits = true;
+        CHECK(DecideVoiceSlot(g) == VoiceSlotVerdict::FileWaits, "slot: a file sent before the note (21.68) still comes in or waits for words: the note is read after it");
+        g = f;
         g.sessionLive = false;
         CHECK(DecideVoiceSlot(g) == VoiceSlotVerdict::SessionClosed, "slot: a closed session gets none (its transcript is answered as before)");
-        for (const auto v : { VoiceSlotVerdict::NotASessionNote, VoiceSlotVerdict::Backlog, VoiceSlotVerdict::NoteWindowOpen, VoiceSlotVerdict::QuestionCardOpen,
+        for (const auto v : { VoiceSlotVerdict::NotASessionNote, VoiceSlotVerdict::Backlog, VoiceSlotVerdict::NoteWindowOpen, VoiceSlotVerdict::QuestionCardOpen, VoiceSlotVerdict::FileWaits,
                               VoiceSlotVerdict::SessionClosed })
         {
             CHECK(!std::wstring{ VoiceSlotVerdictWords(v) }.empty(), "slot: every refusal has its words for the log");

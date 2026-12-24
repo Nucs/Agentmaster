@@ -1788,6 +1788,9 @@ namespace Agentmaster::Msg
             // §21.57: the queue tickets — ended (and forgotten) once acted on; a copy brought back from the shadow after an older build
             // ran would name tickets that are long done.
             L"queueTickets",
+            // §21.68: the files that wait, or are being downloaded — sent or dropped since, they would be attached a second time.
+            L"waitingDrops",
+            L"pendingDrops",
             // §21.58: the timed picks — a timer the user stopped (⏹) or that ran out must never come back from the shadow; at worst a
             // running one is lost across an older build, and the wizard asks again (the safe side).
             L"newThreadAutoPicks",
@@ -3729,6 +3732,9 @@ namespace Agentmaster::Msg
                 // §21.25: abandoned new-thread wizards are aborted (their threads deleted), and after a start the restored ones
                 // that waited for their windows ask again once the start-up hold is over (the sync above updated it).
                 _newThreadsTick();
+                // §21.68: the dropped files - the ones a stop cut off are taken again (once the start-up hold is over), an album of the main
+                // view opens its thread, and a file that waits for the user's words says so under it.
+                _dropTick();
                 _sweepTokens();
                 // Park an idle Search agent.
                 {
@@ -7597,7 +7603,8 @@ namespace Agentmaster::Msg
                 // §21.43: a held VOICE NOTE (writing one in "All" opens the thread with it) is transcribed now that the session —
                 // and so its folder's vocabulary — exists: it goes to the voice lane, and a held message behind it waits there,
                 // in order, still read as held (_voiceTake's heldByNewThread). Any other message goes to the topic as before.
-                if (!_voiceTake(msg, s.id, b.threadId, false, false, true))
+                // §21.68: a held FILE is downloaded now, an album's items as one prompt (asked first, as in _handleMessage).
+                if (!_dropTake(msg, s.id, b.threadId, false, false, true) && !_voiceTake(msg, s.id, b.threadId, false, false, true))
                 {
                     _handleTopicMessage(s.id, msg, b.threadId, true);
                 }
@@ -8709,20 +8716,24 @@ namespace Agentmaster::Msg
             // plan asks again every tick, so the delete happens on the first tick after the last such message went. (A CLOSED tab's
             // topic goes at once: Telegram deletes a topic with its messages, so they would be lost there a second later anyway.)
             size_t waiting = 0;
+            bool files = false; // §21.68: a file the user sent there waits for their words (or is still coming in)
             {
                 std::lock_guard lk{ _mtx };
                 for (const auto& o : _outbox)
                 {
                     waiting += o.durable && ThreadIdOf(o.params) == thread ? 1 : 0;
                 }
+                files = _dropHoldsTopicLocked(thread);
             }
-            if (waiting > 0)
+            if (waiting > 0 || files)
             {
                 const int64_t now = WallMs();
                 if (auto& logged = _idleDeleteWaitLoggedMs[sessionId]; now - logged >= kIdleDeleteWaitLogMs)
                 {
                     logged = now;
-                    _log(L"[msg] the idle topic of " + ShortId(sessionId) + L" waits: " + std::to_wstring(waiting) + L" message(s) for it are still queued (it leaves once they went)");
+                    _log(L"[msg] the idle topic of " + ShortId(sessionId) + L" waits: " +
+                         (waiting > 0 ? std::to_wstring(waiting) + L" message(s) for it are still queued (it leaves once they went)" :
+                                        std::wstring{ L"a file the user sent there waits for their words (it leaves once they sent or dropped it)" }));
                 }
                 return;
             }
@@ -9694,6 +9705,7 @@ namespace Agentmaster::Msg
             s = &*fetched;
         }
         TopicRecord topic;
+        bool heldByFile = false; // §21.68: a file keeps the topic past its idle grace: no "leaves the list at" on the card
         bool pingWanted = false;
         bool repostWanted = false;
         // §21.28: a tapped button waits for this card's NEXT change (CardState::tapHolds): the change goes now, past the edit gap,
@@ -9708,6 +9720,7 @@ namespace Agentmaster::Msg
                 return;
             }
             topic = it->second;
+            heldByFile = _dropHoldsTopicLocked(topic.threadId);
             auto& card = _cards[sessionId];
             if (ping)
             {
@@ -9748,7 +9761,7 @@ namespace Agentmaster::Msg
         }
         // The idle line's clock comes from the persisted stamps (IdleTopicLeavesAtMs — the same rule the plan deletes
         // by), so it only changes when the session is used: no periodic edit.
-        const int64_t idleLeaves = IdleTopicLeavesAtMs(topic.idleSinceMs, s->lastActivityUnixMs, _idleGraceMs.load());
+        const int64_t idleLeaves = heldByFile ? 0 : IdleTopicLeavesAtMs(topic.idleSinceMs, s->lastActivityUnixMs, _idleGraceMs.load());
         CardExtras extras;
         extras.recapFresh = RecapIsFresh(topic.recapText, topic.recapAtMs, topic.lastMessageAtMs);
         extras.recapText = topic.recapText;

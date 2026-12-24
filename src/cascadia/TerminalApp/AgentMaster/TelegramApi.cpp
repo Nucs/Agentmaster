@@ -411,15 +411,27 @@ namespace Agentmaster::Msg
 
     TgResult TelegramApi::DownloadFile(std::wstring_view filePath, size_t maxBytes, std::string& out, uint32_t timeoutMs) noexcept
     {
-        // §21.43 (VOICE.md §6): a voice note's bytes. Its own small GET, not _request: the answer is binary (never JSON) and may be
-        // larger than kMaxBodyBytes. It is not tracked by Abort / Shutdown (§21.50: they end every _request in flight; a download
-        // on the voice thread runs to its own timeouts, and the voice stop kills its engine first).
+        // §21.43 (VOICE.md §6): a voice note's bytes; §21.68: a dropped file's. Its own small GET, not _request: the answer is binary
+        // (never JSON) and may be larger than kMaxBodyBytes. In the in-flight list like every request, so a stop ends it.
         TgResult r;
         out.clear();
         HINTERNET hSession = nullptr;
         HINTERNET hConnect = nullptr;
         HINTERNET hRequest = nullptr;
+        bool registered = false; // _inflight holds this call's entry (`slot`)
+        std::list<InFlight>::iterator slot;
         const auto closeAll = [&]() noexcept {
+            if (registered)
+            {
+                // Off the list before its handle is closed: Abort closes every handle it finds there, and one must not be closed twice.
+                std::lock_guard lk{ _mtx };
+                if (slot->aborted)
+                {
+                    hRequest = nullptr;
+                }
+                _inflight.erase(slot);
+                registered = false;
+            }
             if (hRequest)
             {
                 ::WinHttpCloseHandle(hRequest);
@@ -454,6 +466,20 @@ namespace Agentmaster::Msg
             }
             const std::wstring path = L"/file/bot" + _token + L"/" + std::wstring{ filePath };
             hRequest = ::WinHttpOpenRequest(hConnect, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+            if (hRequest)
+            {
+                std::unique_lock lk{ _mtx };
+                if (_shutdown)
+                {
+                    lk.unlock();
+                    closeAll();
+                    r.transportFailed = true;
+                    r.description = L"the client is shut down";
+                    return r;
+                }
+                slot = _inflight.insert(_inflight.end(), InFlight{ hRequest, false });
+                registered = true;
+            }
             if (!hRequest || !::WinHttpSendRequest(hRequest, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
                 !::WinHttpReceiveResponse(hRequest, nullptr))
             {
@@ -466,10 +492,23 @@ namespace Agentmaster::Msg
             DWORD status = 0, slen = sizeof(status);
             ::WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &slen, WINHTTP_NO_HEADER_INDEX);
             r.httpStatus = static_cast<int>(status);
+            // How long the server says the file is: a connection that ends early can look like the end of the data, and half a file must
+            // never pass for the whole one.
+            DWORD declared = 0, dlen = sizeof(declared);
+            const bool hasLength = ::WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &declared, &dlen,
+                                                         WINHTTP_NO_HEADER_INDEX) != FALSE;
             for (;;)
             {
                 DWORD avail = 0;
-                if (!::WinHttpQueryDataAvailable(hRequest, &avail) || avail == 0)
+                if (!::WinHttpQueryDataAvailable(hRequest, &avail))
+                {
+                    r.transportFailed = true;
+                    r.description = L"the download broke off (" + std::to_wstring(::GetLastError()) + L")";
+                    out.clear();
+                    closeAll();
+                    return r;
+                }
+                if (avail == 0)
                 {
                     break;
                 }
@@ -498,6 +537,13 @@ namespace Agentmaster::Msg
             {
                 r.description = L"the file server answered HTTP " + std::to_wstring(r.httpStatus);
                 Log(L"[tg] file download HTTP " + std::to_wstring(r.httpStatus));
+                out.clear();
+                return r;
+            }
+            if (hasLength && out.size() != declared)
+            {
+                r.transportFailed = true;
+                r.description = L"the download broke off after " + std::to_wstring(out.size()) + L" of " + std::to_wstring(declared) + L" bytes";
                 out.clear();
                 return r;
             }

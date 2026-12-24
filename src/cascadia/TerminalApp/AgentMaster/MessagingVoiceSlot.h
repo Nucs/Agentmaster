@@ -55,6 +55,7 @@ namespace Agentmaster::Msg
         Backlog, // sent while Agentmaster was closed (D2): its transcript is asked about first, never queued at once
         NoteWindowOpen, // a NOTE PROMPT waits in this topic (§21.59): the note may be the session's note, not a prompt
         QuestionCardOpen, // a QUESTION CARD is open for the session (§21.30): the note may be the card's answer
+        FileWaits, // a dropped FILE (§21.68) still comes in, or waits for the user's words: the note is read after it, and may be those words
         SessionClosed, // the session has no open tab (or its record is gone): its transcript is answered as before
     };
 
@@ -65,6 +66,7 @@ namespace Agentmaster::Msg
         bool liveAtArrival{ true }; // it is no backlog (IsBacklogUpdate at arrival; a note a new thread held counts as live)
         bool noteWindowOpen{ false }; // a note prompt of this session waits in this thread (MessagingService::_noteWindows)
         bool questionCardOpen{ false }; // the session has an OPEN question card (MessagingService::_questionCards)
+        bool fileWaits{ false }; // a file of this topic is being downloaded or waits for words (MessagingService::_dropHoldsTopicLocked)
         bool sessionLive{ true }; // the session's record exists and it has an open tab (SessionInfo::live)
     };
 
@@ -95,6 +97,11 @@ namespace Agentmaster::Msg
         {
             return VoiceSlotVerdict::QuestionCardOpen;
         }
+        if (f.fileWaits)
+        {
+            // With a slot the note would be ahead of a file sent before it, and a message typed after the note could take the file.
+            return VoiceSlotVerdict::FileWaits;
+        }
         if (!f.sessionLive)
         {
             return VoiceSlotVerdict::SessionClosed;
@@ -117,6 +124,8 @@ namespace Agentmaster::Msg
             return L"a note prompt waits in the topic: the transcript may be the session's note";
         case VoiceSlotVerdict::QuestionCardOpen:
             return L"a question card is open: the transcript may be its answer";
+        case VoiceSlotVerdict::FileWaits:
+            return L"a file sent before it still comes in or waits for words: the note is read after it";
         case VoiceSlotVerdict::SessionClosed:
             return L"the session is closed";
         case VoiceSlotVerdict::Slot:

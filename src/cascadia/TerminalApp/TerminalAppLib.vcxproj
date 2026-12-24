@@ -292,6 +292,9 @@
     <!-- Agentmaster (MESSAGING.md section 21.66): the voice2text topic - its name and icon, the transcripts it shows, the MERGE
          rule (one new line between two transcripts), the messages' look and the texts (header-only, pure). -->
     <ClInclude Include="AgentMaster\MessagingVoiceText.h" />
+    <!-- Agentmaster (MESSAGING.md section 21.68): files dropped in a topic - what a message carries, where it goes, the temporary
+         copy's name, the prompt's mentions and how they are shown, the waiting files, the texts (header-only, pure). -->
+    <ClInclude Include="AgentMaster\MessagingDrop.h" />
     <!-- Agentmaster (MESSAGING.md section 21.30): Claude's AskUserQuestion answered from Telegram - the question card's pure
          model, texts, buttons and decision lines (header-only). -->
     <ClInclude Include="AgentMaster\AskQuestion.h" />
@@ -873,6 +876,12 @@
          voice note's words posted back as text with an up-arrow Merge button, and the merge (one edit, then the merged message
          deleted). Plain C++, no PCH. -->
     <ClCompile Include="AgentMaster\Messaging.VoiceText.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <!-- Agentmaster (MESSAGING.md section 21.68): the service's FILES - a file dropped in a topic downloaded into %TEMP% on a thread
+         of its own and queued with its caption, the files that wait for the user's words, the copies' clean-up after a restart.
+         Plain C++ + Win32, no PCH. -->
+    <ClCompile Include="AgentMaster\Messaging.Drop.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="AgentMaster\VoiceTranscriber.cpp">

@@ -664,7 +664,7 @@ namespace Agentmaster::Msg
         }
         case TicketPhase::MergePreview:
         {
-            std::wstring merged = f.mergedText;
+            std::wstring merged = DropTextForDisplay(f.mergedText); // §21.68: a dropped file by its name, not its temporary path
             if (merged.size() > kMergePreviewMaxChars)
             {
                 merged = merged.substr(0, kMergePreviewMaxChars) + L"\x2026";
@@ -857,7 +857,7 @@ namespace Agentmaster::Msg
     /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
     inline std::wstring AgainPostHtml(int64_t nowMs, std::wstring_view words)
     {
-        return L"\U0001F464 You \x00B7 " + TgClockText(nowMs, nowMs) + L" \x00B7 \x2795 again\n" + TgEscapeHtml(words);
+        return L"\U0001F464 You \x00B7 " + TgClockText(nowMs, nowMs) + L" \x00B7 \x2795 again\n" + TgEscapeHtml(DropTextForDisplay(words));
     }
 
     /// <summary>
@@ -869,7 +869,7 @@ namespace Agentmaster::Msg
     /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
     inline std::wstring RepostedPromptHtml(std::wstring_view words)
     {
-        return L"\U0001F4F1 from the phone \x00B7 waiting from before this topic\n" + TgEscapeHtml(words);
+        return L"\U0001F4F1 from the phone \x00B7 waiting from before this topic\n" + TgEscapeHtml(DropTextForDisplay(words));
     }
 
     // ===== an edit of a waiting message ===============================================================================

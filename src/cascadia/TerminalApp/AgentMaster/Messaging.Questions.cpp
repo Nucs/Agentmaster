@@ -1581,7 +1581,8 @@ namespace Agentmaster::Msg
             }
             if (const auto h = c.held.find(msgId); h != c.held.end())
             {
-                h->second = msg.StrAt(L"text"); // the decision the user makes next uses the text as it reads now
+                // The decision the user makes next uses the text as it reads now. §21.68: a file's new caption keeps its file.
+                h->second = ReplaceDropWords(h->second, MessageWords(msg));
                 return true;
             }
         }

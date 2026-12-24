@@ -95,7 +95,9 @@ namespace Agentmaster::Msg
 
     /// <summary>
     /// The media object of a voice-like message — a voice note, an audio file, a round video note — and its kind, or null for
-    /// any other message. A message carries at most one of the three; the first found wins.
+    /// any other message. A message carries at most one of the three; the first found wins. §21.68: an audio file WITH a caption is
+    /// null here: its caption is a prompt about the file, which goes to the session as a file (MessagingDrop.h, DroppedFileOf); one
+    /// without a caption stays a recording to transcribe.
     /// </summary>
     /// <param name="msg">The Telegram message.</param>
     /// <param name="kind">Receives "voice" / "audio" / "video_note" (left alone for any other message).</param>
@@ -106,6 +108,10 @@ namespace Agentmaster::Msg
         {
             if (const auto* m = msg.Find(k); m && m->type == json::Value::Type::Obj)
             {
+                if (std::wstring_view{ k } == L"audio" && !msg.StrAt(L"caption").empty())
+                {
+                    return nullptr; // §21.68: a dropped file; the caption says what to do with it
+                }
                 kind = k;
                 return m;
             }

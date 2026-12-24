@@ -1510,6 +1510,7 @@ namespace Agentmaster::Msg
             {
                 return true; // the bot is not up: nothing can be asked, and the prompt goes as it would without the check
             }
+            _dropFetchMissing(sessionId, prompt); // §21.68: a file of it whose temporary copy is gone comes from Telegram again
             const std::vector<int64_t> ids = PromptMessageIds(prompt);
             if (ids.empty())
             {
@@ -1663,7 +1664,7 @@ namespace Agentmaster::Msg
             QueueListItem item;
             item.promptId = q.id;
             // §21.65: a voice note still being transcribed has no words: its label ("🎤 voice note (transcribing…)") is its line.
-            item.text = q.remoteTranscribing ? q.label : q.text;
+            item.text = q.remoteTranscribing ? q.label : DropTextForDisplay(q.text); // §21.68: a dropped file by its name
             item.fromPhone = IsTopicPrompt(q);
             if (item.fromPhone)
             {
