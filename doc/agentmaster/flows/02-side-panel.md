@@ -956,12 +956,50 @@ toggle reads **Closed**.
 
 **Edge cases**
 - **E1 A picked state with no session** → it keeps its circle at 0 (still "checked"), so a click drops it.
-- **E2 Closed** → with Closed on, a `closed` circle (a text, no button) counts the closed rows; a state pick hides every closed
-  session and the closed circle with them.
+- **E2 Closed** → with Closed on, a `closed` circle counts the closed sessions; a state pick hides every one of them and dims
+  the circle, its count kept ("not listed"). Its clicks are SP-22's. (On a build before 2026-12-24 the circle is a text, no
+  button, and leaves the row under a state pick.)
 - **E3 AI mode** → AI on: the row hides (the AI view's count line); AI off: the stats line is back.
 - **E4 A double-click on a circle** toggles once (the row's double-click guard).
 - **E5 The narrowest panel** → the header line `⋯ Sum Closed ⏷ +` is whole at the panel's 192 DIP floor.
 - **E6 No hooks.log `[exc]` line** for any of it.
+
+---
+
+### SP-22 · Closed tabs: By State's seventh row lists only the closed sessions, or leaves them out
+
+> **Since** 2026-12-24 (NOT BUILT) · **P1** · **Needs** F-S2 (two open sessions) and at least one closed session with a
+> transcript · **Spec** SIDE_PANEL.md §2l *Closed tabs*, §2r, §2s
+
+**Promise.** The funnel's By State ends in a row **Closed tabs** (the tab's half-filled dot): ✓ lists only the closed sessions,
+⊘ leaves them out, and it adds up with the states. The header's **Closed** toggle alone decides whether the list holds closed
+sessions at all: the filter narrows what is there and never moves the toggle. The stats line's closed circle is the same row.
+
+**Phases**
+1. **The row.** *Do:* Closed on (`am.side.sess`); wait for the divider "CLOSED · N"; funnel ▸ By State. *Expect:*
+   `am.side.filter.state.closed` ("Closed tabs") is the section's last row and its count is N.
+2. **Only closed.** *Do:* click it. *Expect:* the panel stays open, the row's ItemStatus "checked"; both open cards go and the
+   list starts with the divider; `stats_count()` "N of N+2"; one chip "Closed" (`am.side.chip.state`); the closed circle
+   "checked", the open states' circles "not listed" with their counts; `am.side.sess` still "on".
+3. **It adds up.** *Do:* click the row of the state one open session is in. *Expect:* that card above the divider again, the
+   closed ones still below it, the chip "<State> or Closed".
+4. **Left out.** *Do:* click Closed tabs' ⊘ (`am.side.filter.state.closed.not`), then drop the state. *Expect:* the open cards
+   alone, no divider; the chip's words "not Closed" (`am.side.chip.notState`); the closed circle "left out", its count N kept.
+5. **The circle.** *Do:* Clear; past the double-click time click `stats_circle("closed")`, then again. *Expect:* as phase 2, then
+   everything back. *Do:* right-click it. *Expect:* as phase 4; no menu opens.
+6. **The toggle decides.** *Do:* Clear, pick Closed tabs, click `am.side.sess` off. *Expect:* no card; the list's last line reads
+   "No closed tabs: Closed is off in the header" (`am.side.history.footer`); the row and the circle count 0, the circle still
+   there. *Do:* `am.side.sess` on. *Expect:* the line goes, the closed sessions come; the pick never moved.
+7. **Restart.** *Do:* with Closed tabs picked, close and reopen the window. *Expect:* the pick is back; `windows/<id>.json` has
+   `"closed": true` in `sidePanelFilters` and no `"states"`.
+
+**Edge cases**
+- **E1 A deep scroll survives** → scroll until several ranges are loaded, pick Running on the stats line, drop it: the closed rows
+  are back in the same update, as many as were loaded; hooks.log gains no `history query` line for the two clicks.
+- **E2 By Folder with Closed tabs picked** → the folder card's list and the submenu's lines count the closed sessions; a pick
+  lists that many.
+- **E3 A paused row** → a click on Closed tabs resumes it, like any pick.
+- **E4 No hooks.log `[exc]` line** for any of it.
 
 ---
 

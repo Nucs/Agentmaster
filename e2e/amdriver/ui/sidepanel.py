@@ -75,9 +75,18 @@ THE STATS ROW (SIDE_PANEL.md §2s; a build of 2026-11-26 or later — NOT BUILT 
 shows ALWAYS in card mode, as two lines. The first is the stats line: a circle per state with sessions, each a button
 'am.side.stats.<running|waiting|approval|error|idle|done>' named '<State>, N sessions' whose click toggles that state in By
 State (ItemStatus 'checked' / 'checked; paused' / 'not listed' / ''), the closed sessions' half-filled dot while Closed lists
-them (a text, 'am.side.stats.closed', named 'closed, N sessions'), then the count — still 'am.side.filterRow.count' —
-reading 'N sessions', or 'N of M' while a filter is picked or text typed. The chips, Pause filter and Clear are the second
-line, shown only while a filter is picked or text typed. stats_circles / stats_count / stats_circle read them.
+them ('am.side.stats.closed': a button like the others since the Closed tabs row, below; before it a text named 'closed, N
+sessions'), then the count — still 'am.side.filterRow.count' — reading 'N sessions', or 'N of M' while a filter is picked or
+text typed. The chips, Pause filter and Clear are the second line, shown only while a filter is picked or text typed.
+stats_circles / stats_count / stats_circle read them.
+
+CLOSED TABS (SIDE_PANEL.md §2l "Closed tabs"; a build of 2026-12-24 or later — NOT BUILT on that day): By State's seventh
+row, after Done: am.side.filter.state.closed 'Closed tabs' (its ⊘ am.side.filter.state.closed.not), a state row like the six
+above it. Checked, the list holds only the closed sessions; left out, none of them. The header's Closed toggle (SESS_ID)
+still decides alone whether the list has closed sessions at all: with it off the row counts 0, and with the row checked the
+list is empty but for one line at its end, 'No closed tabs: Closed is off in the header' (am.side.history.footer). The stats
+line's closed circle is this row's: named 'Closed, N sessions', a click checks the row, a right-click leaves it out, and its
+ItemStatus reads as a state circle's.
 
 PAUSE FILTER / RESUME FILTER and a chip's click (SIDE_PANEL.md §2l; a build of 2026-11-12 or later — NOT BUILT on that
 day): a filter can be OFF without being dropped. Each chip's body is a button, <chip id>.toggle (named 'Pause the filter
@@ -181,13 +190,14 @@ CHIP_PART_SUFFIXES = (".remove", ".toggle")
 """The id endings of a chip's BUTTONS: an id that starts with CHIP_ID_PREFIX and ends in none of these is a chip's words."""
 STATS_ID_PREFIX = "am.side.stats."
 """The stats line's circles (SIDE_PANEL.md §2s; a build of 2026-11-26 or later): `<prefix><By State token>` a state's
-circle (a button: its click toggles the state in By State), `<prefix>closed` the closed sessions' circle (a text: no
-click). A circle with no session is collapsed (absent from UI Automation), unless its state is picked."""
+circle (a button: its click toggles the state in By State), `<prefix>closed` the closed sessions' circle (a button too since
+the Closed tabs row, a build of 2026-12-24 or later; before it a text: no click). A circle with no session is collapsed
+(absent from UI Automation), unless its state is picked or left out."""
 STATS_COUNT_ID = "am.side.filterRow.count"
 """The stats line's count after the circles: 'N sessions', or 'N of M' while a filter is picked or text is typed (the chips
 row's own count's id, kept: on a build before 2026-11-26 it shows only while the chips row does, always 'N of M')."""
 STATS_COUNT_RE = re.compile(r", (\d+) sessions?$")
-"""A circle's accessible name ends in its count: 'Running, 4 sessions', 'closed, 1 session'."""
+"""A circle's accessible name ends in its count: 'Running, 4 sessions', 'Closed, 1 session'."""
 CARD_FILTER_ID = "am.side.cardFilter"
 """A session card's right-click menu ▸ Filter, under Tags (SIDE_PANEL.md §2l "The card's Filter menu"; a build of
 2026-11-12 or later). Its lines' ids are this plus: '.folder' (the Folder submenu), '.folder.<N>' (N = the level, 0 = the
@@ -721,9 +731,11 @@ class SidePanel:
         """The stats line's circles, left to right (SIDE_PANEL.md §2s): each circle's token -> (its count, its ItemStatus).
 
         A state's token is its By State token ('running', 'waiting', 'approval', 'error', 'idle', 'done'); its status is
-        'checked' (picked, the state filter applying), 'checked; paused' (picked, the filter paused or its chip off), 'not
-        listed' (dimmed: the state filter applies and does not pick it) or ''. The closed circle's token is 'closed', its status
-        always ''. A state with no session has no circle unless it is picked.
+        'checked' (picked, the state filter applying), 'checked; paused' (picked, the filter paused or its chip off), 'left
+        out' / 'left out; paused' (its ⊘: a build of 2026-12-05 or later), 'not listed' (dimmed: the state filter applies and
+        does not pick it) or ''. The closed circle's token is 'closed'; its status reads the same since the Closed tabs row (a
+        build of 2026-12-24 or later) and is always '' before it. A state with no session has no circle unless it is picked or
+        left out.
 
         Returns:
             The circles in screen order (a dict keeps insertion order); a count that could not be read from the name is -1.
@@ -745,16 +757,18 @@ class SidePanel:
         return next((k.name for k in self.controls() if k.automation_id == STATS_COUNT_ID), "")
 
     def stats_circle(self, token: str) -> uia.Element:
-        """One state's circle button, to click (a click toggles that state in By State, after the app's double-click guard:
-        leave more than the system's double-click time between two clicks on the row).
+        """One circle's button, to click (a click toggles its value in By State, after the app's double-click guard: leave
+        more than the system's double-click time between two clicks on the row).
 
         Args:
-            token: The state's By State token ('running', 'waiting', 'approval', 'error', 'idle', 'done').
+            token: The state's By State token ('running', 'waiting', 'approval', 'error', 'idle', 'done'), or 'closed' for the
+                closed sessions' circle (the Closed tabs row's: it never moves the header's Closed toggle).
         Returns:
             The button (its name '<State>, N sessions', its ItemStatus as stats_circles reads it).
         Raises:
-            LookupError: When the row shows no circle for that state (no session in it and not picked), or on a build before
-                the stats row. The closed circle is not a button: read it through stats_circles.
+            LookupError: When the row shows no circle for that value (no session in it, not picked and not left out), or on a
+                build before the stats row. For 'closed' also on a build before 2026-12-24, whose closed circle is no button:
+                read it through stats_circles there.
         """
         wanted = f"{STATS_ID_PREFIX}{token}"
         for k in self.controls():

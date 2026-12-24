@@ -4585,7 +4585,12 @@ namespace Agentmaster
     struct SidePanelFilters
     {
         std::vector<SidePanelFolderFilter> folders; // By Folder: OR between them; empty = no folder constraint
-        uint32_t states{ 0 }; // By State: SidePanelStateChoice bits (SidePanelFilters.h), OR between them; 0 = no state constraint
+        // By State: SidePanelStateChoice bits (SidePanelFilters.h) and Closed's (kSidePanelClosedStateBit: the sessions with no
+        // open tab — SIDE_PANEL.md §2l "Closed tabs", the user's request of 2026-12-24), OR between them; 0 = no state
+        // constraint. A closed session is in Closed alone, so session states picked without it hide every closed session.
+        // ⚠ The pick FILTERS the closed sessions the header's Closed toggle lists; it never brings them (their "it stays
+        // working as today while filter is ontop of it filtering it"). Saved as "states" + a key of Closed's own ("closed").
+        uint32_t states{ 0 };
         std::vector<std::wstring> tags; // By Tag: display spellings, OR between them and `untagged`; empty + !untagged = no tag constraint
         bool untagged{ false }; // By Tag's "Untagged": a session carrying no tag passes (OR with `tags`)
         bool draft{ false }; // the flag "Unsent draft": only sessions whose input box holds a draft
@@ -4624,7 +4629,7 @@ namespace Agentmaster
         // Every member below is empty / false / 0 by default, so a record of an older build reads as "no NOT", and an older
         // build keeps these keys as residue (they are new keys: PERSISTENCE.md §17).
         std::vector<SidePanelFolderFilter> notFolders; // ⊘ By Folder: hides the sessions any of them covers (working or inferred folder); each its own chip and switch (`off`). A folder (by key) is in `folders` or here, never both
-        uint32_t notStates{ 0 }; // ⊘ By State: SidePanelStateChoice bits; hides the sessions in any of these states (a closed session is in none, so it is never hidden by them)
+        uint32_t notStates{ 0 }; // ⊘ By State: the same bits as `states`; hides the sessions in any of these states (a closed session is in Closed alone: only ⊘ Closed hides it). Saved as "notStates" + "notClosed"
         std::vector<std::wstring> notTags; // ⊘ By Tag: display spellings; hides the sessions carrying any of these tags
         bool notUntagged{ false }; // ⊘ Untagged: hides the sessions that carry no tag
         bool notDraft{ false }; // ⊘ Unsent draft: hides the sessions whose input box holds a draft

@@ -67,7 +67,25 @@
 //     lifts the row's own ⊘), and By Tag's and By Folder's counts keep every OTHER ⊘ of theirs (SidePanelFilterMatcher::
 //     CarriesOtherNotTag, OtherNotFolderCovers).
 //
-// WHAT lives here (no WinRT, no XAML, no file IO): the facets and their bits, the six states and the four "active within"
+// CLOSED TABS (the user's request of 2026-12-24: "Add to sidemenu's filter a row for Closed Tabs which allows to only show
+// closed tabs or exclude filterwise closed tabs"; their picks the same day, from live mockups: the row goes "Inside By State",
+// and while Closed in the header is off "it stays working as today while filter is ontop of it filtering it"): By State has a
+// SEVENTH value beside the six session states, Closed (kSidePanelClosedStateBit) — the sessions with no open tab, which the
+// header's Closed toggle lists below the open cards (SIDE_PANEL.md §2r, SidePanelHistory.h):
+//   - it is picked like a state: it widens the others (✓ Idle + ✓ Closed lists both), has its ⊘, and shares their chip, its
+//     switch and the pause;
+//   - a closed session is in Closed and in NO session state: ✓ Running alone hides it (as before the row existed), ⊘ Running
+//     never does;
+//   - the TOGGLE ALONE decides whether closed sessions are in the list at all; the filter only narrows what the list holds.
+//     Neither ever moves the other, so ✓ Closed with the toggle off lists nothing (SidePanelHistory.h's
+//     SidePanelClosedOffHint says why at the end of the list);
+//   - By State gives EVERY closed session the same verdict, so the list asks it once for all of them and shows or hides them
+//     at the click (SidePanelStatesKeepClosed); the query that finds them, which can take seconds on a busy PC, is built
+//     without By State (SidePanelHistory.h's SidePanelHistoryQueryFilters);
+//   - it is saved under keys of its own ("closed", "notClosed"), never as a word in "states": an older build rewrites
+//     "states" from the words it knows at every save, and would drop it there.
+//
+// WHAT lives here (no WinRT, no XAML, no file IO): the facets and their bits, the six states, Closed, the four "active within"
 // windows the panel offers, the filter record and its edits, the per-session facts the predicate reads, the compiled
 // matcher (folder keys and tag names folded once per list update), the chips the row shows and what each chip's ✕ leaves,
 // and the record's JSON (normalized on load: a hand-edited file can never make a filter that hides cards for a reason the
@@ -107,7 +125,7 @@ namespace Agentmaster
     enum class SidePanelFacet : uint8_t
     {
         Folder, // By Folder (the "+" card in pick mode): the session works in a picked folder (or under it)
-        State, // By State: the session's state is one of the picked ones
+        State, // By State: the session's state is one of the picked ones (a closed session's only state here is Closed: SidePanelStateBitOf)
         Tag, // By Tag: the session carries a picked tag, or carries none while "Untagged" is picked
         Draft, // the flag "Unsent draft": the session's input box holds a draft (the 3 dots)
         Unread, // the flag "Unread": the session is in the unread census (its tab's red ring)
@@ -121,7 +139,7 @@ namespace Agentmaster
         // Each passes a session that matches NONE of its ⊘ picks — exactly the sessions its ✓ twin would NOT keep — and an
         // empty one passes everything. After ForkFamily, so no earlier value moved; SidePanelFacetTwin pairs them up.
         NotFolder, // ⊘ By Folder (the panel's By Folder submenu, a card's menu): no ⊘ folder covers the session
-        NotState, // ⊘ By State: the session is in none of the ⊘ states (a closed session is in none)
+        NotState, // ⊘ By State: the session is in none of the ⊘ states (a closed session is in Closed alone, so only ⊘ Closed hides it)
         NotTag, // ⊘ By Tag: the session carries none of the ⊘ tags, and carries one while ⊘ Untagged is picked
         NotDraft, // ⊘ Unsent draft: the session's input box holds no draft
         NotUnread, // ⊘ Unread: the session is not in the unread census
@@ -348,8 +366,9 @@ namespace Agentmaster
 
     // ===== The states (By State) ========================================================================================
 
-    // One state the By State section offers: the session state, its bit in SidePanelFilters::states, the words the panel and the
-    // chip show, and the token the window record stores (never the words: a renamed label must not lose a saved filter).
+    // One session state the By State section offers (Closed, its seventh row, is no session state: kSidePanelClosedStateBit): the
+    // session state, its bit in SidePanelFilters::states, the words the panel and the chip show, and the token the window
+    // record stores (never the words: a renamed label must not lose a saved filter).
     struct SidePanelStateChoice
     {
         SessionState state; // the session state this entry matches
@@ -357,8 +376,10 @@ namespace Agentmaster
         const wchar_t* label; // the panel's and the chip's words ("Waiting for you")
         const wchar_t* token; // the window record's stable token ("waiting")
     };
-    // The six states, in the board's column order (Running · Waiting-for-you · Needs-approval · Error · Idle · Done), the order
-    // the panel lists them and the chip names them in.
+    // The six SESSION states, in the board's column order (Running · Waiting-for-you · Needs-approval · Error · Idle · Done), the
+    // order the panel lists them and the chip names them in. ⚠ Closed is not an entry (kSidePanelClosedStateBit): this table is
+    // searched by session state, and a closed session carries one (its record's last, Idle in the facts), so an entry for
+    // Closed would have to claim some state's value and be counted as it.
     inline constexpr SidePanelStateChoice kSidePanelStateChoices[] = {
         { SessionState::Running, 1u << 0, L"Running", L"running" },
         { SessionState::WaitingForInput, 1u << 1, L"Waiting for you", L"waiting" },
@@ -367,10 +388,35 @@ namespace Agentmaster
         { SessionState::Idle, 1u << 4, L"Idle", L"idle" },
         { SessionState::Done, 1u << 5, L"Done", L"done" },
     };
-    // Every state bit at once: a stored mask is cut to it on load (a bit no state owns can never hide a card).
-    inline constexpr uint32_t kSidePanelAllStateBits = 0x3Fu;
+    // The six session states' bits at once: what the record's "states" / "notStates" lists hold (SidePanelFiltersToJson). Read
+    // from the table itself, so an entry added there can never be missing here.
+    inline constexpr uint32_t kSidePanelSessionStateBits = []() noexcept {
+        uint32_t bits = 0;
+        for (const auto& choice : kSidePanelStateChoices)
+        {
+            bits |= choice.bit;
+        }
+        return bits;
+    }();
+    // CLOSED — By State's seventh value (SIDE_PANEL.md §2l "Closed tabs"; the user's request of 2026-12-24): the session has no
+    // open tab, so the header's Closed toggle lists it below the open cards. A bit of the same masks as the states
+    // (SidePanelFilters::states / notStates), so every rule of a state pick — ✓ or ⊘ never both, the chip and its switch, the
+    // pause, "a pick resumes" — holds for it with no rule of its own.
+    // ⚠ A session state added to the table takes ANOTHER bit than this one: the static_assert refuses a shared one, which would
+    // list that state's sessions as closed.
+    inline constexpr uint32_t kSidePanelClosedStateBit = 1u << 6;
+    static_assert((kSidePanelSessionStateBits & kSidePanelClosedStateBit) == 0, "Closed's bit must be no session state's");
+    inline constexpr const wchar_t* kSidePanelClosedRowLabel = L"Closed tabs"; // the funnel row's words (the user's own)
+    inline constexpr const wchar_t* kSidePanelClosedLabel = L"Closed"; // its words beside the states': the chip's ("Idle or Closed"), the stats circle's
+    // Its word in every id (am.side.filter.state.closed, am.side.stats.closed) AND its key in the window record. ⚠ Saved
+    // records hold it: renaming it loses their pick.
+    inline constexpr const wchar_t* kSidePanelClosedToken = L"closed";
+    inline constexpr const wchar_t* kSidePanelNotClosedKey = L"notClosed"; // ⊘ Closed's key in the window record (the same warning)
+    // Every value By State offers, Closed included: a stored mask is cut to it on load (a bit no value owns can never hide a card).
+    inline constexpr uint32_t kSidePanelAllStateBits = kSidePanelSessionStateBits | kSidePanelClosedStateBit;
 
-    // The bit of a session state in SidePanelFilters::states.
+    // The bit of a session state in SidePanelFilters::states. ⚠ Of an OPEN session: a closed one carries a state too, but is
+    // judged as Closed — SidePanelStateBitOf asks the facts and never confuses the two.
     //   state   - the session's state.
     //   returns - its bit; 0 for a value no entry owns (none today — a future state would match no pick, never every pick).
     //   throws  - nothing.
@@ -384,6 +430,29 @@ namespace Agentmaster
             }
         }
         return 0;
+    }
+
+    // The words of a set of By State values, as a chip names them: "Running or Waiting for you", "Idle or Closed" — the six
+    // states in the board's order, Closed last (its row's place in the panel, and its cards' in the list).
+    //   bits    - SidePanelFilters::states or notStates; a bit no value owns adds nothing.
+    //   returns - the words, joined by " or "; "" when no value is in the set.
+    //   throws  - std::bad_alloc.
+    [[nodiscard]] inline std::wstring SidePanelStateWords(uint32_t bits)
+    {
+        std::wstring words;
+        const auto add = [&](const wchar_t* label) { words += (words.empty() ? L"" : L" or ") + std::wstring{ label }; };
+        for (const auto& choice : kSidePanelStateChoices)
+        {
+            if ((bits & choice.bit) != 0)
+            {
+                add(choice.label);
+            }
+        }
+        if ((bits & kSidePanelClosedStateBit) != 0)
+        {
+            add(kSidePanelClosedLabel);
+        }
+        return words;
     }
 
     // ===== Active within ================================================================================================
@@ -765,6 +834,23 @@ namespace Agentmaster
         return SidePanelFacetsInEffect(filters) != 0;
     }
 
+    // Do By State and its ⊘, as they apply now, let CLOSED sessions through (SIDE_PANEL.md §2l "Closed tabs")? Every closed
+    // session is in the one value Closed, so the two facets give all of them this one answer: the card list asks it once and
+    // shows every closed row its query found, or none, the moment a state is clicked, without waiting for the next query (which
+    // is built without the two facets: SidePanelHistory.h's SidePanelHistoryQueryFilters). It is SidePanelFilterMatcher's own
+    // verdict on them, read without a session at hand; TestSidePanelFilters holds the two equal.
+    // ⚠ Not "are closed sessions listed": the header's Closed toggle decides whether the list has any (the user's "it stays
+    // working as today while filter is ontop of it filtering it"), and the other facets judge each of them.
+    //   filters - the record as it is (its pause and its chips' switches count: a pick that is off hides nothing).
+    //   returns - false while ✓ By State applies without Closed, or ⊘ By State applies with it; true otherwise.
+    //   throws  - nothing.
+    [[nodiscard]] inline bool SidePanelStatesKeepClosed(const SidePanelFilters& filters) noexcept
+    {
+        const bool otherStatesOnly = SidePanelFacetInEffect(filters, SidePanelFacet::State) && (filters.states & kSidePanelClosedStateBit) == 0;
+        const bool closedLeftOut = SidePanelFacetInEffect(filters, SidePanelFacet::NotState) && (filters.notStates & kSidePanelClosedStateBit) != 0;
+        return !otherStatesOnly && !closedLeftOut;
+    }
+
     // Does the typed text narrow the list now: the box holds a query, the row is not paused, and the text's own chip is on.
     //   filters    - the record (its pause covers the typed text: the user's "Everything in the row").
     //   textActive - the filter box holds a query.
@@ -1002,9 +1088,10 @@ namespace Agentmaster
         return true;
     }
 
-    // Toggle one state of By State. A state turned ON stops being ⊘ (a value is ✓ or ⊘, never both).
+    // Toggle one state of By State. A state turned ON stops being ⊘ (a value is ✓ or ⊘, never both). ⚠ Closed is toggled in
+    // the FILTER alone: whether closed sessions are in the list at all stays the header's Closed toggle's.
     //   filters - the record to edit.
-    //   bit     - a SidePanelStateChoice::bit; a value outside kSidePanelAllStateBits changes nothing.
+    //   bit     - a SidePanelStateChoice::bit or kSidePanelClosedStateBit; a value outside kSidePanelAllStateBits changes nothing.
     //   returns - true when the record changed.
     //   throws  - nothing.
     inline bool SidePanelToggleState(SidePanelFilters& filters, uint32_t bit) noexcept
@@ -1023,9 +1110,10 @@ namespace Agentmaster
     }
 
     // Toggle one state of ⊘ By State (the state row's ⊘, a stats circle's right-click, a card's "Not <state>"): left out ->
-    // back, else left out. A state turned ⊘ stops being ✓.
+    // back, else left out. A state turned ⊘ stops being ✓. ⊘ Closed hides the closed sessions the header's Closed toggle
+    // lists; the toggle itself stays as it is.
     //   filters - the record to edit.
-    //   bit     - a SidePanelStateChoice::bit; a value outside kSidePanelAllStateBits changes nothing.
+    //   bit     - a SidePanelStateChoice::bit or kSidePanelClosedStateBit; a value outside kSidePanelAllStateBits changes nothing.
     //   returns - true when the record changed.
     //   throws  - nothing.
     inline bool SidePanelToggleNotState(SidePanelFilters& filters, uint32_t bit) noexcept
@@ -1264,10 +1352,21 @@ namespace Agentmaster
         // union of THOSE families, gathered like `inForkFamily`'s. Read only by the NotForkFamily facet.
         bool inNotForkFamily{ false };
         // The session has NO open tab: a row of the "Sess" history below the open cards (SIDE_PANEL.md §2r,
-        // SidePanelHistoryFactsOf). The State facet reads it — a closed session is in no state, so every By State pick hides
-        // it. False for every open card (the default), which keeps their verdicts exactly as they were.
+        // SidePanelHistoryFactsOf). The State facet and its ⊘ read it INSTEAD of `state` (SidePanelStateBitOf): a closed
+        // session is in Closed and in no session state, so a pick of session states alone hides it. False for every open card
+        // (the default), which keeps their verdicts exactly as they were.
         bool closed{ false };
     };
+
+    // The ONE By State value a session is in — what the State facet and its ⊘ judge: Closed for a session with no open tab,
+    // else its state's own bit.
+    //   facts   - the session's facts (`closed` and `state` are read).
+    //   returns - the bit; 0 for an open session whose state no entry owns (none today), which then matches no pick, ✓ or ⊘.
+    //   throws  - nothing.
+    [[nodiscard]] inline uint32_t SidePanelStateBitOf(const SidePanelFilterFacts& facts) noexcept
+    {
+        return facts.closed ? kSidePanelClosedStateBit : SidePanelStateBit(facts.state);
+    }
 
     // A filter record COMPILED for one list update: the picked folders' keys and the picked tags' folded names computed once,
     // so judging a session costs a few comparisons per facet. Build one per update (it holds the clock of that update).
@@ -1368,9 +1467,11 @@ namespace Agentmaster
         {
             uint32_t passed = 0;
             passed |= _FolderOk(facts) ? SidePanelFacetBit(SidePanelFacet::Folder) : 0u;
-            // A CLOSED session (SIDE_PANEL.md §2r, the "Sess" history below the open cards) has no live state: it is in none of
-            // the picked states, so any By State pick hides it; with no pick it passes like every session.
-            passed |= (_states == 0 || (!facts.closed && (_states & SidePanelStateBit(facts.state)) != 0)) ? SidePanelFacetBit(SidePanelFacet::State) : 0u;
+            // The one By State value the session is in, read by the State facet here and by its ⊘ below. A CLOSED session
+            // (SIDE_PANEL.md §2r, the "Sess" history below the open cards) has no live state: its value is Closed, so a pick of
+            // session states alone hides it and ✓ Closed keeps it; with no pick it passes like every session.
+            const uint32_t stateBit = SidePanelStateBitOf(facts);
+            passed |= (_states == 0 || (_states & stateBit) != 0) ? SidePanelFacetBit(SidePanelFacet::State) : 0u;
             passed |= _TagOk(facts) ? SidePanelFacetBit(SidePanelFacet::Tag) : 0u;
             passed |= (!_draft || facts.draft) ? SidePanelFacetBit(SidePanelFacet::Draft) : 0u;
             passed |= (!_unread || facts.unread) ? SidePanelFacetBit(SidePanelFacet::Unread) : 0u;
@@ -1383,10 +1484,10 @@ namespace Agentmaster
             passed |= (_branches.empty() || std::find(_branches.begin(), _branches.end(), facts.branch) != _branches.end()) ? SidePanelFacetBit(SidePanelFacet::Branch) : 0u;
             passed |= (!_family || facts.inForkFamily) ? SidePanelFacetBit(SidePanelFacet::ForkFamily) : 0u;
             // THE ⊘ TWINS (SIDE_PANEL.md §2l "NOT: leave out"): each passes a session that matches NONE of its picks — the very
-            // test its ✓ twin keeps a session by, turned around. So a closed session (in no state) is never hidden by ⊘ By
-            // State, an unknown activity never by ⊘ Active within, an unknown branch never by ⊘ By Branch.
+            // test its ✓ twin keeps a session by, turned around. So a closed session (in Closed alone) is hidden by ⊘ Closed and
+            // never by a ⊘ session state, an unknown activity never by ⊘ Active within, an unknown branch never by ⊘ By Branch.
             passed |= _NotFolderOk(facts) ? SidePanelFacetBit(SidePanelFacet::NotFolder) : 0u;
-            passed |= (_notStates == 0 || facts.closed || (_notStates & SidePanelStateBit(facts.state)) == 0) ? SidePanelFacetBit(SidePanelFacet::NotState) : 0u;
+            passed |= (_notStates & stateBit) == 0 ? SidePanelFacetBit(SidePanelFacet::NotState) : 0u;
             passed |= _NotTagOk(facts) ? SidePanelFacetBit(SidePanelFacet::NotTag) : 0u;
             passed |= (!_notDraft || !facts.draft) ? SidePanelFacetBit(SidePanelFacet::NotDraft) : 0u;
             passed |= (!_notUnread || !facts.unread) ? SidePanelFacetBit(SidePanelFacet::NotUnread) : 0u;
@@ -1853,32 +1954,31 @@ namespace Agentmaster
             chip.tip = std::move(tip);
             chips.push_back(std::move(chip));
         }
+        // The states, Closed among them (SIDE_PANEL.md §2l "Closed tabs"): one chip, one ⊘ chip. Their tooltips name the closed
+        // tabs apart ("are Closed now" would say nothing of what a closed tab is, or of the header's Closed that lists them).
+        const std::wstring closedMeans = L"the sessions open in no tab, which Closed in the header lists below the cards";
         if ((filters.states & kSidePanelAllStateBits) != 0)
         {
             SidePanelFilterChip chip;
             chip.kind = SidePanelChipKind::State;
-            for (const auto& choice : kSidePanelStateChoices)
-            {
-                if ((filters.states & choice.bit) != 0)
-                {
-                    chip.text += (chip.text.empty() ? L"" : L" or ") + std::wstring{ choice.label };
-                }
-            }
-            chip.tip = L"Sessions that are " + chip.text + L" now.";
+            chip.text = SidePanelStateWords(filters.states);
+            const std::wstring sessionStates = SidePanelStateWords(filters.states & kSidePanelSessionStateBits);
+            const bool closed = (filters.states & kSidePanelClosedStateBit) != 0;
+            chip.tip = !closed               ? L"Sessions that are " + sessionStates + L" now." :
+                       sessionStates.empty() ? L"Closed tabs: " + closedMeans + L"." :
+                                               L"Sessions that are " + sessionStates + L" now, and closed tabs: " + closedMeans + L".";
             chips.push_back(std::move(chip));
         }
         if ((filters.notStates & kSidePanelAllStateBits) != 0)
         {
             SidePanelFilterChip chip;
             chip.kind = SidePanelChipKind::NotState;
-            for (const auto& choice : kSidePanelStateChoices)
-            {
-                if ((filters.notStates & choice.bit) != 0)
-                {
-                    chip.text += (chip.text.empty() ? L"" : L" or ") + std::wstring{ choice.label };
-                }
-            }
-            chip.tip = L"Leaves out the sessions that are " + chip.text + L" now.";
+            chip.text = SidePanelStateWords(filters.notStates);
+            const std::wstring sessionStates = SidePanelStateWords(filters.notStates & kSidePanelSessionStateBits);
+            const bool closed = (filters.notStates & kSidePanelClosedStateBit) != 0;
+            chip.tip = !closed               ? L"Leaves out the sessions that are " + sessionStates + L" now." :
+                       sessionStates.empty() ? L"Leaves out the closed tabs: " + closedMeans + L"." :
+                                               L"Leaves out the sessions that are " + sessionStates + L" now, and the closed tabs: " + closedMeans + L".";
             chips.push_back(std::move(chip));
         }
         if (!filters.tags.empty() || filters.untagged)
@@ -2576,7 +2676,9 @@ namespace Agentmaster
             }
             o.Set(L"folders", std::move(arr));
         }
-        if ((filters.states & kSidePanelAllStateBits) != 0)
+        // The SESSION states alone: Closed goes to a key of its own ("closed", below), so the list is written only when it holds a
+        // word — a record whose one state pick is Closed writes no empty list.
+        if ((filters.states & kSidePanelSessionStateBits) != 0)
         {
             json::Value arr = json::Value::MkArr();
             for (const auto& choice : kSidePanelStateChoices)
@@ -2603,6 +2705,12 @@ namespace Agentmaster
                 o.Set(key, json::Value::MkBool(true));
             }
         };
+        // ✓ Closed (SIDE_PANEL.md §2l "Closed tabs") under a NEW key, never as a word in "states": an older build asks for
+        // "states", skips a word it does not know and writes the list again from the ones it does, so the pick would be gone
+        // after one save there — a key it never asks for rides along as residue (StateCompat.h). That build applies the
+        // record without it: By State then narrows to the session states beside it, or not at all. ⚠ As for the ⊘ keys below, a
+        // record that holds NOTHING an older build knows is "no filter" to it, and its save drops the whole object.
+        flag(kSidePanelClosedToken, (filters.states & kSidePanelClosedStateBit) != 0);
         flag(L"untagged", filters.untagged);
         flag(L"draft", filters.draft);
         flag(L"unread", filters.unread);
@@ -2658,7 +2766,7 @@ namespace Agentmaster
             }
             o.Set(L"notFolders", std::move(arr));
         }
-        if ((filters.notStates & kSidePanelAllStateBits) != 0)
+        if ((filters.notStates & kSidePanelSessionStateBits) != 0)
         {
             json::Value arr = json::Value::MkArr();
             for (const auto& choice : kSidePanelStateChoices)
@@ -2670,6 +2778,7 @@ namespace Agentmaster
             }
             o.Set(L"notStates", std::move(arr));
         }
+        flag(kSidePanelNotClosedKey, (filters.notStates & kSidePanelClosedStateBit) != 0); // ⊘ Closed: its own key too, for the reason "closed" has one
         const auto writeList = [&](const wchar_t* key, const std::vector<std::wstring>& values) {
             if (values.empty())
             {
@@ -2785,6 +2894,8 @@ namespace Agentmaster
                 }
             }
         }
+        // ✓ Closed: a key of its own beside the list (SidePanelFiltersToJson says why); anything but `true` reads as not picked.
+        raw.states |= v.BoolAt(kSidePanelClosedToken, false) ? kSidePanelClosedStateBit : 0u;
         raw.untagged = v.BoolAt(L"untagged", false);
         raw.draft = v.BoolAt(L"draft", false);
         raw.unread = v.BoolAt(L"unread", false);
@@ -2883,6 +2994,7 @@ namespace Agentmaster
             }
             return values;
         };
+        raw.notStates |= v.BoolAt(kSidePanelNotClosedKey, false) ? kSidePanelClosedStateBit : 0u; // ⊘ Closed, beside its list as "closed" is
         raw.notTags = readList(L"notTags");
         raw.notUntagged = v.BoolAt(L"notUntagged", false);
         raw.notDraft = v.BoolAt(L"notDraft", false);

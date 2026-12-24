@@ -105,7 +105,12 @@
 // of 2026-11-28 ("ALL those filters there should not be replacing but appending themselves to existing filter") a pick
 // ADDS: the record of each line, each kind added beside whatever the filter holds (the other picks, the switches and the
 // typed text untouched), the check while a pick is in effect (by identity), its click taking that one pick out, a dimmed
-// or paused pick switched on, a fork family named twice taken out in one click, a line that names nothing.
+// or paused pick switched on, a fork family named twice taken out in one click, a line that names nothing. And CLOSED TABS
+// (the user's request of 2026-12-24, "a row for Closed Tabs which allows to only show closed tabs or exclude filterwise closed
+// tabs"), By State's seventh value: its bit, words and record keys; what each mix of picks and NOTs lists, a closed session
+// judged by that value alone whatever state its record says; the states' own edits, switches, pause and "a pick resumes"; the
+// one answer the list gives for every closed session, equal to the matcher over every By State record there is; the counts;
+// the chips' words and tooltips; and the JSON - keys of its own, all 128 sets of the seven values, wrong types, the record.
 //
 // TestSidePanelStripReveal pins WHEN the collapsed panel's card shows (AgentMaster/SidePanelStripReveal.h, SIDE_PANEL.md
 // sections 2m and 2q; the user's requests of 2026-11-12 and 2026-11-20): near = within 25 DIPs of the 12 DIP card (37 from
@@ -136,9 +141,12 @@
 // stored tokens (all sixteen masks round-trip, case, separators, an unknown or partial token skipped); the text rule over a
 // closed row's names - AND across fields, the folder slash-insensitive, a whole GUID as identity on the id or the fork parent,
 // Fuzzy only when picked, a quoted phrase exact - and its touched paths (a folder, a leaf, never for a GUID); the facts a
-// closed row gives the funnel's matcher (a By State pick, Unread and Pinned hide it, its star, draft, tags, activity, folders
-// and branch are judged, the same facts as an OPEN card keep their old verdict); the order of every card order behind the
-// tiers, unknown times last, and a strict weak ordering over a seeded mix with equal and unknown keys; the ranges' rule; the
+// closed row gives the funnel's matcher (a pick of session states, Unread and Pinned hide it, Closed tabs lists it or leaves
+// it out, its star, draft, tags, activity, folders and branch are judged, the same facts as an OPEN card keep their old
+// verdict); CLOSED TABS (section 2l, the user's request of 2026-12-24): the query's filters are all that applies but By State,
+// and that one verdict asked by the list itself instead lists the very same rows, over a grid of rows and records; which
+// filter changes must ask the query again; the line that says the header's Closed is off; the order of every card order behind
+// the tiers, unknown times last, and a strict weak ordering over a seeded mix with equal and unknown keys; the ranges' rule; the
 // divider band's geometry (uniform offsets above, inside and below the band, the spacers on each side, an extent that is the
 // same for every realized range); and the words (the count's separators, the divider, the footer).
 //
@@ -148,11 +156,13 @@
 // the places (the six states in the board's order, the closed circle last; an unknown state counted nowhere); the counts as
 // the list update gathers them, replayed on the pure matcher - with no filter, a folder, a paused row or the state chip off
 // they add up to the list, and with a state picked the picked circle counts exactly the cards listed while an unpicked one
-// counts what a click would add, under every other filter; the circles - only states with sessions show, a picked state
-// keeps its circle at 0, an applied pick rings bright and dims the others, a paused row or an off chip holds the picks
-// (faint ring) and dims nothing, another facet's chip leaves it alone, the closed circle shows with closed rows and is never
-// ringed or dimmed; the count's words ("1119 of 1119" filtered, "N sessions" not, singular) and tooltip; and every circle's
-// tooltip (each click case, the paused row's note, the closed circle's words without a click), name and status.
+// counts what a click would add, under every other filter; with the header's Closed on the closed circle joins that sum, and
+// its count is the funnel's Closed tabs row's; the circles - only states with sessions show, a picked state keeps its circle
+// at 0, an applied pick rings bright and dims the others, a paused row or an off chip holds the picks (faint ring) and dims
+// nothing, another facet's chip leaves it alone, the closed circle is picked, left out, ringed and dimmed like a state's
+// (the user's request of 2026-12-24); the count's words ("1119 of 1119" filtered, "N sessions" not, singular) and tooltip; and
+// every circle's tooltip (each click case, the paused row's note, the closed circle's word on the header's Closed), name and
+// status.
 
 #include "m5_tests.h"
 
@@ -2068,8 +2078,28 @@ void TestSidePanelFilters()
             distinct = distinct && (seen & choice.bit) == 0 && SidePanelStateBit(choice.state) == choice.bit;
             seen |= choice.bit;
         }
-        CHECK(distinct && seen == kSidePanelAllStateBits, "filters states: six distinct bits, one per state, and they make the all-states mask");
+        CHECK(distinct && seen == kSidePanelSessionStateBits, "filters states: six distinct bits, one per state, and they make the session states' mask");
+        CHECK((seen & kSidePanelClosedStateBit) == 0 && kSidePanelAllStateBits == (seen | kSidePanelClosedStateBit) && kSidePanelAllStateBits == 0x7Fu,
+              "filters states: Closed is a seventh bit of its own, and By State's whole mask is the six and it");
         CHECK(std::wstring{ kSidePanelStateChoices[1].label } == L"Waiting for you" && std::wstring{ kSidePanelStateChoices[1].token } == L"waiting", "filters states: WaitingForInput reads 'Waiting for you' and stores 'waiting'");
+        // Closed's words and its two keys. They are in saved window records and in the e2e driver: a change here is a change of a
+        // stored format, never a rename.
+        CHECK(std::wstring{ kSidePanelClosedRowLabel } == L"Closed tabs" && std::wstring{ kSidePanelClosedLabel } == L"Closed" && std::wstring{ kSidePanelClosedToken } == L"closed" &&
+                  std::wstring{ kSidePanelNotClosedKey } == L"notClosed",
+              "filters states: Closed's row, chip and circle words, its id word and its record keys");
+        bool tokenFree = true;
+        for (const auto& choice : kSidePanelStateChoices)
+        {
+            tokenFree = tokenFree && std::wstring{ choice.token } != kSidePanelClosedToken;
+        }
+        CHECK(tokenFree, "filters states: no session state's token is Closed's (its id and its record key would then mean two things)");
+        // A set's words: the board's order, Closed last, whatever order the bits were picked in.
+        const uint32_t idle = SidePanelStateBit(SessionState::Idle);
+        const uint32_t running = SidePanelStateBit(SessionState::Running);
+        CHECK(SidePanelStateWords(0).empty() && SidePanelStateWords(1u << 9).empty(), "filters states: no value, or a bit no value owns, has no words");
+        CHECK(SidePanelStateWords(idle | running) == L"Running or Idle" && SidePanelStateWords(kSidePanelClosedStateBit) == L"Closed" &&
+                  SidePanelStateWords(kSidePanelClosedStateBit | idle | running) == L"Running or Idle or Closed",
+              "filters states: a set's words, in the panel's order with Closed last");
     }
 
     // Active within: the boundary.
@@ -3225,6 +3255,10 @@ void TestSidePanelFilters()
         add("folder", SidePanelFacet::NotFolder, [](SidePanelFilters& f, bool n) { n ? (void)SidePanelAddNotFolderFilter(f, L"K:\\src", true) : (void)SidePanelAddFolderFilter(f, L"K:\\src", true); });
         add("folder exactly", SidePanelFacet::NotFolder, [](SidePanelFilters& f, bool n) { n ? (void)SidePanelAddNotFolderFilter(f, L"K:\\src", false) : (void)SidePanelAddFolderFilter(f, L"K:\\src", false); });
         add("state", SidePanelFacet::NotState, [](SidePanelFilters& f, bool n) { (n ? f.notStates : f.states) = SidePanelStateBit(SessionState::Running) | SidePanelStateBit(SessionState::Done); });
+        // Closed tabs, alone and beside a state (the grid holds every state both open and closed, so a rule that judged a closed
+        // session by the state its facts carry would miss here).
+        add("closed", SidePanelFacet::NotState, [](SidePanelFilters& f, bool n) { (n ? f.notStates : f.states) = kSidePanelClosedStateBit; });
+        add("idle or closed", SidePanelFacet::NotState, [](SidePanelFilters& f, bool n) { (n ? f.notStates : f.states) = SidePanelStateBit(SessionState::Idle) | kSidePanelClosedStateBit; });
         add("tag", SidePanelFacet::NotTag, [](SidePanelFilters& f, bool n) { (n ? f.notTags : f.tags).push_back(L"wip"); });
         add("untagged", SidePanelFacet::NotTag, [](SidePanelFilters& f, bool n) { (n ? f.notUntagged : f.untagged) = true; });
         add("draft", SidePanelFacet::NotDraft, [](SidePanelFilters& f, bool n) { (n ? f.notDraft : f.draft) = true; });
@@ -3290,7 +3324,7 @@ void TestSidePanelFilters()
             std::wprintf(L"    the first kind that missed: %S\n", firstMiss);
         }
         CHECK(!firstMiss && judged == kinds.size() * 6 * 2 * 4 * 2 * 3 * 3 * 3 * 2,
-              "filters NOT: for every kind (folder, exactly, state, tag, untagged, the four flags, active, branch, fork family) a NOT pick hides exactly what its pick alone keeps - and only its own NOT bit fails");
+              "filters NOT: for every kind (folder, exactly, state, closed, a state or closed, tag, untagged, the four flags, active, branch, fork family) a NOT pick hides exactly what its pick alone keeps - and only its own NOT bit fails");
     }
 
     // THE RANGE (the user's "NOT active"): ✓ Active within 24 h + ⊘ 1 h lists the sessions active today but quiet this hour.
@@ -3701,6 +3735,253 @@ void TestSidePanelFilters()
         auto line = lines[3];
         line.negated = false;
         CHECK(!SidePanelSyncFolderMenuLine(line, f) && line.negated && !line.checked, "folder menu NOT: a sync marks a left-out folder's line");
+    }
+
+    // CLOSED TABS (SIDE_PANEL.md section 2l "Closed tabs"): By State's seventh value. The user's request of 2026-12-24, "Add to
+    // sidemenu's filter a row for Closed Tabs which allows to only show closed tabs or exclude filterwise closed tabs", and their
+    // pick of its place, "Inside By State".
+    const uint32_t idleBit = SidePanelStateBit(SessionState::Idle);
+    const uint32_t runningBit = SidePanelStateBit(SessionState::Running);
+    // One session twice, open and closed, with the state its record carries: the state must mean nothing once it has no tab.
+    const auto openIn = [](SessionState state) { return FilterFacts(L"K:\\a", L"", state); };
+    const auto closedFrom = [](SessionState state) {
+        auto f = FilterFacts(L"K:\\a", L"", state);
+        f.closed = true;
+        return f;
+    };
+    // Which sessions a pair of masks lists: every state's open and closed session, judged by the matcher.
+    //   states, notStates - the By State picks and their NOTs.
+    //   opens, closeds    - out: the open sessions' state bits it lists, and whether it lists ALL or NONE of the closed ones
+    //                       (anything between would mean a closed session's record state was read).
+    const auto listedBy = [&](uint32_t states, uint32_t notStates, uint32_t& opens, bool& allClosed, bool& noClosed) {
+        SidePanelFilters f;
+        f.states = states;
+        f.notStates = notStates;
+        const SidePanelFilterMatcher m{ f, kNow };
+        opens = 0;
+        allClosed = noClosed = true;
+        for (const auto& choice : kSidePanelStateChoices)
+        {
+            opens |= m.Matches(openIn(choice.state), true) ? choice.bit : 0u;
+            const bool listed = m.Matches(closedFrom(choice.state), true);
+            allClosed = allClosed && listed;
+            noClosed = noClosed && !listed;
+        }
+    };
+    {
+        bool bits = true;
+        for (const auto& choice : kSidePanelStateChoices)
+        {
+            bits = bits && SidePanelStateBitOf(openIn(choice.state)) == choice.bit && SidePanelStateBitOf(closedFrom(choice.state)) == kSidePanelClosedStateBit;
+        }
+        CHECK(bits, "filters closed: a session's By State value is its state while it has a tab, and Closed alone once it has none");
+        uint32_t opens = 0;
+        bool all = false;
+        bool none = false;
+        listedBy(kSidePanelClosedStateBit, 0, opens, all, none);
+        CHECK(opens == 0 && all, "filters closed: the pick lists only closed tabs - no open one in any state (the user's 'only show closed tabs')");
+        listedBy(0, kSidePanelClosedStateBit, opens, all, none);
+        CHECK(opens == kSidePanelSessionStateBits && none, "filters closed: its NOT leaves every closed tab out and no open one (the user's 'exclude filterwise closed tabs')");
+        listedBy(idleBit | kSidePanelClosedStateBit, 0, opens, all, none);
+        CHECK(opens == idleBit && all, "filters closed: Idle and Closed add up - the idle cards and the closed tabs");
+        listedBy(idleBit, 0, opens, all, none);
+        CHECK(opens == idleBit && none, "filters closed: Idle alone hides every closed tab, the ones whose record says Idle too (as before the row existed)");
+        listedBy(0, idleBit, opens, all, none);
+        CHECK(opens == (kSidePanelSessionStateBits & ~idleBit) && all, "filters closed: 'not Idle' never hides a closed tab, whatever its record says");
+        listedBy(idleBit, kSidePanelClosedStateBit, opens, all, none);
+        CHECK(opens == idleBit && none, "filters closed: Idle and 'not Closed' together - the idle cards alone");
+        listedBy(kSidePanelClosedStateBit, runningBit, opens, all, none);
+        CHECK(opens == 0 && all, "filters closed: Closed and 'not Running' together - the closed tabs alone");
+        listedBy(kSidePanelAllStateBits, 0, opens, all, none);
+        CHECK(opens == kSidePanelSessionStateBits && all, "filters closed: every row of By State checked lists everything");
+        listedBy(0, kSidePanelAllStateBits, opens, all, none);
+        CHECK(opens == 0 && none, "filters closed: every row of By State left out lists nothing");
+        listedBy(0, 0, opens, all, none);
+        CHECK(opens == kSidePanelSessionStateBits && all, "filters closed: no pick lists both");
+        // A state no entry owns (a newer build's, cast from a hand-edited record): no pick and no NOT claims it, open or closed.
+        SidePanelFilterFacts unknown = FilterFacts(L"K:\\a", L"", static_cast<SessionState>(200));
+        CHECK(SidePanelStateBitOf(unknown) == 0, "filters closed: an open session in an unknown state has no By State value - never Closed's");
+        unknown.closed = true;
+        CHECK(SidePanelStateBitOf(unknown) == kSidePanelClosedStateBit, "filters closed: ...and a closed one is Closed whatever its record says");
+    }
+
+    // The edits: Closed is picked and left out by the states' own rules, and never touches them.
+    {
+        SidePanelFilters f;
+        CHECK(SidePanelToggleState(f, runningBit) && SidePanelToggleState(f, kSidePanelClosedStateBit) && f.states == (runningBit | kSidePanelClosedStateBit),
+              "filters closed edits: picked beside a state, both stay");
+        CHECK(SidePanelToggleNotState(f, kSidePanelClosedStateBit) && f.states == runningBit && f.notStates == kSidePanelClosedStateBit,
+              "filters closed edits: left out, its pick goes and the state's stays (a value is picked or left out, never both)");
+        CHECK(SidePanelToggleState(f, kSidePanelClosedStateBit) && f.states == (runningBit | kSidePanelClosedStateBit) && f.notStates == 0,
+              "filters closed edits: picked again, its NOT goes");
+        CHECK(SidePanelToggleState(f, kSidePanelClosedStateBit) && f.states == runningBit && f.notStates == 0, "filters closed edits: a second click drops it and brings back no NOT");
+        CHECK(SidePanelActiveFacets(SidePanelFilters{ {}, kSidePanelClosedStateBit }, false) == SidePanelFacetBit(SidePanelFacet::State), "filters closed edits: it is By State's pick, no facet of its own");
+        SidePanelFilters alone;
+        (void)SidePanelToggleState(alone, kSidePanelClosedStateBit);
+        CHECK(SidePanelFiltersNarrow(alone) && SidePanelFiltersStatusText(alone) == L"1 filter on", "filters closed edits: alone it narrows the list and counts as one filter (the funnel lights)");
+        // The pause, the chip's switch, and "a pick resumes" are By State's.
+        auto off = alone;
+        off.offFacets = SidePanelFacetBit(SidePanelFacet::State);
+        CHECK(!SidePanelFiltersNarrow(off) && SidePanelFilterMatcher(off, kNow).Matches(openIn(SessionState::Idle), true), "filters closed edits: its chip switched off, the open cards are listed again");
+        SidePanelFilters paused;
+        paused.draft = true;
+        paused.paused = true;
+        auto picked = paused;
+        (void)SidePanelToggleState(picked, kSidePanelClosedStateBit);
+        CHECK(!SidePanelFiltersAfterPick(paused, picked).paused, "filters closed edits: picking it resumes a paused row, like any pick");
+        auto leftOut = paused;
+        (void)SidePanelToggleNotState(leftOut, kSidePanelClosedStateBit);
+        CHECK(!SidePanelFiltersAfterPick(paused, leftOut).paused, "filters closed edits: so does leaving it out");
+        auto dropped = SidePanelFiltersAfterPick(paused, picked);
+        dropped.paused = true;
+        auto without = dropped;
+        (void)SidePanelToggleState(without, kSidePanelClosedStateBit);
+        CHECK(SidePanelFiltersAfterPick(dropped, without).paused, "filters closed edits: dropping it resumes nothing");
+        SidePanelFilters stray;
+        stray.states = kSidePanelClosedStateBit | (1u << 7) | (1u << 20);
+        stray.notStates = kSidePanelClosedStateBit | (1u << 7);
+        const auto n = NormalizeSidePanelFilters(stray);
+        CHECK(n.states == kSidePanelClosedStateBit && n.notStates == 0, "filters closed edits: normalizing keeps Closed, cuts the bits past it, and lets the pick win over its NOT");
+    }
+
+    // The list's own question: do By State and its NOT let closed tabs through? Held equal to the matcher over EVERY pair of
+    // masks a record can hold (each of the seven values picked, left out or neither: 3^7), with the pause and both switches.
+    {
+        size_t judged = 0;
+        size_t kept = 0;
+        bool same = true;
+        const auto closedFacts = closedFrom(SessionState::Idle);
+        for (uint32_t states = 0; states <= kSidePanelAllStateBits; ++states)
+        {
+            for (uint32_t notStates = 0; notStates <= kSidePanelAllStateBits; ++notStates)
+            {
+                if ((states & notStates) != 0)
+                {
+                    continue; // a value is picked or left out, never both
+                }
+                for (const bool paused : { false, true })
+                {
+                    for (const uint32_t offFacets : { 0u, SidePanelFacetBit(SidePanelFacet::State), SidePanelFacetBit(SidePanelFacet::NotState),
+                                                      SidePanelFacetBit(SidePanelFacet::State) | SidePanelFacetBit(SidePanelFacet::NotState) })
+                    {
+                        SidePanelFilters f;
+                        f.states = states;
+                        f.notStates = notStates;
+                        f.paused = paused;
+                        f.offFacets = offFacets;
+                        const bool keeps = SidePanelStatesKeepClosed(f);
+                        same = same && keeps == SidePanelFilterMatcher(f, kNow).Matches(closedFacts, true);
+                        kept += keeps ? 1 : 0;
+                        ++judged;
+                    }
+                }
+            }
+        }
+        CHECK(same && judged == 2187 * 8, "filters closed: the one answer for every closed session equals the matcher's, over every By State record there is");
+        CHECK(kept > 0 && kept < judged, "filters closed: ...and that sweep met both answers");
+    }
+
+    // The counts: Closed's row counts what its pick would list - every other filter applies, By State and its NOT do not.
+    {
+        const uint32_t statePair = SidePanelFacetPairBits(SidePanelFacet::State);
+        SidePanelFilters f;
+        f.states = runningBit;
+        f.draft = true;
+        const SidePanelFilterMatcher m{ f, kNow };
+        auto withDraft = closedFrom(SessionState::Idle);
+        withDraft.draft = true;
+        const auto noDraft = closedFrom(SessionState::Running);
+        CHECK(!m.Matches(withDraft, true) && SidePanelPassesAllButMask(m.Passed(withDraft, true), statePair), "filters closed counts: a closed tab hidden by a state pick alone still counts (a click on Closed would list it)");
+        CHECK(!SidePanelPassesAllButMask(m.Passed(noDraft, true), statePair), "filters closed counts: one another filter hides does not");
+        SidePanelFilters leftOut;
+        leftOut.notStates = kSidePanelClosedStateBit;
+        CHECK(SidePanelPassesAllButMask(SidePanelFilterMatcher(leftOut, kNow).Passed(noDraft, true), statePair), "filters closed counts: left out, its row still says how many");
+    }
+
+    // The chip: one for By State and one for its NOT, Closed's words last; the tooltips say what a closed tab is and where the
+    // list's closed tabs come from (the header's Closed).
+    {
+        const auto chipsOf = [](uint32_t states, uint32_t notStates) {
+            SidePanelFilters f;
+            f.states = states;
+            f.notStates = notStates;
+            return SidePanelFilterChips(f, L"");
+        };
+        const auto only = chipsOf(kSidePanelClosedStateBit, 0);
+        CHECK(only.size() == 1 && only[0].kind == SidePanelChipKind::State && only[0].text == L"Closed" && !only[0].off &&
+                  only[0].tip.rfind(L"Closed tabs: the sessions open in no tab, which Closed in the header lists below the cards.", 0) == 0,
+              "filters closed chip: 'Closed', and its tooltip says what that is");
+        const auto both = chipsOf(idleBit | kSidePanelClosedStateBit, 0);
+        CHECK(both.size() == 1 && both[0].text == L"Idle or Closed" &&
+                  both[0].tip.rfind(L"Sessions that are Idle now, and closed tabs: the sessions open in no tab, which Closed in the header lists below the cards.", 0) == 0,
+              "filters closed chip: beside a state - one chip, both named");
+        const auto out = chipsOf(0, kSidePanelClosedStateBit);
+        CHECK(out.size() == 1 && out[0].kind == SidePanelChipKind::NotState && SidePanelChipWords(out[0]) == L"not Closed" &&
+                  out[0].tip.rfind(L"Leaves out the closed tabs: the sessions open in no tab, which Closed in the header lists below the cards.", 0) == 0,
+              "filters closed chip: left out - 'not Closed'");
+        const auto outBoth = chipsOf(0, idleBit | kSidePanelClosedStateBit);
+        CHECK(outBoth.size() == 1 && SidePanelChipWords(outBoth[0]) == L"not Idle or Closed" &&
+                  outBoth[0].tip.rfind(L"Leaves out the sessions that are Idle now, and the closed tabs: the sessions open in no tab, which Closed in the header lists below the cards.", 0) == 0,
+              "filters closed chip: left out beside a state");
+        CHECK(chipsOf(idleBit | runningBit, 0)[0].tip.rfind(L"Sessions that are Running or Idle now.", 0) == 0 && chipsOf(0, idleBit)[0].tip.rfind(L"Leaves out the sessions that are Idle now.", 0) == 0,
+              "filters closed chip: without Closed the tooltips are the states' own, unchanged");
+        SidePanelFilters f;
+        f.states = idleBit | kSidePanelClosedStateBit;
+        f.notStates = runningBit;
+        const auto withoutPick = SidePanelFiltersWithoutChip(f, SidePanelFilterChips(f, L"")[0]);
+        CHECK(withoutPick.states == 0 && withoutPick.notStates == runningBit, "filters closed chip: its x drops the whole By State pick, Closed with it, and leaves the NOT");
+        bool textOff = false;
+        CHECK(SidePanelToggleChip(f, SidePanelFilterChips(f, L"")[0], false, textOff) && f.offFacets == SidePanelFacetBit(SidePanelFacet::State) && f.states == (idleBit | kSidePanelClosedStateBit),
+              "filters closed chip: a click on it switches the By State pick off as one, and keeps it picked");
+    }
+
+    // The window record: keys of its own, never a word in the lists an older build writes again from the words it knows.
+    {
+        const auto parse = [](std::wstring_view text) {
+            auto v = json::Parse(text);
+            return v ? *v : json::Value{};
+        };
+        const auto jsonOf = [](uint32_t states, uint32_t notStates) {
+            SidePanelFilters f;
+            f.states = states;
+            f.notStates = notStates;
+            return SidePanelFiltersToJson(f);
+        };
+        const auto only = jsonOf(kSidePanelClosedStateBit, 0);
+        CHECK(only.BoolAt(L"closed", false) && !only.Find(L"states") && !only.Find(L"notClosed") && !only.Find(L"notStates"), "filters closed json: the pick alone is \"closed\": true - no empty states list beside it");
+        const auto out = jsonOf(0, kSidePanelClosedStateBit);
+        CHECK(out.BoolAt(L"notClosed", false) && !out.Find(L"notStates") && !out.Find(L"closed") && !out.Find(L"states"), "filters closed json: left out is \"notClosed\": true, alone too");
+        const auto beside = jsonOf(idleBit | kSidePanelClosedStateBit, runningBit);
+        const auto* states = beside.Find(L"states");
+        CHECK(states && states->arr.size() == 1 && states->arr[0].str == L"idle" && beside.BoolAt(L"closed", false), "filters closed json: beside a state, the list holds the state alone");
+        const auto stateOnly = jsonOf(idleBit, runningBit);
+        CHECK(!stateOnly.Find(L"closed") && !stateOnly.Find(L"notClosed"), "filters closed json: a record that names no closed tabs writes neither key (as before the feature)");
+        bool roundTrips = true;
+        for (uint32_t s = 0; s <= kSidePanelAllStateBits; ++s)
+        {
+            const auto back = SidePanelFiltersFromJson(jsonOf(s, kSidePanelAllStateBits & ~s));
+            roundTrips = roundTrips && back.states == s && back.notStates == (kSidePanelAllStateBits & ~s);
+        }
+        CHECK(roundTrips, "filters closed json: every set of the seven values, picked or left out, survives a save and a load");
+        SidePanelFilters off;
+        off.states = kSidePanelClosedStateBit;
+        off.notStates = idleBit;
+        off.offFacets = SidePanelFacetBit(SidePanelFacet::State);
+        off.paused = true;
+        CHECK(SidePanelFiltersFromJson(SidePanelFiltersToJson(off)) == off, "filters closed json: its chip's switch and the pause are kept with it");
+        const auto wrong = SidePanelFiltersFromJson(parse(L"{\"closed\":\"yes\",\"notClosed\":1,\"states\":[\"closed\",\"idle\"],\"notStates\":[\"notClosed\"]}"));
+        CHECK(wrong.states == idleBit && wrong.notStates == 0, "filters closed json: anything but true reads as not picked, and the word inside the lists means nothing");
+        const auto both = SidePanelFiltersFromJson(parse(L"{\"closed\":true,\"notClosed\":true}"));
+        CHECK(both.states == kSidePanelClosedStateBit && both.notStates == 0, "filters closed json: a hand-edited record with both keeps the pick");
+        // The whole window record, where the filters live.
+        WindowRecord record;
+        record.windowId = L"w";
+        record.sidePanelFilters.states = kSidePanelClosedStateBit;
+        const auto back = DeserializeWindowRecord(SerializeWindowRecord(record));
+        CHECK(back.sidePanelFilters == record.sidePanelFilters && SidePanelFiltersActive(back.sidePanelFilters), "filters closed record: Closed picked alone is saved with its window and comes back");
+        record.sidePanelFilters = {};
+        record.sidePanelFilters.notStates = kSidePanelClosedStateBit;
+        CHECK(DeserializeWindowRecord(SerializeWindowRecord(record)).sidePanelFilters == record.sidePanelFilters, "filters closed record: and so is 'not Closed' alone");
     }
 }
 
@@ -5102,10 +5383,18 @@ void TestSidePanelHistory()
         CHECK(SidePanelFilterMatcher(none, kNow).Matches(facts, true), "history facts: no filter lists a closed row");
         SidePanelFilters idle;
         (void)SidePanelToggleState(idle, SidePanelStateBit(SessionState::Idle));
-        CHECK(!SidePanelFilterMatcher(idle, kNow).Matches(facts, true), "history facts: a By State pick hides a closed row - even Idle, the state its facts carry");
+        CHECK(!SidePanelFilterMatcher(idle, kNow).Matches(facts, true), "history facts: a pick of session states hides a closed row - even Idle, the state its facts carry");
         SidePanelFilterFacts open = facts;
         open.closed = false;
         CHECK(SidePanelFilterMatcher(idle, kNow).Matches(open, true), "history facts: the same facts as an OPEN card still pass Idle (open cards unchanged)");
+        SidePanelFilters closedPick;
+        (void)SidePanelToggleState(closedPick, kSidePanelClosedStateBit);
+        CHECK(SidePanelFilterMatcher(closedPick, kNow).Matches(facts, true) && !SidePanelFilterMatcher(closedPick, kNow).Matches(open, true),
+              "history facts: Closed tabs lists the closed row and hides the same session as an open card");
+        SidePanelFilters closedOut;
+        (void)SidePanelToggleNotState(closedOut, kSidePanelClosedStateBit);
+        CHECK(!SidePanelFilterMatcher(closedOut, kNow).Matches(facts, true) && SidePanelFilterMatcher(closedOut, kNow).Matches(open, true),
+              "history facts: Closed tabs left out hides the closed row and keeps the open card");
         SidePanelFilters unread;
         unread.unread = true;
         SidePanelFilters pinned;
@@ -5131,6 +5420,169 @@ void TestSidePanelHistory()
         branch.branches = { L"main" };
         CHECK(SidePanelFilterMatcher(branch, kNow).Matches(facts, true), "history facts: By Branch reads the row's branch");
         CHECK(!SidePanelFilterMatcher(none, kNow).Matches(facts, false), "history facts: the text's verdict still decides");
+    }
+
+    // --- CLOSED TABS (SIDE_PANEL.md section 2l "Closed tabs"): the query is asked without By State, and the list gives that one
+    //     verdict itself, so a click on a state never waits for the worker ---
+    {
+        const uint32_t runningBit = SidePanelStateBit(SessionState::Running);
+        SidePanelFilters f;
+        f.states = runningBit | kSidePanelClosedStateBit;
+        f.notStates = SidePanelStateBit(SessionState::Done);
+        f.favorite = true;
+        f.tags = { L"release" };
+        (void)SidePanelAddFolderFilter(f, L"K:\\homelab", /*includeSubfolders*/ true);
+        auto stateless = f;
+        stateless.states = stateless.notStates = 0;
+        CHECK(SidePanelHistoryQueryFilters(f) == stateless, "history query: everything that applies but By State and its NOT");
+        auto draftOff = f;
+        draftOff.draft = true;
+        draftOff.offFacets = SidePanelFacetBit(SidePanelFacet::Draft);
+        CHECK(SidePanelHistoryQueryFilters(draftOff) == stateless, "history query: a chip switched off is not asked for, nor its switch");
+        auto paused = f;
+        paused.paused = true;
+        CHECK(SidePanelHistoryQueryFilters(paused) == SidePanelFilters{}, "history query: a paused row asks for every closed session");
+
+        // THE SPLIT CHANGES NOTHING: for every closed row and every record, "the list lets closed rows through AND the query
+        // found this one" is the matcher's own verdict on the whole record.
+        std::vector<SidePanelHistoryRow> rows;
+        for (const bool star : { false, true })
+        {
+            for (const bool drafted : { false, true })
+            {
+                for (const wchar_t* dir : { L"K:\\homelab\\proxmox", L"D:\\work" })
+                {
+                    for (const int64_t agoMinutes : { int64_t{ 5 }, int64_t{ 300 } })
+                    {
+                        auto row = HistoryRow(std::to_wstring(rows.size()), L"t", dir, kNow - agoMinutes * 60'000);
+                        row.favorite = star;
+                        row.draft = drafted;
+                        row.branch = star ? L"main" : L"dev";
+                        if (drafted)
+                        {
+                            row.tags = { L"Release" };
+                        }
+                        rows.push_back(std::move(row));
+                    }
+                }
+            }
+        }
+        std::vector<SidePanelFilters> others(1); // the empty record first
+        {
+            SidePanelFilters o;
+            o.favorite = true;
+            others.push_back(o);
+            o = {};
+            o.notDraft = true;
+            others.push_back(o);
+            o = {};
+            (void)SidePanelAddFolderFilter(o, L"K:\\homelab", true);
+            o.activeWithinMinutes = 60;
+            others.push_back(o);
+            o = {};
+            o.tags = { L"release" };
+            o.notBranches = { L"main" };
+            others.push_back(o);
+            o = {};
+            o.unread = true; // hides every closed row: the query then finds none, whatever By State says
+            others.push_back(o);
+        }
+        bool same = true;
+        size_t judged = 0;
+        size_t listed = 0;
+        for (const auto& other : others)
+        {
+            for (const uint32_t states : { 0u, runningBit, kSidePanelClosedStateBit, runningBit | kSidePanelClosedStateBit })
+            {
+                for (const uint32_t notStates : { 0u, SidePanelStateBit(SessionState::Idle), kSidePanelClosedStateBit })
+                {
+                    if ((states & notStates) != 0)
+                    {
+                        continue; // a value is picked or left out, never both
+                    }
+                    for (const bool pausedRow : { false, true })
+                    {
+                        for (const uint32_t offFacets : { 0u, SidePanelFacetBit(SidePanelFacet::State), SidePanelFacetBit(SidePanelFacet::NotState), SidePanelFacetBit(SidePanelFacet::Favorite) })
+                        {
+                            auto record = other;
+                            record.states = states;
+                            record.notStates = notStates;
+                            record.paused = pausedRow;
+                            record.offFacets = offFacets;
+                            const SidePanelFilterMatcher whole{ record, kNow };
+                            const SidePanelFilterMatcher query{ SidePanelHistoryQueryFilters(record), kNow };
+                            const bool listKeeps = SidePanelStatesKeepClosed(record);
+                            for (const auto& row : rows)
+                            {
+                                const auto facts = SidePanelHistoryFactsOf(row, /*folderKeys*/ true, false);
+                                const bool wanted = whole.Matches(facts, true);
+                                same = same && wanted == (listKeeps && query.Matches(facts, true));
+                                listed += wanted ? 1 : 0;
+                                ++judged;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        CHECK(same && judged == others.size() * 10 * 2 * 4 * rows.size() && listed > 0 && listed < judged, // 10: the 4 x 3 mask pairs less the two that overlap
+              "history query: By State taken out of the query and asked by the list itself lists exactly what the whole filter lists");
+    }
+
+    // --- when a filter change must ask the closed list's query again ---
+    {
+        const uint32_t idleBit = SidePanelStateBit(SessionState::Idle);
+        const auto states = [](uint32_t picked, uint32_t leftOut) {
+            SidePanelFilters f;
+            f.states = picked;
+            f.notStates = leftOut;
+            return f;
+        };
+        CHECK(!SidePanelHistoryAnswerMoved({}, states(idleBit, 0), false, false) && !SidePanelHistoryAnswerMoved(states(idleBit, 0), states(idleBit | kSidePanelClosedStateBit, 0), false, false) &&
+                  !SidePanelHistoryAnswerMoved(states(0, 0), states(0, kSidePanelClosedStateBit), true, false) && !SidePanelHistoryAnswerMoved(states(idleBit, idleBit << 1), {}, true, false),
+              "history again: By State picked, widened, left out or dropped - the same rows, nothing is asked");
+        auto stateOff = states(idleBit, 0);
+        stateOff.offFacets = SidePanelFacetBit(SidePanelFacet::State);
+        CHECK(!SidePanelHistoryAnswerMoved(states(idleBit, 0), stateOff, true, false), "history again: the state chip switched off - nothing is asked");
+        SidePanelFilters draft;
+        draft.draft = true;
+        CHECK(SidePanelHistoryAnswerMoved({}, draft, false, false) && SidePanelHistoryAnswerMoved(draft, {}, false, false), "history again: any other filter picked or dropped asks");
+        auto draftOff = draft;
+        draftOff.offFacets = SidePanelFacetBit(SidePanelFacet::Draft);
+        CHECK(SidePanelHistoryAnswerMoved(draft, draftOff, false, false) && SidePanelHistoryAnswerMoved(draftOff, draft, false, false), "history again: its chip switched off or on asks");
+        auto draftPaused = draft;
+        draftPaused.paused = true;
+        auto resumedByState = draft;
+        resumedByState.states = kSidePanelClosedStateBit;
+        CHECK(SidePanelHistoryAnswerMoved(draftPaused, resumedByState, false, false), "history again: a state picked in a paused row brings the other filters back - asks");
+        auto idlePaused = states(idleBit, 0);
+        idlePaused.paused = true;
+        const auto resumed = states(idleBit | kSidePanelClosedStateBit, 0);
+        CHECK(!SidePanelHistoryAnswerMoved(idlePaused, resumed, false, false), "history again: ...but nothing is asked when only states were paused");
+        CHECK(SidePanelHistoryAnswerMoved(idlePaused, resumed, true, false), "history again: ...and a typed text, which the pause covered, applies again - asks");
+        CHECK(!SidePanelHistoryAnswerMoved(idlePaused, resumed, true, true), "history again: ...unless the text's own chip is off");
+        CHECK(!SidePanelHistoryAnswerMoved(draft, draft, true, false), "history again: the same record asks nothing");
+    }
+
+    // --- the line that says why the filter's closed tabs are not there: the header's Closed is off ---
+    {
+        const std::wstring_view words = L"No closed tabs: Closed is off in the header";
+        SidePanelFilters f;
+        CHECK(SidePanelClosedOffHint(f, false).empty() && SidePanelClosedOffHint(f, true).empty(), "closed off line: nothing while no filter asks for closed tabs");
+        f.states = kSidePanelClosedStateBit;
+        CHECK(SidePanelClosedOffHint(f, false) == words && SidePanelClosedOffHint(f, true).empty(), "closed off line: Closed tabs picked - said while the header's Closed is off, gone once it is on");
+        f.states |= SidePanelStateBit(SessionState::Idle);
+        CHECK(SidePanelClosedOffHint(f, false) == words, "closed off line: beside a state too");
+        auto off = f;
+        off.offFacets = SidePanelFacetBit(SidePanelFacet::State);
+        auto paused = f;
+        paused.paused = true;
+        CHECK(SidePanelClosedOffHint(off, false).empty() && SidePanelClosedOffHint(paused, false).empty(), "closed off line: a pick that is off asks for nothing");
+        SidePanelFilters out;
+        out.notStates = kSidePanelClosedStateBit;
+        SidePanelFilters idle;
+        idle.states = SidePanelStateBit(SessionState::Idle);
+        CHECK(SidePanelClosedOffHint(out, false).empty() && SidePanelClosedOffHint(idle, false).empty(), "closed off line: nothing while closed tabs are left out, or only states are picked");
     }
 
     // --- the order: the card order applied to history, behind the tiers ---
@@ -5373,6 +5825,46 @@ void TestSidePanelStats()
         stateOff.offFacets = SidePanelFacetBit(SidePanelFacet::State);
         const auto chipOff = gather(stateOff, listed);
         CHECK(listed == 4 && chipOff.states[0] == 2 && chipOff.states[1] == 1 && sum(chipOff) == listed, "stats gather: the state chip switched off - the folder alone narrows, and the circles add up again");
+
+        // ...and with the header's Closed on: the closed list's query is asked WITHOUT By State (SidePanelHistoryQueryFilters), its
+        // row count is the closed circle's count, and the list shows all of them or none (SidePanelStatesKeepClosed). The same
+        // two numbers as the funnel's: its Closed tabs row counts the closed sessions that pass everything but By State's pair.
+        const wchar_t* const closedDirs[] = { L"K:\\src\\app", L"K:\\src\\app\\tools", L"K:\\other" };
+        const auto withClosed = [&](const SidePanelFilters& f, size_t& listedAll, size_t& funnelRow) {
+            auto counts = gather(f, listedAll);
+            const SidePanelFilterMatcher query{ SidePanelHistoryQueryFilters(f), kNow };
+            const SidePanelFilterMatcher funnel{ SidePanelFiltersForCounts(f), kNow };
+            funnelRow = 0;
+            for (const auto* dir : closedDirs)
+            {
+                auto facts = FilterFacts(dir, L"", SessionState::Running); // the state its record carries: read by nothing below
+                facts.closed = true;
+                counts.closed += query.Matches(facts, true) ? 1 : 0;
+                funnelRow += SidePanelPassesAllButMask(funnel.Passed(facts, true), SidePanelFacetPairBits(SidePanelFacet::State)) ? 1 : 0;
+            }
+            listedAll += SidePanelStatesKeepClosed(f) ? counts.closed : 0;
+            return counts;
+        };
+        size_t funnelRow = 0;
+        const auto everything = withClosed(SidePanelFilters{}, listed, funnelRow);
+        CHECK(listed == 9 && everything.closed == 3 && funnelRow == 3 && sum(everything) + everything.closed == listed, "stats gather: Closed on, no filter - the closed circle adds its sessions, and all the circles add up to the list");
+        const auto closedInApp = withClosed(folder, listed, funnelRow);
+        CHECK(listed == 6 && closedInApp.closed == 2 && funnelRow == 2 && sum(closedInApp) + closedInApp.closed == listed, "stats gather: a folder filter narrows the closed ones too");
+        SidePanelFilters onlyClosed = folder;
+        (void)SidePanelToggleState(onlyClosed, kSidePanelClosedStateBit);
+        const auto closedOnly = withClosed(onlyClosed, listed, funnelRow);
+        CHECK(listed == 2 && closedOnly.closed == 2 && funnelRow == 2 && closedOnly.states[0] == 2 && closedOnly.states[1] == 1,
+              "stats gather: Closed picked - its circle counts exactly the list, the open states' circles what a click would add");
+        const auto hidden = withClosed(running, listed, funnelRow);
+        CHECK(listed == 2 && hidden.closed == 2 && funnelRow == 2, "stats gather: Running picked - the closed ones are not listed, and their circle still says how many a click brings back");
+        SidePanelFilters noClosed = folder;
+        (void)SidePanelToggleNotState(noClosed, kSidePanelClosedStateBit);
+        const auto leftOut = withClosed(noClosed, listed, funnelRow);
+        CHECK(listed == 4 && leftOut.closed == 2 && funnelRow == 2, "stats gather: Closed left out - the open cards alone, the count kept");
+        SidePanelFilters closedPaused = onlyClosed;
+        closedPaused.paused = true;
+        const auto whilePausedToo = withClosed(closedPaused, listed, funnelRow);
+        CHECK(listed == 9 && whilePausedToo.closed == 3, "stats gather: the paused row lists everything again, closed ones included");
     }
 
     // --- the circles: which show and how each looks ---
@@ -5396,8 +5888,14 @@ void TestSidePanelStats()
         CHECK(!plain[0].closed && plain[0].state == SessionState::Running && plain[0].bit == runningBit && std::wstring{ plain[0].token } == L"running" &&
                   std::wstring{ plain[2].label } == L"Needs approval" && std::wstring{ plain[2].token } == L"approval",
               "stats circles: a state circle carries its state, its By State bit, its token and its words");
-        CHECK(plain[6].closed && plain[6].bit == 0 && std::wstring{ plain[6].token } == L"closed" && std::wstring{ plain[6].label } == L"closed",
-              "stats circles: the last place is the closed circle, with no state bit");
+        CHECK(plain[6].closed && plain[6].bit == kSidePanelClosedStateBit && std::wstring{ plain[6].token } == L"closed" && std::wstring{ plain[6].label } == L"Closed",
+              "stats circles: the last place is the closed circle, and its clicks are By State's Closed tabs row's (its bit)");
+        bool oneClosed = true;
+        for (size_t i = 0; i < kSidePanelStatsStateCount; ++i)
+        {
+            oneClosed = oneClosed && !plain[i].closed && plain[i].bit != kSidePanelClosedStateBit;
+        }
+        CHECK(oneClosed, "stats circles: ...and no other circle is");
 
         SidePanelStatsCounts withClosed = counts;
         withClosed.closed = 1107; // the user's 1119 = 12 open + 1107 closed
@@ -5414,7 +5912,28 @@ void TestSidePanelStats()
         CHECK(applied[1].dimmed && applied[2].dimmed && applied[4].dimmed && applied[1].pick == SidePanelStatsPick::None && applied[2].count == 5,
               "stats circles: the unpicked states dim while the state filter applies, and keep their counts (a click adds them)");
         CHECK(!applied[5].shown, "stats circles: an unpicked state with no session still takes no room");
-        CHECK(!applied[6].dimmed && applied[6].pick == SidePanelStatsPick::None, "stats circles: the closed circle is never ringed or dimmed (its count is what the list holds)");
+        CHECK(applied[6].shown && applied[6].dimmed && applied[6].pick == SidePanelStatsPick::None && applied[6].count == 1107,
+              "stats circles: the closed circle dims with the others while the state filter hides its sessions, and keeps its count");
+
+        // CLOSED picked: a circle like the others - ringed, the open states dimmed, never dimmed itself.
+        SidePanelFilters closedPick;
+        (void)SidePanelToggleState(closedPick, kSidePanelClosedStateBit);
+        const auto only = SidePanelStatsCircles(withClosed, closedPick);
+        CHECK(only[6].pick == SidePanelStatsPick::Applied && !only[6].dimmed && only[6].shown && only[0].dimmed && only[1].dimmed && only[4].dimmed,
+              "stats circles: Closed picked - its ring is bright and every open state's circle dims");
+        const auto toggleOff = SidePanelStatsCircles(counts, closedPick); // the header's Closed off: the list holds none
+        CHECK(toggleOff[6].shown && toggleOff[6].count == 0 && toggleOff[6].pick == SidePanelStatsPick::Applied,
+              "stats circles: Closed picked while the header's Closed is off - the circle stays at 0, so the pick can be dropped from the row");
+        SidePanelFilters closedHeld = closedPick;
+        closedHeld.paused = true;
+        CHECK(SidePanelStatsCircles(withClosed, closedHeld)[6].pick == SidePanelStatsPick::Off && !SidePanelStatsCircles(withClosed, closedHeld)[0].dimmed,
+              "stats circles: Closed picked in a paused row - held, nothing dims");
+        SidePanelFilters closedOut;
+        (void)SidePanelToggleNotState(closedOut, kSidePanelClosedStateBit);
+        const auto without = SidePanelStatsCircles(withClosed, closedOut);
+        CHECK(without[6].pick == SidePanelStatsPick::NotApplied && !without[6].dimmed && without[6].count == 1107 && without[0].pick == SidePanelStatsPick::None && !without[0].dimmed,
+              "stats circles: Closed left out - the NOT ring on its circle alone, its count kept");
+        CHECK(SidePanelStatsCircles(counts, closedOut)[6].shown, "stats circles: ...and it stays at 0 with the header's Closed off, so the NOT can be dropped from the row");
 
         SidePanelFilters paused = picked;
         paused.paused = true;
@@ -5493,18 +6012,44 @@ void TestSidePanelStats()
                   L"Waiting for you \x00B7 1 session. Click to add Waiting for you to the state filter, which then applies again. Right-click to leave Waiting for you out of the list.",
               "stats tip: an unpicked state beside held picks whose chip is off - a click adds it and switches the state filter on");
 
-        const std::wstring closedTip = SidePanelStatsCircleTip(none[6], SidePanelFilters{});
-        CHECK(closedTip == L"1 closed session, open in no tab: listed below the open cards while Closed in the header is on. A state filter hides it: a closed session is in no state.",
-              "stats tip: the closed circle says what it counts, names the header's Closed toggle, and offers no click (one session singular)");
+        // The closed circle: a state's words, plus what it counts and where the list's closed sessions come from.
+        const std::wstring note = L" The list holds closed sessions only while Closed in the header is on.";
+        CHECK(SidePanelStatsCircleTip(none[6], SidePanelFilters{}) ==
+                  L"Closed \x00B7 1 session open in no tab. Click to list only the Closed sessions; click more circles to add their states. Right-click to leave Closed out of the list." + note,
+              "stats tip: the closed circle says what it counts, offers both clicks, and names the header's Closed toggle (one session singular)");
         SidePanelStatsCounts many;
         many.closed = 1107;
-        const std::wstring manyTip = SidePanelStatsCircleTip(SidePanelStatsCircles(many, SidePanelFilters{})[6], SidePanelFilters{});
-        CHECK(manyTip.rfind(L"1107 closed sessions, open in no tab:", 0) == 0 && manyTip.find(L"hides them:") != std::wstring::npos && manyTip.find(L"Click") == std::wstring::npos,
-              "stats tip: many closed sessions in the plural, no click offered");
+        CHECK(SidePanelStatsCircleTip(SidePanelStatsCircles(many, picked)[6], picked) ==
+                  L"Closed \x00B7 1107 sessions open in no tab, not listed now: the state filter lists other states. Click to add Closed to it. Right-click to leave Closed out of the list." + note,
+              "stats tip: the closed circle dimmed by a state pick - a click adds it");
+        SidePanelFilters closedPick;
+        (void)SidePanelToggleState(closedPick, kSidePanelClosedStateBit);
+        CHECK(SidePanelStatsCircleTip(SidePanelStatsCircles(many, closedPick)[6], closedPick) ==
+                  L"Closed \x00B7 1107 sessions open in no tab, listed by the state filter. Click to drop Closed from it. Right-click to leave Closed out of the list." + note,
+              "stats tip: the closed circle picked - a click drops it");
+        SidePanelFilters closedOut;
+        (void)SidePanelToggleNotState(closedOut, kSidePanelClosedStateBit);
+        CHECK(SidePanelStatsCircleTip(SidePanelStatsCircles(many, closedOut)[6], closedOut) ==
+                  L"Closed \x00B7 1107 sessions open in no tab, left out of the list (not Closed). Right-click to bring them back; click to list only the Closed sessions instead." + note,
+              "stats tip: the closed circle left out - the right-click brings them back");
+        auto closedOutPaused = closedOut;
+        closedOutPaused.paused = true;
+        CHECK(SidePanelStatsCircleTip(SidePanelStatsCircles(many, closedOutPaused)[6], closedOutPaused) ==
+                  L"Closed \x00B7 1107 sessions open in no tab. Closed is left out by a filter that is paused. Right-click to drop that; click to list the Closed sessions instead." + note,
+              "stats tip: the closed circle left out in a paused row says so");
+        bool noteOnlyThere = true;
+        for (size_t i = 0; i < kSidePanelStatsStateCount; ++i)
+        {
+            noteOnlyThere = noteOnlyThere && SidePanelStatsCircleTip(none[i], SidePanelFilters{}).find(L"Closed") == std::wstring::npos;
+        }
+        CHECK(noteOnlyThere, "stats tip: a state's circle says nothing of closed sessions");
 
         CHECK(SidePanelStatsCircleName(none[0]) == L"Running, 4 sessions" && SidePanelStatsCircleName(none[1]) == L"Waiting for you, 1 session" &&
-                  SidePanelStatsCircleName(none[6]) == L"closed, 1 session",
+                  SidePanelStatsCircleName(none[6]) == L"Closed, 1 session",
               "stats name: the state's words and the count (the closed circle's too)");
+        CHECK(SidePanelStatsCircleStatus(SidePanelStatsCircles(many, closedPick)[6]) == L"checked" && SidePanelStatsCircleStatus(SidePanelStatsCircles(many, closedOut)[6]) == L"left out" &&
+                  SidePanelStatsCircleStatus(SidePanelStatsCircles(many, picked)[6]) == L"not listed",
+              "stats status: the closed circle's ring and dimming in the states' words");
         CHECK(SidePanelStatsCircleStatus(applied[0]) == L"checked" && SidePanelStatsCircleStatus(held[0]) == L"checked; paused" &&
                   SidePanelStatsCircleStatus(applied[1]) == L"not listed" && SidePanelStatsCircleStatus(none[0]).empty() && SidePanelStatsCircleStatus(none[6]).empty(),
               "stats status: checked / checked; paused / not listed / nothing - the ring and the dimming in words");

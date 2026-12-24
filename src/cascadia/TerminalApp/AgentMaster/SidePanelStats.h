@@ -16,16 +16,24 @@
 //     while the state filter applies, the circles of the states it does not list are dimmed but keep their counts, so a
 //     click adds them;
 //   - CLOSED: "A gray 'closed' circle" — "Same as in the tab status indicator": the tab's HALF-FILLED dot, its sign for a
-//     session whose claude is not running, in the closed cards' gray — counting the closed sessions the Closed toggle lists
-//     below the cards. Not clickable: a closed session is in no state, so no state pick can list it;
+//     session whose claude is not running, in the closed cards' gray — counting the closed sessions the header's Closed toggle
+//     brings below the cards. Clicked like a state's since By State has a Closed row (below);
 //   - WHICH: "Only states with sessions" — a state with no session takes no room (a PICKED state keeps its circle at 0, so
 //     the pick can still be dropped from the row);
 //   - and "rename Sess button to 'Closed' as it shows closed tabs" (the header's toggle; its AutomationId stays am.side.sess).
 //
-// THE COUNTS are the funnel's By State counts (faceted): a state's circle counts the sessions in that state that EVERY filter
-// but By State and its ⊘ twin keeps — the typed text included. So with no state picked the circles count exactly the cards
-// the list shows (the state circles plus the closed circle add up to the N of "N of M"), and with states picked an unpicked
-// circle says how many cards a click on it would add. Only what APPLIES counts (a paused row and a switched-off chip narrow
+// THE CLOSED CIRCLE IS A STATE'S CIRCLE (SIDE_PANEL.md §2l "Closed tabs" — the user's request of 2026-12-24, "Add to sidemenu's
+// filter a row for Closed Tabs which allows to only show closed tabs or exclude filterwise closed tabs", whose row they put
+// "Inside By State"): it stands for the funnel's Closed tabs row as the other circles stand for theirs — a click picks or
+// drops Closed in By State, a right-click leaves the closed sessions out or brings them back, and it is ringed, dimmed and
+// counted by the same rules. ⚠ Neither click moves the header's Closed toggle, which alone decides whether the list holds
+// closed sessions at all (their "it stays working as today while filter is ontop of it filtering it"): with the toggle off
+// the circle counts 0 and shows only while Closed is picked or left out, so the pick can still be dropped from the row.
+//
+// THE COUNTS are the funnel's By State counts (faceted): a state's circle — the closed one too — counts the sessions in that
+// state that EVERY filter but By State and its ⊘ twin keeps — the typed text included. So with no state picked the circles
+// count exactly the cards the list shows (they add up to the N of "N of M"), and with states picked an unpicked circle says
+// how many cards a click on it would add. Only what APPLIES counts (a paused row and a switched-off chip narrow
 // nothing): the caller judges every session with the list's own matcher (SidePanelFilterMatcher::Passed +
 // SidePanelPassesAllButMask(…, SidePanelFacetPairBits(State))).
 //
@@ -59,8 +67,9 @@ namespace Agentmaster
     inline constexpr size_t kSidePanelStatsCircleCount = kSidePanelStatsStateCount + 1;
     // The closed sessions' circle's place: LAST, as the closed cards come last in the list (below the open ones).
     inline constexpr size_t kSidePanelStatsClosedIndex = kSidePanelStatsStateCount;
-    // The closed circle's id word (am.side.stats.closed) — the state circles use their By State token (am.side.stats.running).
-    inline constexpr const wchar_t* kSidePanelStatsClosedToken = L"closed";
+    // The closed circle's id word (am.side.stats.closed): Closed's own word, as the state circles use their By State token
+    // (am.side.stats.running).
+    inline constexpr const wchar_t* kSidePanelStatsClosedToken = kSidePanelClosedToken;
 
     // Where a session state's circle sits in the row (its kSidePanelStateChoices index).
     //   state   - the session's state.
@@ -79,14 +88,18 @@ namespace Agentmaster
         return kSidePanelStatsStateCount;
     }
 
-    // What ONE list update counts for the row: per state, the sessions every filter but By State keeps; and the closed
-    // sessions the list holds. Plain values, filled by TerminalPage::_SidePanelRebuildCards while it judges the sessions.
+    // What ONE list update counts for the row: per state, and for Closed, the sessions every filter but By State keeps. Plain
+    // values, filled by TerminalPage::_SidePanelRebuildCards while it judges the sessions.
     struct SidePanelStatsCounts
     {
         size_t states[kSidePanelStatsStateCount]{}; // per kSidePanelStateChoices entry (same order)
-        size_t closed{ 0 }; // the closed sessions listed below the open cards (the Closed toggle's), loaded or not
+        // The closed sessions every filter but By State keeps, loaded into the list or not: what the closed list's query found
+        // (it is asked without By State: SidePanelHistory.h's SidePanelHistoryQueryFilters). So it is also what the list
+        // shows of them — unless a state pick hides them (SidePanelStatesKeepClosed), and then it says what a click on the
+        // circle would bring back. 0 while the header's Closed toggle is off: the filter alone never brings one.
+        size_t closed{ 0 };
 
-        // Count one session in its state's circle.
+        // Count one OPEN session in its state's circle (a closed one is `closed`'s, whatever state its record carries).
         //   state  - the session's state (a value no entry owns is counted nowhere — see SidePanelStatsStateIndex).
         //   throws - nothing.
         void Note(SessionState state) noexcept
@@ -124,14 +137,14 @@ namespace Agentmaster
     // ONE circle of the row, as the row shows it.
     struct SidePanelStatsCircle
     {
-        bool shown{ false }; // the circle takes its place in the row (a session counts in it, or its state is picked)
-        bool closed{ false }; // the closed sessions' circle (the tab's half-filled dot; not clickable), not a state's
+        bool shown{ false }; // the circle takes its place in the row (a session counts in it, or its state is picked or left out)
+        bool closed{ false }; // the closed sessions' circle: drawn as the tab's half-filled dot, and `state` means nothing on it
         SessionState state{ SessionState::Idle }; // the state (a state circle; Idle for the closed circle, never read for it)
-        uint32_t bit{ 0 }; // the state's By State bit (SidePanelFilters::states); 0 for the closed circle
-        const wchar_t* label{ L"" }; // the words the tooltip and the accessible name use ("Waiting for you", "closed")
+        uint32_t bit{ 0 }; // its By State bit (SidePanelFilters::states; the closed circle's is kSidePanelClosedStateBit): what its two clicks toggle
+        const wchar_t* label{ L"" }; // the words the tooltip and the accessible name use ("Waiting for you", "Closed")
         const wchar_t* token{ L"" }; // the id word (am.side.stats.<token>): the By State token, or "closed"
         size_t count{ 0 }; // the number beside the dot
-        SidePanelStatsPick pick{ SidePanelStatsPick::None }; // how the state is picked in By State or left out by its ⊘ (always None for closed)
+        SidePanelStatsPick pick{ SidePanelStatsPick::None }; // how the state is picked in By State or left out by its ⊘
         // Its sessions are NOT listed: the state filter applies and does not pick this state. Never set on a ⊘ circle: its NOT
         // ring and ⊘ mark say why its sessions are gone, and dimming them would fade the very marks that say it.
         bool dimmed{ false };
@@ -142,8 +155,8 @@ namespace Agentmaster
     //   counts  - what the list update counted (SidePanelStatsCounts).
     //   filters - the window's filter record as it is (picked AND applied state: SidePanelFacetInEffect decides the latter).
     //   returns - kSidePanelStatsCircleCount circles: the states in kSidePanelStateChoices order, then the closed circle.
-    //             A state circle shows while its count is non-zero or its state is picked (the user's "Only states with
-    //             sessions", with the dropped-pick escape); the closed circle shows while closed sessions are listed.
+    //             Each shows while its count is non-zero, or its state is picked or left out (the user's "Only states with
+    //             sessions", with the dropped-pick escape).
     //   throws  - nothing.
     [[nodiscard]] inline std::array<SidePanelStatsCircle, kSidePanelStatsCircleCount> SidePanelStatsCircles(const SidePanelStatsCounts& counts, const SidePanelFilters& filters) noexcept
     {
@@ -154,17 +167,13 @@ namespace Agentmaster
         // ...and does ⊘ By State leave its states out NOW? A ⊘ state's circle is marked either way; only its ring's brightness
         // follows this.
         const bool notApplies = SidePanelFacetInEffect(filters, SidePanelFacet::NotState);
-        for (size_t i = 0; i < kSidePanelStatsStateCount; ++i)
-        {
-            const auto& choice = kSidePanelStateChoices[i];
-            auto& circle = circles[i];
-            const bool picked = (filters.states & choice.bit) != 0;
-            const bool leftOut = (filters.notStates & choice.bit) != 0; // never with `picked` (a value is ✓ or ⊘, never both)
-            circle.state = choice.state;
-            circle.bit = choice.bit;
-            circle.label = choice.label;
-            circle.token = choice.token;
-            circle.count = counts.states[i];
+        // One circle's count and its look, from its By State bit: the same for a session state and for Closed, so the two can
+        // never be ringed, dimmed or hidden by different rules.
+        const auto stand = [&](SidePanelStatsCircle& circle, uint32_t bit, size_t count) noexcept {
+            const bool picked = (filters.states & bit) != 0;
+            const bool leftOut = (filters.notStates & bit) != 0; // never with `picked` (a value is ✓ or ⊘, never both)
+            circle.bit = bit;
+            circle.count = count;
             if (leftOut)
             {
                 circle.pick = notApplies ? SidePanelStatsPick::NotApplied : SidePanelStatsPick::NotOff;
@@ -177,15 +186,23 @@ namespace Agentmaster
             }
             // A picked — or left-out — state with no session keeps its circle: dropping a pick must never need the funnel.
             circle.shown = circle.count > 0 || picked || leftOut;
+        };
+        for (size_t i = 0; i < kSidePanelStatsStateCount; ++i)
+        {
+            const auto& choice = kSidePanelStateChoices[i];
+            auto& circle = circles[i];
+            circle.state = choice.state;
+            circle.label = choice.label;
+            circle.token = choice.token;
+            stand(circle, choice.bit, counts.states[i]);
         }
+        // Closed, By State's seventh value (SIDE_PANEL.md §2l "Closed tabs"): while other states are picked its sessions are
+        // hidden, and the circle stays, dimmed with its count, because a click on it brings them back.
         auto& closed = circles[kSidePanelStatsClosedIndex];
         closed.closed = true;
-        closed.label = kSidePanelStatsClosedToken;
+        closed.label = kSidePanelClosedLabel;
         closed.token = kSidePanelStatsClosedToken;
-        closed.count = counts.closed;
-        // Never dimmed: the closed rows' count is what the LIST holds (a state pick hides every closed session — "a closed
-        // session is in no state" — so it then counts 0 and the circle leaves the row instead of promising rows no click adds).
-        closed.shown = counts.closed > 0;
+        stand(closed, kSidePanelClosedStateBit, counts.closed);
         return circles;
     }
 
@@ -226,25 +243,21 @@ namespace Agentmaster
 
     // A circle's tooltip: its state and count, then what a click on it does NOW — the same edit as the funnel's By State row
     // (TerminalPage::_SidePanelToggleStatsState: SidePanelToggleState through the one writer, which resumes a paused row
-    // when the click ADDS a state).
+    // when the click ADDS a state). The closed circle says it in the same words, and ends with what no state needs to say:
+    // that the header's Closed toggle, not this circle, brings the closed sessions into the list.
     //   circle  - the circle (SidePanelStatsCircles).
     //   filters - the record the circles were computed from (whether any state is picked, whether the row is paused).
     //   returns - the text.
     //   throws  - std::bad_alloc.
     [[nodiscard]] inline std::wstring SidePanelStatsCircleTip(const SidePanelStatsCircle& circle, const SidePanelFilters& filters)
     {
-        if (circle.closed)
-        {
-            // What it counts and why no click: the closed rows are the header's Closed toggle's, and no state pick lists them.
-            const bool one = circle.count == 1;
-            return std::to_wstring(circle.count) + (one ? L" closed session, open in no tab: listed" : L" closed sessions, open in no tab: listed") +
-                   L" below the open cards while Closed in the header is on. A state filter hides " + (one ? L"it" : L"them") +
-                   L": a closed session is in no state.";
-        }
-        const std::wstring head = std::wstring{ circle.label } + L" \x00B7 " + SidePanelStatsSessions(circle.count);
+        const std::wstring head = std::wstring{ circle.label } + L" \x00B7 " + SidePanelStatsSessions(circle.count) + (circle.closed ? L" open in no tab" : L"");
         const std::wstring label{ circle.label };
+        // The closed circle's last words: a click here filters, the header's toggle lists — so a circle at 0 with Closed picked
+        // says where its sessions went.
+        const std::wstring closedNote = circle.closed ? std::wstring{ L" The list holds closed sessions only while Closed in the header is on." } : std::wstring{};
         // What a RIGHT-click does (SIDE_PANEL.md §2l "NOT: leave out"): it leaves the state out, or brings a left-out one back.
-        const std::wstring rightClick = L" Right-click to leave " + label + L" out of the list.";
+        const std::wstring rightClick = L" Right-click to leave " + label + L" out of the list." + closedNote;
         switch (circle.pick)
         {
         case SidePanelStatsPick::Applied:
@@ -254,10 +267,10 @@ namespace Agentmaster
                    L" Click to drop it from the filter." + rightClick;
         case SidePanelStatsPick::NotApplied:
             return head + L", left out of the list (not " + label + L"). Right-click to bring " + (circle.count == 1 ? L"it" : L"them") +
-                   L" back; click to list only the " + label + L" sessions instead.";
+                   L" back; click to list only the " + label + L" sessions instead." + closedNote;
         case SidePanelStatsPick::NotOff:
             return head + L". " + label + (filters.paused ? L" is left out by a filter that is paused." : L" is left out by the \x201Cnot\x201D chip, which is switched off.") +
-                   L" Right-click to drop that; click to list the " + label + L" sessions instead.";
+                   L" Right-click to drop that; click to list the " + label + L" sessions instead." + closedNote;
         case SidePanelStatsPick::None:
         default:
             break;

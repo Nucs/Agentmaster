@@ -630,8 +630,9 @@ differs from the plan above, and why:
   first line a circle per state with sessions, each a button `am.side.stats.<running|waiting|approval|error|idle|done>`
   (named "<State>, N sessions"; its click toggles that state in By State; ItemStatus "checked" picked and applying,
   "checked; paused" picked but not applying, "not listed" dimmed, else nothing; a state with no session has no circle —
-  collapsed, absent from UI Automation — unless picked), the closed sessions' circle `am.side.stats.closed` (a TEXT, its
-  number, named "closed, N sessions"; no click), and the count, still `am.side.filterRow.count`, reading "N sessions" or
+  collapsed, absent from UI Automation — unless picked), the closed sessions' circle `am.side.stats.closed` (a button of
+  the same kind, named "Closed, N sessions", for By State's Closed tabs row below; before that row, 2026-12-24, a TEXT, its
+  number, named "closed, N sessions"), and the count, still `am.side.filterRow.count`, reading "N sessions" or
   — while a filter is picked or text typed — "N of M" (so the count's presence no longer says that a filter is on); the
   chips, `am.side.filterRow.pause` and `am.side.filterRow.clear` are its second line, shown only while a filter is picked
   or text typed. The header's `am.side.sess` keeps its id and name; its face reads "Closed".
@@ -644,6 +645,10 @@ differs from the plan above, and why:
   apart); a card's / tab's Filter menu adds, under a disabled header `<stem>.not` ("Leave out"), the lines `<stem>.not.{folder,
   folder.<N>, folder.exact, state, tag.<folded name>, untagged, branch, family}`; a stats circle's RIGHT-click
   (ContextRequested) leaves its state out — its ItemStatus "left out" / "left out; paused".
+  CLOSED TABS (SIDE_PANEL.md §2l "Closed tabs", 2026-12-24, NOT BUILT): By State's seventh row,
+  `am.side.filter.state.closed` ("Closed tabs"; its ⊘ `.not`), the same row as the closed circle's; with it checked while
+  the header's Closed is off, the list's last line `am.side.history.footer` reads "No closed tabs: Closed is off in the
+  header".
   Home keeps its XAML id `ManagerHomeButton` (an x:Name is never overridden).
 - **Item status built:** the tab — the state word, then not started, unread, unsent draft, favorite, cache warm,
   "selected on the Agent Manager page" (the Linked-Lenses pill, MGR-05 phase 2) and "tags: …", composed by `Tab` from

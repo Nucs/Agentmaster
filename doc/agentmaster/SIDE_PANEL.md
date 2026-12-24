@@ -110,7 +110,7 @@ model's answer and its list of sessions instead of the session cards; the summar
   `_TabRowNoRevealEnds`); a collapsed panel, and one under the Sessions page, quiets nothing.
 - **Under the filter box, the stats row** (§2s): a circle per state with sessions — the tab's dot in the state's color —
   with its count, the closed sessions' half-filled dot, then "N sessions" / "N of M"; always in card mode. A click on a
-  state's circle toggles that state in the funnel's By State. The chips line (§2l) sits under it while a filter is on.
+  circle toggles its state, or Closed tabs, in the funnel's By State. The chips line (§2l) sits under it while a filter is on.
 - **Two font sizes.** The worded buttons (Sum, Closed) are 11 px; the ICON buttons (`+`, `⋯` and the funnel) are 12 px
   (the collapsed card draws its chevron as a Path, §2q)
   (`kSidePanelIconFontSize`, 2026-10-05 — they were 11 px, and a symbol reads smaller than a word at
@@ -1927,7 +1927,7 @@ same, in the window that hosts the card's tab.
     strip of the window they were used in.
   - No `[exc] _SidePanelLaunchNextToTab` line in hooks.log.
 
-### 2l. The filters — the funnel, its panel, By Folder and the chips row (2026-11-08; in dev 0.0.1.44 and production 0.8.0.12) — By Folder's hover submenu (2026-11-10, NOT BUILT yet) — Pause filter, Resume filter and a chip's click (2026-11-12, NOT BUILT yet) — the card's Filter menu (2026-11-12, NOT BUILT yet) — the Folder line's own click and the tab menu's Filter (2026-11-14, NOT BUILT yet) — a pick from a card's or a tab's Filter menu ADDS to the filter (2026-11-28, NOT BUILT yet) — NOT: leave out, a ⊘ beside each row (2026-12-05, NOT BUILT yet)
+### 2l. The filters — the funnel, its panel, By Folder and the chips row (2026-11-08; in dev 0.0.1.44 and production 0.8.0.12) — By Folder's hover submenu (2026-11-10, NOT BUILT yet) — Pause filter, Resume filter and a chip's click (2026-11-12, NOT BUILT yet) — the card's Filter menu (2026-11-12, NOT BUILT yet) — the Folder line's own click and the tab menu's Filter (2026-11-14, NOT BUILT yet) — a pick from a card's or a tab's Filter menu ADDS to the filter (2026-11-28, NOT BUILT yet) — NOT: leave out, a ⊘ beside each row (2026-12-05, NOT BUILT yet) — Closed tabs, By State's seventh row (2026-12-24, NOT BUILT yet)
 
 The user's request: "In sidemenu, we need to introduce ability to filter, Filter by folder and even have like the +, but a
 button for FILTER and in it have menu appear on click and then By Folder -> <the picker of +>. The row below the filter with
@@ -1955,7 +1955,7 @@ Docked left (docked right the line mirrors: `+ ⏷ Sum ⋯`; the funnel was the 
       │ ⌄  ● By State          2 on  │   ← a section header: a click expands / folds it (in place of a submenu)
       │      ✓  ● Running          2 │
       │      ✓  ● Waiting for you  3 │
-      │         ● Needs approval   1 │   (and Error · Idle · Done)
+      │         ● Needs approval   1 │   (and Error · Idle · Done, then ◐ Closed tabs: its own section below)
       │ ›  🏷 By Tag                  │
       │ ›  ⏱ Active within      1 h  │
       │ ──────────────────────────── │
@@ -2015,7 +2015,7 @@ Docked left (docked right the line mirrors: `+ ⏷ Sum ⋯`; the funnel was the 
 - **The rules** (`AgentMaster/SidePanelFilters.h`, pure): different filters narrow together (AND); picks inside one filter
   add up (OR) — two states, two tags or Untagged, two folders; each of the four flags is a filter of its own (two checked =
   both must hold). By State's six states are the tab dot's (Running · Waiting for you · Needs approval · Error · Idle ·
-  Done). By Tag lists every tag a counted session carries (most carried first, its ribbon color) and **Untagged**; tags
+  Done), and its seventh row, **Closed tabs**, is the sessions with no tab (*Closed tabs* below). By Tag lists every tag a counted session carries (most carried first, its ribbon color) and **Untagged**; tags
   compare case-insensitively (`FoldTagName`). The flags read the same facts as the card's icon: **Unsent draft** the draft
   (the 3 dots), **Unread** the process-wide unread census (the red ring), **Pinned to top** the §2j pin, **Favorite** the ★
   (`IsSessionFavorite`). **Active within** (Any time · 15 minutes · 1 hour · 24 hours · 7 days, one at a time) reads the
@@ -2802,8 +2802,9 @@ somehow". Their picks the same day, from four questions with live mockups (each 
 
 **THE RULE** (`SidePanelFilters.h`): every kind of filter has a ⊘ TWIN — a facet of its own (`SidePanelFacet::NotFolder …
 NotForkFamily`, appended after `ForkFamily`; `SidePanelFacetTwin` pairs them) that hides EXACTLY the sessions the same ✓
-pick alone would keep. So a closed session (in no state) is never hidden by ⊘ By State, an unknown activity never by ⊘
-Active within, an unknown branch never by ⊘ By Branch — the ✓ twin keeps none of them. A ⊘ narrows together (AND) with
+pick alone would keep. So a closed session (in By State's Closed alone) is hidden by ⊘ Closed tabs and never by a ⊘ session
+state, an unknown activity never by ⊘ Active within, an unknown branch never by ⊘ By Branch — the ✓ twin keeps none of them. A
+⊘ narrows together (AND) with
 everything else; several ⊘ of one kind each hide theirs ("not wip or bug" hides both). **A value is ✓ or ⊘, never both:**
 every edit that picks one takes its twin out (`SidePanelToggleState` / `SidePanelToggleNotState`, `…Tag`, `…Untagged`,
 `SidePanelToggleFlag` / `SidePanelToggleNotFlag`, `SidePanelAddFolderFilter` / `SidePanelAddNotFolderFilter`), so the newest
@@ -2882,6 +2883,98 @@ A ⊘ window that is not SHORTER than the ✓ window would list nothing, so the 
   - By Folder ▸ hover ▸ a line's ⊘: the folder left out, its line ⊘; a "Not in" folder from a card is listed there.
   - Restart the window: every NOT and its switch come back; `windows/<id>.json` holds the `not*` keys and `"notOff"`.
   - hooks.log: `sidepanel filter not state -> 1 filter on`, `card menu: add not state`, `stats not state`; no `[exc]`.
+
+#### Closed tabs — By State's seventh row, and the stats line's closed circle (2026-12-24, NOT BUILT yet)
+
+The user's request of 2026-12-24: "Add to sidemenu's filter a row for Closed Tabs which allows to only show closed tabs or
+exclude filterwise closed tabs". Their answers the same day to the two questions (asked with working mockups):
+
+| Question | Their answer | The others offered |
+|---|---|---|
+| Where the row sits | **Inside By State** — its seventh line, after Done; it adds up with the states (OR) and folds away with the section; the stats line's ◐ circle does the same (click, right-click) | a line of its own under By State · with the flags, narrowing like them |
+| What ✓ Closed tabs does while **Closed** is off in the header | In their own words: **"it stays working as today while filter is ontop of it filtering it."** | the filter brings the closed tabs and takes them away again · the pick turns Closed on |
+
+```
+ ⌄ ● By State          Closed           ● 2  ● 4  ◉◐ 3315   3315 of 3321     ← Closed tabs picked, Closed on in the header:
+   …                                    [◐ Closed ✕]  Pause filter  Clear       the closed sessions alone
+   ● Done              1  ⊘             ● 2  ● 4  ⊘◐ 3315   6 of 3321        ← left out: the open cards alone
+ ✓ ◐ Closed tabs    3315  ⊘             [◐ not Closed ✕]  Pause filter  Clear
+```
+
+**THE RULE.** By State has a seventh value, **Closed** (`kSidePanelClosedStateBit`): the sessions with no open tab, the ones the
+header's Closed toggle (§2r) lists below the open cards.
+
+- **It is picked like a state.** ✓ Closed tabs alone lists only them; ✓ Idle and ✓ Closed tabs list the idle cards and the closed
+  sessions; ⊘ leaves them out. One chip names the picks together ("Idle or Closed", "not Closed"); its switch, its ✕, the pause
+  and "a pick resumes" are By State's own, with no rule added (one more bit of `SidePanelFilters::states` / `notStates`).
+- **A closed session is in Closed and in no session state**, whatever state its record carries (`SidePanelStateBitOf`): ✓ Idle
+  alone hides every closed session, as before the row, and ⊘ Idle hides none.
+- **The header's toggle decides, the filter narrows.** The toggle alone says whether closed sessions are in the list; the filter
+  never moves it and it never moves the filter. So with Closed OFF the row counts 0, ⊘ changes nothing, and ✓ Closed tabs alone
+  lists nothing — the list then ends with one dim line that says why: "No closed tabs: Closed is off in the header"
+  (`SidePanelClosedOffHint`, in the closed list's last line, `am.side.history.footer`).
+
+**The list decides, not the query.** By State gives EVERY closed session the same verdict, so asking it per session on the
+worker would buy nothing and cost the wait: a query walks the whole session index (30–350 ms on this PC, 4.6–12.4 s under load,
+3,315 closed sessions). So the query is built from everything that applies BUT By State (`SidePanelHistoryQueryFilters`), and the
+list update shows all of its rows or none (`SidePanelStatesKeepClosed`, through `SidePanelHistoryShownRows`: ⚠ whoever says how
+many closed sessions are LISTED asks that, never the result's row count). Three things follow:
+
+- a click on a state, on Closed tabs or on a ⊘ of theirs shows its effect in that very update;
+- the rows already loaded by scrolling are there again when the closed sessions come back (the list key holds no state);
+- a change of By State alone starts no query at all (`SidePanelHistoryAnswerMoved`, asked by `_SidePanelSetFilters`). Any other
+  filter still asks, and so do the typed text's chip, a text emptied together with the chips (Clear), and a pick that resumes a
+  paused row whose other filters or text then apply again.
+
+**The counts.** The row's number and the ◐ circle's are one number: the closed sessions every filter but By State keeps, 0 while
+Closed is off (`AgentSidePanelFilterCensus::closed`; `SidePanelStatsCounts::closed` = the query's row count). While a state pick
+hides them the circle stays, dimmed, and still says how many a click brings back (before, it left the row).
+
+**By Folder counts the closed sessions too** — a gap the row made visible: the folder card's FOLDERS YOUR SESSIONS WORK IN and the
+submenu's lines counted open sessions alone, so with ✓ Closed tabs every folder read 0 although a pick listed cards. Both now walk
+the list's closed sessions by the same two tests as the cards (`_SidePanelCountedHistory`, `_SidePanelClosedFilterFactsOf`); their
+dots' colors come from the bands the query's worker resolved (⚠ a folder's color key probes the disk the first time it is asked:
+never on the UI thread for a history's hundreds of folders).
+
+**The look.** The tab's half-filled dot in the closed cards' gray, drawn by one helper for the row, the chip and the circle
+(`SidePanelMakeClosedDot`: 8 DIPs in the row and the chip, 10 in the circle). A chip that names a session state too wears that
+state's dot, as it does with several states.
+
+**The stats line's ◐ circle** is a button like the others: the click is the row's click, the right-click its ⊘ (§2s's table).
+
+**Saved** (`WindowRecord::sidePanelFilters`): `"closed": true` and `"notClosed": true`, keys of their own, never a word in
+`"states"` / `"notStates"`. An older build writes those lists again from the words it knows and would drop the pick there; a key
+it never asks for rides along as residue (PERSISTENCE.md §17). It applies such a record without the closed part. ⚠ A record that
+holds nothing an older build knows reads as "no filter" to it, and its next save drops the whole object (true of the ⊘-only
+records as well).
+
+**UI Automation:** `am.side.filter.state.closed` (its ⊘ `.not`), `am.side.stats.closed` (now on the button, named "Closed, N
+sessions", its ItemStatus as a state circle's), the chip's ids unchanged (`am.side.chip.state` / `.notState`).
+
+**Tested** (no build): `TestSidePanelFilters`, `TestSidePanelHistory` and `TestSidePanelStats` (`tests_sidepanel.cpp`, 634 checks
+together): the seventh bit, its words and its keys; what each mix of picks and ⊘ lists, every state open and closed; THE RULE's grid
+with Closed alone and beside a state; the list's one answer equal to the matcher's over all 2,187 By State records, times the pause
+and both chips' switches; the split query and list showing the very rows the whole filter would, over a grid of rows and records;
+which changes ask the query again; the dim line; the circle's count equal to the funnel row's; the chips; the JSON over all 128 sets
+of the seven values. 25 bugs planted one at a time in the three headers were each caught, the unplanted control passed. The whole m5
+harness isolated (a `git archive` of HEAD with this change laid over it, a scratch profile): 228 tests, 19,247 checks, the 3 known
+TaskbarBadge failures only. `cl /Zs` with the app's own flags (`/WX`): `TerminalPage.AgentSidePanel.cpp`,
+`TerminalPage.AgentEngine.cpp` and `Persistence.cpp` (the CLI's `/W4` too) pass; three mistakes planted in the new app code failed at
+their lines. The row, its two chips and the circle were DRAWN in a XAML island by the app's own `SidePanelMakeClosedDot` (100 %
+scale): the half dot's center is the state dots' in the row, and level with the words in the chips. Not run: the app itself, SP-22.
+
+**Check after the build** (PURGE: `TerminalPage.h` gained a data member in `AgentSidePanelFilterCensus`):
+- Funnel ▸ By State: ◐ Closed tabs is the last row, its dot under the others', its number the closed sessions' (0 with Closed off).
+- Closed on, click it: the open cards go and "CLOSED · N" starts the list, at once; the chip reads "◐ Closed"; the ◐ circle is
+  ringed and the states' circles dim. Click ● Idle too: the idle cards come above, the chip reads "Idle or Closed".
+- Its ⊘: the closed sessions go, the chip reads "◐ **not** Closed" with the red edge, the circle keeps its number under the ring.
+- The ◐ circle: a click and a right-click do the same two things; no menu opens over it.
+- Scroll deep into the closed cards, pick ● Running on the stats line, drop it: the closed cards are back at once, as many as
+  were loaded, and hooks.log shows no `history query` for either click.
+- Closed off with ✓ Closed tabs: an empty list with the one dim line; Closed on: the line goes and the sessions come.
+- By Folder with ✓ Closed tabs: the card's folders and the submenu's lines have numbers, and a pick lists that many.
+- Restart: the pick is back; `windows/<id>.json` holds `"closed": true`, and no `"states"` when it is the only pick.
+- hooks.log: `sidepanel filter state -> …`, `stats state`, `stats not state`; no `[exc]`.
 
 ### 2m. The collapsed strip hides itself — it floats in when the pointer comes within 40 DIPs (2026-11-12; in dev 0.0.1.45 and production 0.8.0.16)
 
@@ -3373,10 +3466,13 @@ branch, the fork parent); its tags, ★ and note come from the session store's s
   also land on a touched path's folder or leaf (`SidePanelHistoryTermHitsPath`; the index's `pathsAccessed`, folded once per row
   and only when a term missed the names). With **Fuzzy** a plain term matches its letters in order (quoted phrases and GUIDs
   stay exact). The text is the text AS IT APPLIES (a paused row or a switched-off text chip constrains nothing, §2l).
-- **The filters**: the funnel's record, judged by the same `SidePanelFilterMatcher` over `SidePanelHistoryFactsOf` — a closed
-  session has no live state (`SidePanelFilterFacts::closed`, new: every By State pick hides it), is never unread and never
-  pinned (Unread and Pinned hide it), and its draft, ★, tags, activity (Active within), folders (By Folder, through its launch and
-  inferred folders), branch and fork family are judged like an open card's (the family's members from the list's own cache).
+- **The filters**: the funnel's record WITHOUT By State (`SidePanelHistoryQueryFilters`), judged by the same
+  `SidePanelFilterMatcher` over `SidePanelHistoryFactsOf` — a closed session is never unread and never pinned (Unread and Pinned
+  hide it), and its draft, ★, tags, activity (Active within), folders (By Folder, through its launch and inferred folders), branch
+  and fork family are judged like an open card's (the family's members from the list's own cache). It has no live state
+  (`SidePanelFilterFacts::closed`): of By State's values it is in **Closed** alone, so By State gives every closed session one
+  verdict, which the list update asks once and applies to all of the query's rows (§2l *Closed tabs*: a pick of session states
+  hides them, ✓ Closed tabs keeps them, ⊘ leaves them out).
 - **The order**: the ⋯ ▸ Card order (`SidePanelHistoryLess`): MOST ACTIVE and BY PID by the last activity, MOST RECENT by the
   newest turn boundary (`MostRecentSortKeyMs` for a record the registry knows, the last activity otherwise), NEWEST / OLDEST by
   the creation time, A–Z by the title; an unknown time sorts last; ties by the title, then the id. Rows found only in a
@@ -3385,8 +3481,8 @@ branch, the fork parent); its tags, ★ and note come from the session store's s
   resolved like the AI view's, the draft's dots still, no ring, no crown, no pin, the tip naming the gestures). At most 10,000
   rows (`kSidePanelHistoryMaxRows`; the divider then reads "10,000+").
 
-A query runs on Sess on, a window's open with Sess on, a filter change (`_SidePanelSetFilters`), a card order change, a settings
-broadcast, the AI view closing, an expand that owed one, typing (debounced: the next keystroke within 0.2 s restarts the wait),
+A query runs on Sess on, a window's open with Sess on, a filter change (`_SidePanelSetFilters`; not one of By State alone, which
+the query knows nothing of: `SidePanelHistoryAnswerMoved`, §2l *Closed tabs*), a card order change, a settings broadcast, the AI view closing, an expand that owed one, typing (debounced: the next keystroke within 0.2 s restarts the wait),
 a scope pick, the live set's change, and from the periodic tick's belt (`_SidePanelHistoryPeriodic`: a newer index published, a
 tag / note / favorite changed anywhere, a minute passed — the closed cards' "ago" texts age). A result is applied only while its
 generation is the newest; a window's first query, and any that took 250 ms or more, logs `[sidepanel] history query #N: …
@@ -3460,7 +3556,8 @@ outside press (one handledEventsToo hook on Root()), a collapse and a dock flip.
 
 **The funnel's counts and the chips row** include the closed sessions while Sess is on (the user's "any filter i apply also
 applies on historical"): every closed session the latest result's text passed is judged by the same matcher for every facet's
-count (no By State count, never unread or pinned), and the chips row's "N of M" adds the result's listed rows and every closed
+count (of By State's rows it counts in Closed tabs alone; never unread or pinned) and for By Folder's (the folder card's list and
+the submenu's lines, §2l *Closed tabs*), and the chips row's "N of M" adds the closed rows the list shows and every closed
 session ("…, closed ones included" in the filter box's ItemStatus words).
 
 **Persistence** (§4): `WindowRecord::sidePanelHistory` / `sidePanelHistoryScopes` (tri-states, written only once the window made
@@ -3548,11 +3645,12 @@ every filter BUT By State keep (`SidePanelFilterMatcher::Passed` + `SidePanelPas
 count). So with no state picked the circles count exactly the cards listed (with the closed circle they add up to the N of "N
 of M"); with states picked, the picked circles count the cards listed and an unpicked circle says how many a click would add —
 under every other filter. Only what APPLIES counts: a paused row and a switched-off chip narrow nothing (§2l). The closed circle
-counts the closed rows the list holds (the Closed toggle's result, loaded or not): a state pick hides every closed session (a
-closed session is in no state), so it then reads 0 and leaves the row rather than promising rows no click can add.
+counts the closed sessions by the same rule since By State has a Closed tabs row (§2l *Closed tabs*, 2026-12-24): what the
+closed list's query found, loaded or not, By State left out — so a state pick that hides them leaves the circle dimmed with its
+number. It counts 0 while the header's Closed is off.
 
-**Which circles show** (the user's "Only states with sessions"): a state circle while it counts a session OR its state is picked
-(a picked state at 0 keeps its circle, so the pick can be dropped from the row); the closed circle while closed rows are listed.
+**Which circles show** (the user's "Only states with sessions"): a circle while it counts a session OR its state is picked or left
+out (a picked state at 0 keeps its circle, so the pick can be dropped from the row); the closed circle by the same rule.
 Every place keeps ONE cell, built with the panel (`_SidePanelBuildStatsLine`) and edited IN PLACE by every list update
 (`_SidePanelUpdateStatsLine`): shown or collapsed, its number, its ring, its dimming and its texts, each written only when it
 changed — never an element made or dropped per update (the list updates up to twice a second while the fleet changes, and an
@@ -3572,7 +3670,7 @@ filter(s) on` is logged. The circle's look follows the record:
 | Not picked, the state filter applies | dimmed (the off chip's 42 %), its count kept | adds the state |
 | Picked, the filter paused or its chip off | a faint ring, nothing dimmed (every state is listed) | drops the state |
 | Not picked beside held picks (paused / chip off) | plain | adds the state — with the held ones, never "only this one" |
-| Closed | the half-filled dot, never ringed or dimmed | nothing: it is not a button (its tooltip says what it counts) |
+| Closed | the half-filled dot, in every look above | the same, for the funnel's **Closed tabs** row (§2l *Closed tabs*); it never moves the header's Closed toggle, which its tooltip names. Until 2026-12-24 it was no button |
 
 The clicks go through the chips row's double-click guard as toggles (`_SidePanelFilterRowClickAllowed`): a toggle moves the
 circles under the pointer, so the second click of a double-click is ignored. The circles are not tab stops (a click never takes
@@ -3597,8 +3695,9 @@ docked right.
 
 **UI Automation** (E2E_TESTING.md §6.3): a state's circle is a button `am.side.stats.<running | waiting | approval | error | idle |
 done>` (the By State tokens), named "<State>, N sessions", its help text its tooltip, its ItemStatus `checked` (picked, applied),
-`checked; paused` (picked, not applying) or `not listed` (dimmed); the closed circle is its number's text, `am.side.stats.closed`,
-named "closed, N sessions"; the count keeps the chips row's id, `am.side.filterRow.count`. A collapsed circle is absent from UI
+`checked; paused` (picked, not applying) or `not listed` (dimmed); the closed circle is a button of the same kind,
+`am.side.stats.closed`, named "Closed, N sessions" (until 2026-12-24 its number's text, "closed, N sessions"); the count keeps
+the chips row's id, `am.side.filterRow.count`. A collapsed circle is absent from UI
 Automation. The e2e driver reads them (`stats_circles`, `stats_count`, `stats_circle`; no flow test yet).
 
 **Cost.** Nothing new is read: the counts come from the one pass that already judges every session (a `Passed` mask instead of
@@ -3959,7 +4058,7 @@ below).
 | the header's **Sess** toggle (§2r) | `WindowRecord::sidePanelHistory` (-1 = unset; written only when set; a non-bool value reads unset) | `AppSettings::sidePanelHistory` (false = **the open cards alone, the default**) |
 | the Sess hover panel's scopes (§2r) | `WindowRecord::sidePanelHistoryScopes` (-1 = unset; written only when set, as TOKENS — `"paths prompts replies fuzzy"`, `""` = none chosen; a non-string value reads unset, an unknown token is skipped) | `AppSettings::sidePanelHistoryScopes` (no scope = **names, folders, branches, ids — the default**; stored as tokens) |
 | a card's **Pin to Top** (§2j) | — | — **per SESSION instead**: sessions.json's `SessionInfo::sidePanelPinnedAtUnixMs` (absent / 0 = not pinned), so the pin follows the session into every window's list and through a restart |
-| the card list's **filters** (the funnel, §2l) | `WindowRecord::sidePanelFilters` (the `"sidePanelFilters"` object; absent = no filter; written only while a filter is set; read back normalized — a malformed part reads as "not set"). The pause and the chips switched off (§2l *Pause filter, Resume filter and a chip's click*) ride in the same object — `"paused"`, `"off"` (facet tokens), a folder's `"off"` — each only while set; a malformed switch reads as ON. The two filters a card's menu sets (§2l *The card's Filter menu*) are `"branch"` (the branch's name) and `"forkFamilyOf"` (the id of the session the fork family is of — never its members, which are worked out at every update); since 2026-11-28 each may hold several values (§2l *A pick adds to the filter*): the first stays in that key, and two or more add the whole list as `"branches"` / `"forkFamiliesOf"`, trusted only while its first entry is that key's value | — **none by design**, like the scope: every new window starts unfiltered. The typed text of the filter box is not kept (the box starts empty, as before), and neither is its chip's switch |
+| the card list's **filters** (the funnel, §2l) | `WindowRecord::sidePanelFilters` (the `"sidePanelFilters"` object; absent = no filter; written only while a filter is set; read back normalized — a malformed part reads as "not set"). The pause and the chips switched off (§2l *Pause filter, Resume filter and a chip's click*) ride in the same object — `"paused"`, `"off"` (facet tokens), a folder's `"off"` — each only while set; a malformed switch reads as ON. The two filters a card's menu sets (§2l *The card's Filter menu*) are `"branch"` (the branch's name) and `"forkFamilyOf"` (the id of the session the fork family is of — never its members, which are worked out at every update); since 2026-11-28 each may hold several values (§2l *A pick adds to the filter*): the first stays in that key, and two or more add the whole list as `"branches"` / `"forkFamiliesOf"`, trusted only while its first entry is that key's value. By State's Closed tabs is `"closed"` (its ⊘ `"notClosed"`), a flag beside the `"states"` list, never a word in it (§2l *Closed tabs*) | — **none by design**, like the scope: every new window starts unfiltered. The typed text of the filter box is not kept (the box starts empty, as before), and neither is its chip's switch |
 | the collapsed card's **reach** count (§2t) | `WindowRecord::sidePanelCardLastDay` (`"yyyy-mm-dd"`, the local day the count last moved) + `sidePanelCardDaysUnopened` (the distinct days of use with the panel collapsed since it was last open), written together and only once the count moved; absent or damaged = 0 days, the whole edge | — **none by design** (the user's "Each window its own"): a new window starts at 0 |
 
 - **The card scope is the one field with NO last-one-wins export**: `_SidePanelSetScope`
@@ -4242,6 +4341,16 @@ below).
   `_SidePanelClearAllFilters` take the menu), `TerminalPage.h` (the declarations, the opaque `SidePanelFilterMenu`),
   `Tab.{h,cpp}` (`_filterSubMenu` right under Tags, `AgentFilterSubMenu`), `TerminalPage.cpp` (the tab menu's Opening
   fills it), `tests/tests_sidepanel.cpp` (`TestSidePanelFilters`).
+  Closed tabs (§2l): `AgentMaster/SidePanelFilters.h` (`kSidePanelClosedStateBit` and its words and keys,
+  `SidePanelStateWords`, `SidePanelStateBitOf`, `SidePanelStatesKeepClosed`; the matcher's two state tests, the chips' words
+  and tooltips, the JSON), `AgentMaster/SidePanelHistory.h` (`SidePanelHistoryQueryFilters`, `SidePanelHistoryAnswerMoved`,
+  `SidePanelClosedOffHint`), `AgentMaster/SidePanelStats.h` (the closed circle as a state's), `AgentMaster/SessionModels.h`
+  (the two masks' comments), `TerminalPage.AgentSidePanel.cpp` (the row, `SidePanelMakeClosedDot`,
+  `SidePanelHistoryShownRows` in the list's merge, the ranges, the last line and the hover panel, `_SidePanelCountedHistory` /
+  `_SidePanelClosedFilterFactsOf` in the census, the folder card and the submenu, the circle's button, the requery's rule in
+  `_SidePanelSetFilters`), `TerminalPage.h` (`AgentSidePanelFilterCensus::closed`, the two declarations, a forward
+  declaration), `tests/tests_sidepanel.cpp` (`TestSidePanelFilters`, `TestSidePanelHistory`, `TestSidePanelStats`),
+  `e2e/amdriver/ui/sidepanel.py` (the ids' and helpers' descriptions).
   The self-hiding collapsed strip (§2m): `AgentMaster/SidePanelStripReveal.h` (near, and the strip's next state for one
   pointer event — pure; new), `TerminalPage.AgentSidePanel.cpp` (`_sidePanelStripHost` built in `_InitAgentSidePanel` with
   its band and fade, the two `ContentArea` pointer handlers (attached while collapsed, the move one until the message

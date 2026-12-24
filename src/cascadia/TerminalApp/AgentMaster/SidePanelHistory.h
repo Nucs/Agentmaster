@@ -23,8 +23,10 @@
 //   - the TEXT rule for a closed session: every term must hit the title, the folder (slash-insensitive), the branch or the
 //     id — a whole GUID term is an identity claim on the id or the fork parent — exactly the open cards' rule
 //     (SidePanelSessionMatches), with the touched paths as one more haystack while that scope is on;
-//   - the FACTS a closed session gives the funnel's matcher (SidePanelFilterFacts with `closed` set: a By State pick hides
-//     it, it is never unread or pinned);
+//   - the FACTS a closed session gives the funnel's matcher (SidePanelFilterFacts with `closed` set: of By State's values it
+//     is in Closed alone — SIDE_PANEL.md §2l "Closed tabs" —, it is never unread or pinned), and the filter record a query
+//     is built for: what applies WITHOUT By State, whose one verdict for every closed session the list asks itself
+//     (SidePanelHistoryQueryFilters, SidePanelFilters.h's SidePanelStatesKeepClosed);
 //   - the ORDER: the card order of the ⋯ menu (AppSettings::boardSort), with the rows found only in a conversation
 //     (tier 1) after every row found by its names or paths (tier 0) — the Sessions page's "name > path > content";
 //   - the RANGES: how many result rows the list holds, and when the next range is due;
@@ -251,10 +253,11 @@ namespace Agentmaster
     // ===== What a closed session gives the funnel's matcher ================================================================
 
     // The facets' facts of a closed session (SidePanelFilters.h's SidePanelFilterMatcher judges them like an open card's).
-    // A closed session has no live state: `closed` makes every By State pick hide it (it is in none of the picked states). It
-    // is never unread (the census counts open tabs) and never pinned (a pin orders the open cards; a closed session keeps
-    // its stamp for when it is resumed, but no pin applies below the divider), so those two flags hide it too. Its draft, ★,
-    // tags, last activity, branch and folders are judged as an open card's are.
+    // A closed session has no live state: `closed` puts it in By State's Closed and in none of the session states, so ✓ Closed
+    // keeps it, ⊘ Closed hides it, and a pick of session states alone hides it too. It is never unread (the census counts open
+    // tabs) and never pinned (a pin orders the open cards; a closed session keeps its stamp for when it is resumed, but no
+    // pin applies below the divider), so those two flags hide it. Its draft, ★, tags, last activity, branch and folders are
+    // judged as an open card's are.
     //   row             - the closed session. `tags` points into it: the facts are valid only while the row lives.
     //   folderKeys      - fill the folder keys (By Folder or its ⊘ has a pick): a NormDirKey per folder costs a little, so
     //                     only then.
@@ -271,7 +274,7 @@ namespace Agentmaster
             f.launchKey = row.dir.empty() ? std::wstring{} : NormDirKey(row.dir);
             f.inferredKey = row.inferredDir.empty() ? std::wstring{} : NormDirKey(row.inferredDir);
         }
-        f.closed = true;
+        f.closed = true; // By State's Closed (SidePanelStateBitOf reads this, never the state below)
         f.state = SessionState::Idle; // unread by the State facet once `closed` is set; Idle keeps a reader that forgets the flag on the quiet side
         f.tags = &row.tags;
         f.draft = row.draft;
@@ -283,6 +286,43 @@ namespace Agentmaster
         f.inForkFamily = inForkFamily;
         f.inNotForkFamily = inNotForkFamily;
         return f;
+    }
+
+    // The filter record ONE HISTORY QUERY is built for: what applies of the window's record, WITHOUT By State and its ⊘. Those
+    // two give every closed session the same verdict (it is in Closed and in no other state), so they decide between all of the
+    // query's rows and none of them — and the list decides that itself, the moment a state is clicked
+    // (SidePanelStatesKeepClosed), instead of waiting for a worker that can take seconds on a busy PC. It also keeps the query
+    // key still under a state click, so the rows already loaded by scrolling are there again when Closed comes back, and
+    // lets the stats line's closed circle say how many a click would bring back (its count is the query's own row count).
+    // ⚠ So a query's result is NOT "the closed sessions listed": whoever shows it asks SidePanelStatesKeepClosed as well.
+    //   filters - the window's record as it is.
+    //   returns - the applied picks (no pause, no switched-off chip) with no state pick, ✓ or ⊘.
+    //   throws  - std::bad_alloc.
+    [[nodiscard]] inline SidePanelFilters SidePanelHistoryQueryFilters(const SidePanelFilters& filters)
+    {
+        SidePanelFilters out = SidePanelFiltersInEffect(filters);
+        out.states = 0;
+        out.notStates = 0;
+        return out;
+    }
+
+    // Does a change of the window's filter record leave the closed list's last answer WRONG, so that its query must run again?
+    // Not when By State alone moved: the query is built without it (above), so it would walk the whole session index on its
+    // worker to find the very same rows, and the list would be merged a second time for nothing. All the rest of what it was
+    // asked with counts: the other picks as they apply, and the typed text, which a pause covers — so a state picked in a
+    // PAUSED row, which resumes that row, asks again.
+    //   before     - the record as it was.
+    //   after      - the record as it will be (the one writer's, settled and normalized).
+    //   textActive - the filter box holds a query. ⚠ The same for both records: a change of the text itself, or of its chip,
+    //                is no part of the record, so the caller watches for it itself (_SidePanelSetFilters compares the text its
+    //                last answer was found for).
+    //   textOff    - the text's own chip is switched off.
+    //   returns    - true when the query must run again.
+    //   throws     - std::bad_alloc.
+    [[nodiscard]] inline bool SidePanelHistoryAnswerMoved(const SidePanelFilters& before, const SidePanelFilters& after, bool textActive, bool textOff)
+    {
+        return SidePanelTextInEffect(before, textActive, textOff) != SidePanelTextInEffect(after, textActive, textOff) ||
+               !(SidePanelHistoryQueryFilters(before) == SidePanelHistoryQueryFilters(after));
     }
 
     // ===== The order ========================================================================================================
@@ -525,5 +565,19 @@ namespace Agentmaster
         }
         const size_t step = (std::min)(kSidePanelHistoryRangeStep, total - loaded);
         return L"Loading " + std::to_wstring(step) + L" more\x2026 (" + SidePanelHistoryCountText(loaded) + L" of " + SidePanelHistoryCountText(total) + L")";
+    }
+
+    // The line at the end of the list while the FILTER asks for closed tabs and the LIST holds none, because the header's Closed
+    // toggle is off (SIDE_PANEL.md §2l "Closed tabs"). The user's rule is that the toggle "stays working as today while filter
+    // is ontop of it filtering it", so ✓ Closed never turns it on — and would otherwise leave an empty list with no word of
+    // why. Short enough to say its cause first in a narrow panel, where the end of the line is cut.
+    //   filters  - the window's record as it is (a paused or switched-off pick asks for nothing now).
+    //   closedOn - the header's Closed toggle.
+    //   returns  - the words, or "" for no line (a view of a literal).
+    //   throws   - nothing.
+    [[nodiscard]] inline std::wstring_view SidePanelClosedOffHint(const SidePanelFilters& filters, bool closedOn) noexcept
+    {
+        const bool asked = SidePanelFacetInEffect(filters, SidePanelFacet::State) && (filters.states & kSidePanelClosedStateBit) != 0;
+        return asked && !closedOn ? std::wstring_view{ L"No closed tabs: Closed is off in the header" } : std::wstring_view{};
     }
 }
