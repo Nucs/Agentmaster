@@ -184,6 +184,23 @@ file while its lines come:
     Telegram | ended (<why>)` — counts and sizes only, never the owner's words. The card's raw Enter (§15.9): `remote teams
     enter-key <sid8> -> asked the hosting window`, then `-> pressed (it met: prompt | empty | menu | no-box | unknown) |
     not-running | not-claude | busy | failed`, or `-> held (…)`, `-> repeated (…)`, `-> no-answer (…)` with no window asked.
+    The conversation hold (§15.12): `[teams] <sid8> conversation hold: notice queued (its tab waits; a live claude, pid
+    N, runs the conversation; gate process N)`, `[teams] <sid8> conversation hold: a stale HELD file removed (its gate
+    process N ended)`, `[teams] conversation hold: the notice <message id> is watched no longer (its hold ended)`, a GO
+    file that could not be written with its Windows error, and `remote teams start-anyway <sid8> -> started (gate
+    process N) | not waiting | failed`. The automatic restart's two emoji: `remote teams auto-restart-now |
+    auto-restart-stop <sid8> -> asked the hosting window`, then `-> restarting | continuing | held | stopped |
+    nothing-planned | failed`, or `-> nothing-planned (the record has no plan)`, `-> closed`, `-> no-answer (…)` with no
+    window asked. `/retitle`: `remote teams /retitle <sid8> -> queued[ with a wish (N chars)] | refused:<why> | renamed |
+    kept`, and `[teams] <sid8> retitled from Teams in N ms | retitle from Teams kept the title: <why>`. `/note`:
+    `remote teams /note <sid8> -> shown | usage | written | line added | removed | nothing to remove | refused:store`,
+    and `[teams] <sid8> note written, N chars[, cut at the cap] | removed (/note)` — the size, never the text. `/btw`:
+    `remote teams /btw <sid8> chars=N -> queued[ (asked anyway)] | asked:cold-cache | refused:<why>`, `remote teams /btw
+    <sid8> -> usage (N in the thread) | answered:link | answered:headless | failed | refused:no-conversation`, `remote
+    teams /btw clear <sid8> -> cleared N | failed`, `[teams] <sid8> btw thread cleared from Teams (N exchange(s) |
+    failed)`, `[teams] <sid8> btw from Teams answered via <way> in N ms (N chars, #n[; cache read N, written N])`,
+    `[teams] <sid8> btw from Teams: no answer via <way> in N ms: <why>` and `[teams] <sid8> btw answer not kept in the
+    btw thread (its file could not be read or written)` — never the question or the answer.
   - **Prompt Queue:** `queue`, `queue-pop`, `send-now` (delivered or rolled back), `autorunner -> Off|Full`,
     `pause-all`, `template-save`, `template-apply` (one session, or every session in a folder with the
     count), `compose pull-draft`.

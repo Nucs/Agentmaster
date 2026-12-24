@@ -4231,10 +4231,10 @@ Write-Host "[Agentmaster] This conversation is already running in another claude
 Write-Host '[Agentmaster] Starting it here too would make two agents work in one conversation, so this tab waits.' -ForegroundColor Yellow
 Write-Host '[Agentmaster] Press Enter to start it here anyway, or close this tab. It starts by itself when that claude ends.' -ForegroundColor Yellow
 try{[void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($hf));[IO.File]::WriteAllText($hf,"gatePid=$PID`nholderPid=$($h.pid)`nholderStart=$($h.at)`nholderCwd=$($h.cwd)`nsinceUnixMs=$([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())`n")}catch{}
-amLog "tab start held: a live claude ($who) runs this conversation; the tab waits for Enter, Telegram's Start anyway, or that claude's end"
+amLog "tab start held: a live claude ($who) runs this conversation; the tab waits for Enter, a Start anyway from Telegram or Teams, or that claude's end"
 $why=''
-try{while(-not $why){for($i=0;$i -lt 4 -and -not $why;$i++){try{while([Console]::KeyAvailable){if([Console]::ReadKey($true).Key -eq 'Enter'){$why='enter'}}}catch{};try{if(-not $why -and [IO.File]::Exists($go) -and ([IO.File]::ReadAllText($go)).Trim() -eq "$PID"){[IO.File]::Delete($go);$why='telegram'}}catch{};if(-not $why){Start-Sleep -Milliseconds 250}};if(-not $why -and -not (amHolder)){$why='ended'}}}finally{try{[IO.File]::Delete($hf)}catch{}}
-$say=switch($why){'enter'{'Starting it here anyway.'}'telegram'{'Starting it here anyway (asked from Telegram).'}default{'That claude has ended: starting the conversation here.'}}
+try{while(-not $why){for($i=0;$i -lt 4 -and -not $why;$i++){try{while([Console]::KeyAvailable){if([Console]::ReadKey($true).Key -eq 'Enter'){$why='enter'}}}catch{};try{if(-not $why -and [IO.File]::Exists($go) -and ([IO.File]::ReadAllText($go)).Trim() -eq "$PID"){[IO.File]::Delete($go);$why='remote'}}catch{};if(-not $why){Start-Sleep -Milliseconds 250}};if(-not $why -and -not (amHolder)){$why='ended'}}}finally{try{[IO.File]::Delete($hf)}catch{}}
+$say=switch($why){'enter'{'Starting it here anyway.'}'remote'{'Starting it here anyway (asked from Telegram or Teams).'}default{'That claude has ended: starting the conversation here.'}}
 Write-Host "[Agentmaster] $say" -ForegroundColor Yellow
 amLog "tab start released: $why"
 }

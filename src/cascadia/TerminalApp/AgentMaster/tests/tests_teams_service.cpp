@@ -164,6 +164,37 @@
 //      about a prompt of another connector; the bolt takes the words out of their waiting prompt and sends them by
 //      /steer's path; with `teamsInbound` "actions" the bolt is refused and loses nothing, and an edit gives no new
 //      words; the cross still takes a waiting prompt out.
+//
+// What milestone M15 pins here, part 2 (the conversation hold, the automatic restart, /note, /retitle, /btw — §15.12).
+// The profile is a scratch folder; the AI titler and the side question are the test's stand-ins (the real ones start a
+// claude); the hosting window is the test's stand-in too:
+//  45. the conversation hold: no waiting gate, nothing posted; a HELD file whose gate process is gone is removed; a
+//      gate of a session with no thread is told nothing; a waiting gate gets ONE notice — Agentmaster's own, silent,
+//      watched with its gate — and none at the next looks, nor after a restart; a play emoji of an old moment starts
+//      nothing; a fresh one writes the gate's process into the GO file, is consumed and answered, and the gate is not
+//      told a second time while its file is still there; a hold that ended is forgotten and a later one told again; a
+//      play emoji on a notice whose tab no longer waits says so; a refused notice is posted again only after its retry
+//      time; a notice whose hold ended is watched no longer;
+//  46. the automatic restart: the card shows the plan and names its two emoji; the same plan costs no second edit and
+//      the next try is one edit; the repeat emoji asks the hosting window to run the plan now, the hand to stop it,
+//      each consumed and answered with the window's word; a word that is not understood claims nothing; with no
+//      window that answers the owner is told; a plan that is gone leaves the card, and its emoji is answered at once
+//      with no window asked;
+//  47. the note: /note shows it, writes it, adds a line, removes it, says when there is none to remove, and its usage —
+//      never a prompt; the card shows the note under its title by one edit, follows each change, and loses the line;
+//      a note written at the PC is on the card after the tick's look and not before; with `teamsInbound` "actions"
+//      /note writes nothing; and on the tick's own path a card that was found settled is built again when a shown note
+//      changed — from the PC, and by /note — although the session's record is the same;
+//  48. /retitle: the titler is asked with the owner's wish and nothing is answered until its outcome; a rename is told
+//      with both titles; a kept title says why, and shows the AI's answer only when it is another title; a job that is
+//      not taken says why (one runs, too many wait, no titler); a Codex session is refused before the titler is asked;
+//  49. /btw: the question is asked about the session with its btw thread, answered under Claude's sign with an alert,
+//      kept in the thread, and is no prompt; the owner's reply carries no status emoji once the answer is there; the
+//      next question carries the first exchange and its answer is numbered; a bare /btw says how long the thread is;
+//      '/clear btw' starts the thread over and queues no /clear for the session; the words 'btw ...' stay a prompt; a
+//      session whose prompt cache most likely expired asks first — the cross asks nothing, the check mark asks anyway
+//      with the question the watch kept, and with words from Teams switched off meanwhile it hands nothing on; no
+//      answer says why and keeps nothing; a session with no conversation, and a Codex session, are not asked.
 
 #include "m5_tests.h"
 
@@ -172,6 +203,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
@@ -219,8 +251,11 @@ namespace
         /// <param name="clockSkewMs">The channel's clock minus the PC's (0 = the same; Graph's clock may differ from the PC's).</param>
         /// <param name="hooks">The window-hosted seams the service gets (none by default: no window; a test of the start-up
         /// hold gives `windowsRestoring` and `sessionHeld`). What a hook captures must outlive the rig.</param>
+        /// <param name="profileDir">The profile the service is given: a folder that does not exist by default (nothing
+        /// is read or written under it then); a test of what lives in the profile — the conversation hold's files, a
+        /// session's note — gives a scratch folder of its own.</param>
         /// <exception cref="std::bad_alloc">If a part cannot be allocated.</exception>
-        explicit Rig(int64_t clockSkewMs = 0, Msg::ServiceHooks hooks = {})
+        explicit Rig(int64_t clockSkewMs = 0, Msg::ServiceHooks hooks = {}, const std::wstring& profileDir = L"C:\\am-teams-harness-profile")
         {
             SessionInfo s = MakeSession(kSession, SessionState::WaitingForInput);
             s.live = true;
@@ -233,7 +268,7 @@ namespace
             }
             // No scheduler and (unless the test gives some) no window-hosted seams: a prompt from Teams is queued and nothing
             // sends it; an action that needs a window is answered "Not available here".
-            service = std::make_shared<T::TeamsService>(registry, nullptr, L"C:\\am-teams-harness-profile", std::move(hooks));
+            service = std::make_shared<T::TeamsService>(registry, nullptr, profileDir, std::move(hooks));
             T::Owner owner;
             owner.id = kOwner;
             owner.name = L"Test Owner";
@@ -3739,6 +3774,593 @@ namespace
         CHECK(!PromptWith(rig, L"then deploy").has_value() && !PromptWith(rig, L"then deploy everywhere").has_value() && !WaitingReplyWatched(*rig.service, second),
               "teams queue: the cross takes the waiting prompt out, as before");
     }
+
+    // ===== M15, part 2: the conversation hold, the automatic restart, /note, /retitle, /btw (TEAMS_CHANNEL.md §15.12) =====
+
+    /// <summary>The newest reply under the rig's root whose plain text holds some words.</summary>
+    /// <param name="rig">The rig.</param>
+    /// <param name="words">The words.</param>
+    /// <returns>The reply's id ("" when none holds them).</returns>
+    /// <exception cref="std::bad_alloc">If a text cannot be allocated.</exception>
+    std::wstring LastReplyHolding(const Rig& rig, std::wstring_view words)
+    {
+        std::wstring id;
+        for (const T::FakeChannel::Post& p : rig.channel->Replies(rig.root))
+        {
+            if (T::PlainTextFromTeamsHtml(p.html).find(words) != std::wstring::npos)
+            {
+                id = p.id; // oldest first: the last one that holds them stays
+            }
+        }
+        return id;
+    }
+
+    /// <summary>A file's bytes (a GO file: a few digits).</summary>
+    /// <param name="path">The file.</param>
+    /// <returns>Its bytes; "" when it is not there.</returns>
+    /// <exception cref="std::bad_alloc">If the bytes cannot be allocated.</exception>
+    std::string ReadBytes(const std::wstring& path)
+    {
+        std::ifstream file(std::filesystem::path{ path }, std::ios::binary);
+        return std::string{ std::istreambuf_iterator<char>{ file }, std::istreambuf_iterator<char>{} };
+    }
+
+    /// <summary>
+    /// Writes a gate's HELD file as the gate writes it (ConversationHold.h): the gate's process, the claude that runs the
+    /// conversation, when it started, its folder, since when the gate waits.
+    /// </summary>
+    /// <param name="profile">The profile folder (it exists).</param>
+    /// <param name="sessionId">The conversation the tab would resume.</param>
+    /// <param name="gatePid">The waiting gate's process.</param>
+    /// <returns>True when the file was written.</returns>
+    /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+    bool WriteHeldFile(const std::wstring& profile, const std::wstring& sessionId, uint32_t gatePid)
+    {
+        std::error_code ec;
+        std::filesystem::create_directories(std::filesystem::path{ profile } / std::wstring{ kConversationHoldFolder }, ec);
+        const std::string text = "gatePid=" + std::to_string(gatePid) + "\r\nholderPid=30120\r\nholderStart=06:37:58\r\nholderCwd=K:\\repo\r\nsinceUnixMs=1795002149199\r\n";
+        return WriteBytes(ConversationHoldHeldPathIn(profile, sessionId), text);
+    }
+
+    /// <summary>The gate a hold notice's watch names.</summary>
+    /// <param name="service">The service.</param>
+    /// <param name="messageId">The notice.</param>
+    /// <returns>The gate's process; 0 when the message is not watched as a hold's notice.</returns>
+    /// <exception cref="std::bad_alloc">If the state's copy cannot be allocated.</exception>
+    uint32_t HoldWatchGate(T::TeamsService& service, const std::wstring& messageId)
+    {
+        const T::ChannelState state = Peer::State(service);
+        for (const T::Watched& w : state.watched)
+        {
+            if (w.kind == T::MessageKind::Hold && w.messageId == messageId)
+            {
+                return T::HoldGatePidFromPayload(w.payload);
+            }
+        }
+        return 0;
+    }
+
+    /// <summary>45. The conversation hold: one notice per waiting gate, and the play emoji that starts the tab (TEAMS_CHANNEL.md §15.12).</summary>
+    void TestHoldNoticeAndStart()
+    {
+        const std::wstring::size_type npos = std::wstring::npos;
+        const std::wstring profile = ScratchFolder(L"hold");
+        // A gate that lives is this test's own process; no process has the other id (ids are multiples of four, far below it).
+        const uint32_t alive = ::GetCurrentProcessId();
+        const uint32_t dead = 4294967292u;
+        {
+            Rig rig(0, Msg::ServiceHooks{}, profile);
+            const std::filesystem::path held{ ConversationHoldHeldPathIn(profile, kSession) };
+            const std::filesystem::path go{ ConversationHoldGoPathIn(profile, kSession) };
+            std::error_code ec;
+            int64_t clock = T::TeamsNowMs();
+            // One look at the hold's files (its 2-s gap has passed), then every write it queued.
+            const auto look = [&rig, &clock] {
+                clock += 3000;
+                Peer::ConvHoldStep(*rig.service, clock);
+                return Peer::Drain(*rig.service);
+            };
+            const auto notices = [&rig] { return rig.channel->RepliesHolding(rig.root, L"Waiting: this conversation already runs"); };
+
+            CHECK(look() == 0 && notices() == 0, "teams hold: with no waiting gate nothing is posted");
+            CHECK(WriteHeldFile(profile, kSession, dead) && look() == 0 && notices() == 0 && !std::filesystem::exists(held, ec),
+                  "teams hold: a HELD file whose gate process is gone is removed, and nothing is told");
+            CHECK(WriteHeldFile(profile, kOther, alive) && look() == 0 && notices() == 0 && Peer::HoldNotices(*rig.service) == 0,
+                  "teams hold: a waiting gate of a session with no thread is told nothing");
+
+            // The rig's session waits: ONE notice, silent, under Agentmaster's sign, watched with its gate.
+            CHECK(WriteHeldFile(profile, kSession, alive) && look() == 1 && notices() == 1, "teams hold: a waiting gate gets one notice in its session's thread");
+            const std::wstring notice = LastReplyHolding(rig, L"Waiting: this conversation already runs");
+            const std::wstring noticeHtml = HtmlOf(rig, notice);
+            CHECK(T::SignOf(T::PlainTextFromTeamsHtml(noticeHtml)) == T::kSignAgentmaster && noticeHtml.find(L"<at id=") == npos && noticeHtml.find(L"pid 30120") != npos,
+                  "teams hold: the notice is Agentmaster's own, alerts nobody, and names the claude that runs the conversation");
+            CHECK(HoldWatchGate(*rig.service, notice) == alive, "teams hold: the notice is watched, with the gate it was made for");
+            CHECK(look() == 0 && look() == 0 && notices() == 1, "teams hold: the next looks tell nothing a second time");
+            CHECK(rig.PromptsFromTeams().empty(), "teams hold: the notice is no prompt");
+
+            // A restart forgets the run's memory: the watch alone keeps the notice from a second post.
+            rig.Restart();
+            CHECK(look() == 0 && notices() == 1 && HoldWatchGate(*rig.service, notice) == alive, "teams hold: after a restart no second notice is posted");
+
+            // An emoji of an old moment starts nothing.
+            rig.channel->UserReacts(notice, kOwner, T::kEmojiStart, rig.channel->Clock() - 11 * 60'000);
+            rig.PollAndSend();
+            CHECK(!rig.OwnerEmojiOn(notice, T::kEmojiStart) && !std::filesystem::exists(go, ec) && rig.channel->RepliesHolding(rig.root, L"was not acted on") == 1 &&
+                      HoldWatchGate(*rig.service, notice) == alive,
+                  "teams hold: a play emoji that is 11 minutes old starts nothing, is removed, and leaves the notice watched");
+
+            // The play emoji writes the GO file that names the waiting gate.
+            rig.channel->UserReacts(notice, kOwner, T::kEmojiStart);
+            rig.PollAndSend();
+            CHECK(ReadBytes(go.wstring()) == std::to_string(alive) && !rig.OwnerEmojiOn(notice, T::kEmojiStart) && rig.channel->RepliesHolding(rig.root, L"Starting its tab anyway") == 1 &&
+                      HoldWatchGate(*rig.service, notice) == 0,
+                  "teams hold: the play emoji writes the gate's process into the GO file, is consumed and answered, and the notice is watched no longer");
+            CHECK(look() == 0 && notices() == 1, "teams hold: the gate that was told to start gets no second notice while its file is still there");
+
+            // The hold ends (the gate started its claude and removed its files): forgotten; a later hold is told again.
+            std::filesystem::remove(held, ec);
+            std::filesystem::remove(go, ec);
+            CHECK(look() == 0 && Peer::HoldNotices(*rig.service) == 0, "teams hold: a hold that ended is forgotten");
+            CHECK(WriteHeldFile(profile, kSession, alive) && look() == 1 && notices() == 2, "teams hold: a later hold of the same conversation is told again");
+            const std::wstring second = LastReplyHolding(rig, L"Waiting: this conversation already runs");
+            CHECK(second != notice && HoldWatchGate(*rig.service, second) == alive, "teams hold: (the second notice is watched)");
+
+            // The tab started by itself while its notice was not looked at again: the play emoji finds nothing to start.
+            std::filesystem::remove(held, ec);
+            rig.channel->UserReacts(second, kOwner, T::kEmojiStart);
+            rig.PollAndSend();
+            CHECK(!std::filesystem::exists(go, ec) && rig.channel->RepliesHolding(rig.root, L"not waiting any more") == 1 && HoldWatchGate(*rig.service, second) == 0 &&
+                      !rig.OwnerEmojiOn(second, T::kEmojiStart),
+                  "teams hold: a play emoji on a notice whose tab no longer waits writes nothing and says so");
+            CHECK(look() == 0, "teams hold: (the ended hold is forgotten)");
+
+            // A notice whose post is refused is not asked again at every look: after its retry time it is.
+            rig.channel->FailNext(1, 400);
+            CHECK(WriteHeldFile(profile, kSession, alive) && look() == 1 && notices() == 2 && Peer::HoldNotices(*rig.service) == 1, "teams hold: (a notice's post is refused)");
+            CHECK(look() == 0 && notices() == 2, "teams hold: a refused notice is not posted again at the next look");
+            Peer::MakeHoldRetriesDue(*rig.service);
+            CHECK(look() == 1 && notices() == 3, "teams hold: it is posted once its retry time has come");
+
+            // A watched notice whose hold ended is watched no longer.
+            const std::wstring third = LastReplyHolding(rig, L"Waiting: this conversation already runs");
+            std::filesystem::remove(held, ec);
+            CHECK(HoldWatchGate(*rig.service, third) == alive && look() == 0 && HoldWatchGate(*rig.service, third) == 0, "teams hold: the look ends the watch of a notice whose hold ended");
+        }
+        RemoveScratchFolder(profile);
+    }
+
+    /// <summary>46. The automatic restart's plan on the card, and its two emoji (TEAMS_CHANNEL.md §15.12).</summary>
+    void TestAutoRestartOnTheCard()
+    {
+        const std::wstring::size_type npos = std::wstring::npos;
+        // The window-hosted seam: the test keeps what the service asks of "the hosting window", and answers it itself. A
+        // window that does not answer drops the reply (no window hosts the tab).
+        struct WindowAsk
+        {
+            /// <summary>The action's word.</summary>
+            std::wstring action;
+            /// <summary>The window's reply.</summary>
+            std::function<void(std::wstring)> reply;
+        };
+        const auto window = std::make_shared<std::vector<WindowAsk>>();
+        const auto answers = std::make_shared<bool>(true);
+        Msg::ServiceHooks hooks;
+        hooks.sessionAction = [window, answers](const std::wstring&, const std::wstring& action, const std::wstring&, std::function<void(std::wstring)> reply) {
+            if (*answers)
+            {
+                window->push_back(WindowAsk{ action, std::move(reply) });
+            }
+        };
+        Rig rig(0, std::move(hooks));
+        const auto later = [](int64_t laterMs) { return T::TeamsNowMs() + laterMs; };
+        const int64_t now = T::TeamsNowMs();
+        const auto cardHtml = [&rig] {
+            const auto card = rig.channel->Get(rig.root);
+            return card ? card->html : std::wstring{};
+        };
+
+        // A turn died on an API error, and the hosting window plans an automatic restart: the card says so.
+        SessionInfo s = MakeSession(kSession, SessionState::Error);
+        s.live = true;
+        s.started = true;
+        s.autoRestartDueUnixMs = now + 4 * 60'000;
+        s.autoRestartTry = 2;
+        s.autoRestartSeriesEndUnixMs = now + 6 * 3'600'000LL;
+        rig.registry->Upsert(s);
+        Peer::CardStep(*rig.service, s, later(0));
+        CHECK(Peer::Drain(*rig.service) == 1 && cardHtml().find(L"Restarts by itself at ") != npos && cardHtml().find(L"try 2") != npos &&
+                  cardHtml().find(std::wstring{ T::kEmojiRestartNow } + L" restart now") != npos && cardHtml().find(std::wstring{ T::kEmojiStopRestart } + L" stop the plan") != npos,
+              "teams restart: the card shows the planned automatic restart, and names its two emoji");
+        CHECK(Peer::CardStep(*rig.service, s, later(20'000)) && Peer::Queued(*rig.service) == 0, "teams restart: the same plan costs no second edit");
+
+        // The next try is a changed fact: one edit.
+        s.autoRestartTry = 3;
+        s.autoRestartDueUnixMs = now + 8 * 60'000;
+        rig.registry->Upsert(s);
+        CHECK(!Peer::CardStep(*rig.service, s, later(20'000)) && Peer::Drain(*rig.service) == 1 && cardHtml().find(L"try 3") != npos, "teams restart: the next try is one edit of the card");
+
+        // The repeat emoji asks the hosting window to run the plan now.
+        rig.channel->UserReacts(rig.root, kOwner, T::kEmojiRestartNow);
+        rig.PollAndSend();
+        CHECK(window->size() == 1 && window->back().action == Msg::kAutoRestartNowAction && !rig.OwnerEmojiOn(rig.root, T::kEmojiRestartNow),
+              "teams restart: the repeat emoji asks the hosting window to restart now, and is consumed");
+        window->back().reply(std::wstring{ Msg::AutoRestartControlResultWord(Msg::AutoRestartControlResult::Restarting) });
+        Peer::Drain(*rig.service);
+        CHECK(rig.channel->RepliesHolding(rig.root, L"Restarting it now") == 1, "teams restart: the window's word is the answer");
+
+        // The hand asks it to stop the plan.
+        rig.channel->UserReacts(rig.root, kOwner, T::kEmojiStopRestart);
+        rig.PollAndSend();
+        CHECK(window->size() == 2 && window->back().action == Msg::kAutoRestartStopAction && !rig.OwnerEmojiOn(rig.root, T::kEmojiStopRestart),
+              "teams restart: the hand asks the hosting window to stop the plan, and is consumed");
+        window->back().reply(std::wstring{ Msg::AutoRestartControlResultWord(Msg::AutoRestartControlResult::Stopped) });
+        Peer::Drain(*rig.service);
+        CHECK(rig.channel->RepliesHolding(rig.root, L"Stopped: the automatic restart leaves this error to you") == 1, "teams restart: a stopped plan is said");
+
+        // A word the service does not know claims nothing; a window that never answers is said too.
+        rig.channel->UserReacts(rig.root, kOwner, T::kEmojiRestartNow);
+        rig.PollAndSend();
+        window->back().reply(L"a word of a later build");
+        Peer::Drain(*rig.service);
+        CHECK(window->size() == 3 && rig.channel->RepliesHolding(rig.root, L"The PC did not answer") == 1, "teams restart: an answer that is not understood claims nothing");
+        *answers = false;
+        rig.channel->UserReacts(rig.root, kOwner, T::kEmojiStopRestart);
+        rig.PollAndSend();
+        CHECK(window->size() == 3 && rig.channel->RepliesHolding(rig.root, L"The PC did not answer") == 2, "teams restart: with no window that hosts the tab the owner is told so");
+        *answers = true;
+
+        // The window cleared the plan (the restart ran): the card loses its line, and the emoji has nothing to do.
+        s.autoRestartDueUnixMs = 0;
+        s.autoRestartTry = 0;
+        s.autoRestartSeriesEndUnixMs = 0;
+        rig.registry->Upsert(s);
+        CHECK(!Peer::CardStep(*rig.service, s, later(40'000)) && Peer::Drain(*rig.service) == 1 && cardHtml().find(L"Restarts by itself") == npos &&
+                  cardHtml().find(T::kEmojiRestartNow) == npos,
+              "teams restart: a plan that is gone leaves the card, with its two emoji");
+        rig.channel->UserReacts(rig.root, kOwner, T::kEmojiRestartNow);
+        rig.PollAndSend();
+        CHECK(window->size() == 3 && rig.channel->RepliesHolding(rig.root, L"Nothing to do: no automatic restart is planned") == 1 && !rig.OwnerEmojiOn(rig.root, T::kEmojiRestartNow),
+              "teams restart: with no plan the emoji is answered at once, and no window is asked");
+        CHECK(rig.PromptsFromTeams().empty(), "teams restart: no emoji and no answer became a prompt");
+    }
+
+    /// <summary>47. The session's note: /note, and the note on the card (TEAMS_CHANNEL.md §15.12).</summary>
+    void TestSessionNote()
+    {
+        const std::wstring::size_type npos = std::wstring::npos;
+        const std::wstring profile = ScratchFolder(L"note");
+        const std::wstring store = profile + L"\\session-store";
+        {
+            Rig rig(0, Msg::ServiceHooks{}, profile);
+            const auto later = [](int64_t laterMs) { return T::TeamsNowMs() + laterMs; };
+            const auto cardHtml = [&rig] {
+                const auto card = rig.channel->Get(rig.root);
+                return card ? card->html : std::wstring{};
+            };
+            const auto noteNow = [&store] { return GetSessionNoteIn(store, kSession).text; };
+            SessionInfo s = CardSession(kSession);
+            Peer::CardStep(*rig.service, s, later(0));
+            CHECK(Peer::Drain(*rig.service) == 1 && cardHtml().find(T::kCardNoteLead) == npos, "teams note: (a session with no note has a card with no note line)");
+
+            // /note alone shows the note; with words it writes it. Neither is a prompt.
+            rig.OwnerReplies(L"/note");
+            rig.PollAndSend();
+            CHECK(rig.channel->RepliesHolding(rig.root, L"No note.") == 1 && noteNow().empty(), "teams note: /note with no note says how to write one");
+            rig.OwnerReplies(L"/note wait for the review");
+            rig.PollAndSend();
+            CHECK(noteNow() == L"wait for the review" && rig.channel->RepliesHolding(rig.root, L"Note written") == 1 && rig.PromptsFromTeams().empty(),
+                  "teams note: /note with words writes the session's note in the session store, and is no prompt");
+            CHECK(!Peer::CardStep(*rig.service, s, later(20'000)) && Peer::Drain(*rig.service) == 1 &&
+                      cardHtml().find(std::wstring{ T::kCardNoteLead } + L"<i>wait for the review</i>") != npos,
+                  "teams note: the card shows the note under its title, by one edit");
+            CHECK(Peer::CardStep(*rig.service, s, later(40'000)) && Peer::Queued(*rig.service) == 0, "teams note: the same note costs no second edit");
+
+            // A line added; the whole note shown.
+            rig.OwnerReplies(L"/note + then merge");
+            rig.PollAndSend();
+            CHECK(noteNow() == L"wait for the review\nthen merge" && rig.channel->RepliesHolding(rig.root, L"Line added") == 1, "teams note: /note + adds a line of its own");
+            rig.OwnerReplies(L"/note");
+            rig.PollAndSend();
+            CHECK(rig.channel->RepliesHolding(rig.root, L"wait for the review\nthen merge") == 1, "teams note: /note shows the whole note with its lines");
+            Peer::CardStep(*rig.service, s, later(40'000));
+            CHECK(Peer::Drain(*rig.service) == 1 && cardHtml().find(L"<i>wait for the review<br>then merge</i>") != npos, "teams note: the card follows");
+
+            // A note written at the PC (the editor, in this process): the tick's look takes it, and the card follows.
+            Peer::NotesStep(*rig.service);
+            CHECK(Peer::CardStep(*rig.service, s, later(60'000)) && Peer::Queued(*rig.service) == 0, "teams note: a look that finds the notes as they are shown changes no card");
+            CHECK(SetSessionNoteIn(store, kSession, L"changed at the PC", T::TeamsNowMs()), "teams note: (the note is edited at the PC)");
+            CHECK(Peer::CardStep(*rig.service, s, later(60'000)) && Peer::Queued(*rig.service) == 0, "teams note: before the tick's look the card still shows the note it knows");
+            Peer::NotesStep(*rig.service);
+            CHECK(!Peer::CardStep(*rig.service, s, later(60'000)) && Peer::Drain(*rig.service) == 1 && cardHtml().find(L"<i>changed at the PC</i>") != npos,
+                  "teams note: a note changed at the PC is on the card after the tick's look");
+
+            // Removed; removed again; the usage.
+            rig.OwnerReplies(L"/note -");
+            rig.PollAndSend();
+            CHECK(noteNow().empty() && rig.channel->RepliesHolding(rig.root, L"Note removed") == 1, "teams note: /note - removes the note");
+            rig.OwnerReplies(L"/note -");
+            rig.PollAndSend();
+            CHECK(rig.channel->RepliesHolding(rig.root, L"This session has no note") == 1, "teams note: with no note there is nothing to remove");
+            rig.OwnerReplies(L"/note +");
+            rig.PollAndSend();
+            CHECK(rig.channel->RepliesHolding(rig.root, L"/note shows the note") == 1 && noteNow().empty(), "teams note: /note + with no words is the usage");
+            Peer::CardStep(*rig.service, s, later(80'000));
+            CHECK(Peer::Drain(*rig.service) == 1 && cardHtml().find(T::kCardNoteLead) == npos, "teams note: the card loses its note line");
+
+            // With words from Teams switched off, /note writes nothing.
+            Peer::SetChannelRules(*rig.service, false, T::InboundMode::Actions);
+            rig.OwnerReplies(L"/note not written");
+            rig.PollAndSend();
+            CHECK(noteNow().empty() && rig.channel->RepliesHolding(rig.root, L"Prompts from Teams are switched off") == 1, "teams note: with words from Teams switched off /note writes nothing");
+            CHECK(rig.PromptsFromTeams().empty(), "teams note: no /note became a prompt");
+        }
+        RemoveScratchFolder(profile);
+
+        // The TICK's own path (§15.11): a card that was found settled is not built again while its inputs are the same —
+        // and the note is an input that is no part of the session's record. A note written at the PC, and one written by
+        // /note, must each reach a settled card although nobody wrote the session.
+        const std::wstring tickProfile = ScratchFolder(L"note_tick");
+        const std::wstring tickStore = tickProfile + L"\\session-store";
+        {
+            Rig rig(0, Msg::ServiceHooks{}, tickProfile);
+            const auto cardHtml = [&rig] {
+                const auto card = rig.channel->Get(rig.root);
+                return card ? card->html : std::wstring{};
+            };
+            // As in the settled card's test: fixed turn stamps, and a transcript path that does not exist.
+            const int64_t base = T::TeamsNowMs();
+            rig.registry->Update(kSession, [base](SessionInfo& s) {
+                s.turnStartUnixMs = base - 120'000;
+                s.turnEndUnixMs = base - 60'000;
+            });
+            Peer::EditState(*rig.service, [](T::ChannelState& st) { st.threads[kSession].transcriptPath = L"C:\\am-teams-harness-profile\\no-such-transcript.jsonl"; });
+            int64_t tick = base;
+            // One tick: the look at the notes, then the threads' pass, then every write they queued.
+            const auto step = [&rig, &tick] {
+                tick += 11'000;
+                Peer::NotesStep(*rig.service);
+                Peer::ThreadsStep(*rig.service, tick);
+                return Peer::Drain(*rig.service);
+            };
+            CHECK(step() == 1 && step() == 0 && step() == 0, "teams note tick: (the card is written once, and then rests)");
+            CHECK(SetSessionNoteIn(tickStore, kSession, L"from the PC", T::TeamsNowMs()) && step() == 1 && cardHtml().find(L"<i>from the PC</i>") != npos,
+                  "teams note tick: a note written at the PC reaches a settled card at the next tick, although the session did not change");
+            CHECK(step() == 0 && step() == 0, "teams note tick: and then the card rests again");
+            rig.OwnerReplies(L"/note -");
+            Peer::Poll(*rig.service);
+            CHECK(step() == 2 && cardHtml().find(T::kCardNoteLead) == npos && rig.channel->RepliesHolding(rig.root, L"Note removed") == 1,
+                  "teams note tick: a note removed by /note leaves the settled card too (the answer, and one edit)");
+            CHECK(step() == 0, "teams note tick: and the card rests");
+        }
+        RemoveScratchFolder(tickProfile);
+    }
+
+    /// <summary>48. /retitle: the titler is asked, and its outcome is told (TEAMS_CHANNEL.md §15.12).</summary>
+    void TestRetitle()
+    {
+        // The titler's stand-in (the real one starts a hidden claude): what it was asked, and whether it takes the job.
+        struct Asked
+        {
+            /// <summary>The session to rename.</summary>
+            std::wstring sessionId;
+            /// <summary>The owner's wish.</summary>
+            std::wstring wish;
+            /// <summary>The outcome's callback.</summary>
+            AiRetitleDone done;
+        };
+        const auto asked = std::make_shared<std::vector<Asked>>();
+        const auto takes = std::make_shared<AiRetitleStart>(AiRetitleStart::Queued);
+        Rig rig;
+        Peer::SetRetitler(*rig.service, [asked, takes](const std::wstring& sessionId, const std::wstring& wish, AiRetitleDone done) {
+            if (*takes == AiRetitleStart::Queued)
+            {
+                asked->push_back(Asked{ sessionId, wish, std::move(done) });
+            }
+            return *takes;
+        });
+
+        // The job is queued with the owner's wish; nothing is answered until the titler's outcome.
+        rig.OwnerReplies(L"/retitle shorter");
+        rig.PollAndSend();
+        CHECK(asked->size() == 1 && asked->back().sessionId == kSession && asked->back().wish == L"shorter" && rig.channel->Replies(rig.root).size() == 1 && rig.PromptsFromTeams().empty(),
+              "teams retitle: /retitle asks the titler with the owner's wish, answers nothing yet, and is no prompt");
+        AiRetitleOutcome renamed;
+        renamed.renamed = true;
+        renamed.from = L"t";
+        renamed.to = L"build fix";
+        asked->back().done(renamed);
+        Peer::Drain(*rig.service);
+        CHECK(rig.channel->RepliesHolding(rig.root, L"New title: build fix (it was t)") == 1, "teams retitle: a rename is told with both titles");
+
+        // A title that was kept: why; the AI's answer only when it is another title.
+        rig.OwnerReplies(L"/retitle");
+        rig.PollAndSend();
+        AiRetitleOutcome kept;
+        kept.from = L"t";
+        kept.to = L"t";
+        kept.why = L"the model answered the title it already has";
+        CHECK(asked->size() == 2 && asked->back().wish.empty(), "teams retitle: (a bare /retitle has no wish)");
+        asked->back().done(kept);
+        Peer::Drain(*rig.service);
+        CHECK(rig.channel->RepliesHolding(rig.root, L"Title kept: the model answered the title it already has.") == 1 && rig.channel->RepliesHolding(rig.root, L"The AI's answer") == 0,
+              "teams retitle: a kept title says why, and does not repeat the title as the AI's answer");
+        rig.OwnerReplies(L"/retitle");
+        rig.PollAndSend();
+        AiRetitleOutcome refusedAnswer;
+        refusedAnswer.from = L"t";
+        refusedAnswer.to = L"claude";
+        refusedAnswer.why = L"the model answered a default title";
+        asked->back().done(refusedAnswer);
+        Peer::Drain(*rig.service);
+        CHECK(rig.channel->RepliesHolding(rig.root, L"The AI's answer: \u00ABclaude\u00BB") == 1, "teams retitle: a refused answer that is another title is shown");
+
+        // A job the titler does not take says why.
+        *takes = AiRetitleStart::AlreadyRunning;
+        rig.OwnerReplies(L"/retitle");
+        rig.PollAndSend();
+        *takes = AiRetitleStart::QueueFull;
+        rig.OwnerReplies(L"/retitle");
+        rig.PollAndSend();
+        *takes = AiRetitleStart::Unavailable;
+        rig.OwnerReplies(L"/retitle");
+        rig.PollAndSend();
+        CHECK(asked->size() == 3 && rig.channel->RepliesHolding(rig.root, L"is being written already") == 1 && rig.channel->RepliesHolding(rig.root, L"Too many titles are waiting") == 1 &&
+                  rig.channel->RepliesHolding(rig.root, L"cannot run right now") == 1,
+              "teams retitle: a job that is not taken says why - one runs already, too many wait, no titler");
+
+        // A Codex session is refused before the titler is asked.
+        *takes = AiRetitleStart::Queued;
+        SessionInfo codex = MakeSession(kSession, SessionState::WaitingForInput);
+        codex.live = true;
+        codex.started = true;
+        codex.kind = AgentKind::Codex;
+        rig.registry->Upsert(codex);
+        rig.OwnerReplies(L"/retitle");
+        rig.PollAndSend();
+        CHECK(asked->size() == 3 && rig.channel->RepliesHolding(rig.root, L"this session runs Codex") == 1, "teams retitle: a Codex session is refused, and the titler is not asked");
+    }
+
+    /// <summary>49. /btw: a side question, asked through the engine's seam and answered in the thread (TEAMS_CHANNEL.md §15.12).</summary>
+    void TestSideQuestionFromTeams()
+    {
+        const std::wstring::size_type npos = std::wstring::npos;
+        // The side question's stand-ins (the real ones ask a claude and keep the thread in the active profile): what was
+        // asked, what the next ask answers, and each session's btw thread in memory.
+        struct World
+        {
+            /// <summary>Every request that reached the ask.</summary>
+            std::vector<SideQuestionRequest> asked;
+            /// <summary>What the next ask answers.</summary>
+            SideQuestionAnswer answer;
+            /// <summary>The btw threads, by session.</summary>
+            std::map<std::wstring, SideQuestionThread> threads;
+            /// <summary>The session has a conversation to fork.</summary>
+            bool hasConversation{ true };
+        };
+        const auto world = std::make_shared<World>();
+        Peer::SideQuestionSeams seams;
+        seams.ask = [world](const SideQuestionRequest& request) {
+            world->asked.push_back(request);
+            return world->answer;
+        };
+        seams.loadThread = [world](const std::wstring& sessionId, bool& readable) {
+            readable = true;
+            SideQuestionThread thread = world->threads[sessionId];
+            thread.sessionId = sessionId;
+            return thread;
+        };
+        seams.saveExchange = [world](const std::wstring& sessionId, const SideQuestionExchange& exchange) {
+            world->threads[sessionId].exchanges.push_back(exchange);
+            return true;
+        };
+        seams.clearThread = [world](const std::wstring& sessionId) {
+            const int forgotten = static_cast<int>(world->threads[sessionId].exchanges.size());
+            world->threads.erase(sessionId);
+            return forgotten;
+        };
+        seams.conversationOf = [world](const SessionInfo& s) { return world->hasConversation ? s.id : std::wstring{}; };
+        Rig rig;
+        Peer::SetSideQuestion(*rig.service, std::move(seams));
+        world->answer.ok = true;
+        world->answer.text = L"Because **the linker** failed.";
+        world->answer.via = SideQuestionVia::Link;
+        world->answer.usageKnown = true;
+        world->answer.cacheReadTokens = 548'100;
+        world->answer.inputTokens = 899;
+        world->answer.tookMs = 8'000;
+
+        // A question is asked with the session's (empty) btw thread, answered under Claude's sign with an alert, kept in
+        // the thread, and is no prompt. The owner's reply carries no status emoji once the answer is there.
+        const std::wstring first = rig.OwnerReplies(L"/btw why did the build fail?");
+        rig.PollAndSend();
+        CHECK(world->asked.size() == 1 && world->asked[0].sessionId == kSession && world->asked[0].question == L"why did the build fail?" && world->asked[0].resumeSessionId.empty() &&
+                  world->asked[0].thread.exchanges.empty(),
+              "teams btw: /btw asks the side question about the session, with its btw thread");
+        const std::wstring answered = HtmlOf(rig, LastReplyHolding(rig, L"Because the linker failed."));
+        CHECK(T::SignOf(T::PlainTextFromTeamsHtml(answered)) == T::kSignClaude && answered.find(L"<at id=\"0\">") != npos && answered.find(L"why did the build fail?") != npos &&
+                  answered.find(L"<b>the linker</b>") != npos && answered.find(L"548.1k tokens from the cache") != npos && answered.find(L"#2") == npos,
+              "teams btw: the answer is Claude's words under Claude's sign, alerts the owner, quotes the question and says what it cost");
+        CHECK(world->threads[kSession].exchanges.size() == 1 && world->threads[kSession].exchanges[0].question == L"why did the build fail?" && rig.PromptsFromTeams().empty() &&
+                  !rig.OwnerEmojiOn(first, T::kEmojiSeen) && Peer::SideQuestionsOpen(*rig.service) == 0,
+              "teams btw: the exchange is kept in the btw thread, nothing became a prompt, and the reply's status emoji is gone");
+
+        // The next question carries the first exchange, and its answer is numbered.
+        rig.OwnerReplies(L"/btw and the tests?");
+        rig.PollAndSend();
+        CHECK(world->asked.size() == 2 && world->asked[1].thread.exchanges.size() == 1 && HtmlOf(rig, LastReplyHolding(rig, L"and the tests?")).find(L"#2") != npos,
+              "teams btw: the second question sees the first exchange, and its answer says that it is the second");
+
+        // The usage; the thread started over — and "/clear btw" is never Claude Code's /clear.
+        rig.OwnerReplies(L"/btw");
+        rig.PollAndSend();
+        CHECK(rig.channel->RepliesHolding(rig.root, L"btw thread holds 2 exchanges") == 1, "teams btw: a bare /btw says what it does and how long the thread is");
+        rig.OwnerReplies(L"/clear btw");
+        rig.PollAndSend();
+        CHECK(rig.channel->RepliesHolding(rig.root, L"The btw thread is cleared (2 exchanges forgotten)") == 1 && world->threads.count(kSession) == 0 && rig.PromptsFromTeams().empty(),
+              "teams btw: '/clear btw' starts the btw thread over, and no /clear is queued for the session");
+
+        // A reply that only starts with the words "btw" is a prompt, as every plain reply.
+        rig.OwnerReplies(L"btw the build is red");
+        rig.PollAndSend();
+        CHECK(world->asked.size() == 2 && rig.PromptsFromTeams() == std::vector<std::wstring>{ L"btw the build is red" }, "teams btw: the words 'btw ...' stay a prompt for Claude");
+
+        // A session whose prompt cache most likely expired: the owner is asked first; the cross asks nothing.
+        const int64_t now = T::TeamsNowMs();
+        rig.registry->Update(kSession, [now](SessionInfo& ss) {
+            ss.lastTurnUnixMs = now - 2 * 3'600'000LL;
+            ss.contextTokens = 548'100;
+        });
+        rig.OwnerReplies(L"/btw is it safe to merge?");
+        rig.PollAndSend();
+        const std::wstring costQuestion = LastReplyHolding(rig, L"prompt cache has most likely expired");
+        CHECK(!costQuestion.empty() && world->asked.size() == 2 && HtmlOf(rig, costQuestion).find(L"(~548.1k tokens)") != npos,
+              "teams btw: a question that would pay for the whole conversation again asks first, with the size");
+        rig.channel->UserReacts(costQuestion, kOwner, T::kEmojiNo);
+        rig.PollAndSend();
+        CHECK(world->asked.size() == 2 && rig.channel->RepliesHolding(rig.root, L"Not asked.") == 1, "teams btw: the cross on the cost question asks nothing");
+
+        // The check mark asks anyway.
+        rig.OwnerReplies(L"/btw is it safe to merge now?");
+        rig.PollAndSend();
+        const std::wstring secondCost = LastReplyHolding(rig, L"prompt cache has most likely expired");
+        rig.channel->UserReacts(secondCost, kOwner, T::kEmojiYes);
+        rig.PollAndSend();
+        CHECK(secondCost != costQuestion && world->asked.size() == 3 && world->asked[2].question == L"is it safe to merge now?" &&
+                  HtmlOf(rig, LastReplyHolding(rig, L"is it safe to merge now?")).find(L"<b>the linker</b>") != npos,
+              "teams btw: the check mark on the cost question asks anyway, with the question its watch kept");
+
+        // The mode switched to "actions" while a cost question waits: its check mark hands no words on.
+        rig.OwnerReplies(L"/btw one more?");
+        rig.PollAndSend();
+        const std::wstring thirdCost = LastReplyHolding(rig, L"prompt cache has most likely expired");
+        Peer::SetChannelRules(*rig.service, false, T::InboundMode::Actions);
+        rig.channel->UserReacts(thirdCost, kOwner, T::kEmojiYes);
+        rig.PollAndSend();
+        CHECK(thirdCost != secondCost && world->asked.size() == 3 && rig.channel->RepliesHolding(rig.root, L"Prompts from Teams are switched off") == 1,
+              "teams btw: with words from Teams switched off meanwhile, the check mark asks nothing");
+        Peer::SetChannelRules(*rig.service, false, T::InboundMode::All);
+
+        // No answer; no conversation; a Codex session.
+        rig.registry->Update(kSession, [now](SessionInfo& ss) { ss.lastTurnUnixMs = now; });
+        world->answer = SideQuestionAnswer{};
+        world->answer.error = L"the API refused the side question";
+        const size_t keptBefore = world->threads[kSession].exchanges.size();
+        rig.OwnerReplies(L"/btw does it answer?");
+        rig.PollAndSend();
+        CHECK(world->asked.size() == 4 && rig.channel->RepliesHolding(rig.root, L"got no answer: the API refused the side question.") == 1 &&
+                  world->threads[kSession].exchanges.size() == keptBefore,
+              "teams btw: a question with no answer says why, and nothing is kept");
+        world->hasConversation = false;
+        rig.OwnerReplies(L"/btw anything?");
+        rig.PollAndSend();
+        CHECK(world->asked.size() == 4 && rig.channel->RepliesHolding(rig.root, L"There is nothing to ask about yet") == 1, "teams btw: a session with no conversation is not asked");
+        world->hasConversation = true;
+        rig.registry->Update(kSession, [](SessionInfo& ss) { ss.kind = AgentKind::Codex; });
+        rig.OwnerReplies(L"/btw codex?");
+        rig.PollAndSend();
+        CHECK(world->asked.size() == 4 && rig.channel->RepliesHolding(rig.root, L"this session runs Codex") == 1 && Peer::SideQuestionsOpen(*rig.service) == 0,
+              "teams btw: a Codex session is refused, and no question is left waiting");
+    }
 }
 
 void TestTeamsService()
@@ -3789,4 +4411,9 @@ void TestTeamsService()
     TestLegendCommands();
     TestSearchPicksByEmoji();
     TestWaitingReply();
+    TestHoldNoticeAndStart();
+    TestAutoRestartOnTheCard();
+    TestSessionNote();
+    TestRetitle();
+    TestSideQuestionFromTeams();
 }

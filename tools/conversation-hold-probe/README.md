@@ -7,10 +7,10 @@ Runs the **conversation hold**'s gate for real, in **private** pseudo consoles, 
 While a live interactive claude runs that conversation, the gate shows a notice and waits. Three things let the launch go on:
 
 - Enter in the tab ("start it here anyway");
-- a GO file naming the gate's own process (Telegram's ▶ Start anyway);
+- a GO file naming the gate's own process (▶ Start anyway in Telegram, ▶️ on the hold's notice in Teams);
 - the end of that claude.
 
-While it waits, it keeps a HELD file that the Telegram bot reads.
+While it waits, it keeps a HELD file that the Telegram bot and the Teams connector read.
 
 The m5 harness pins the gate's **text**. This probe **runs** it the way a tab does:
 `<shell> -NoLogo -NoProfile -NoExit -EncodedCommand <console guard prefix + gate + agent + console guard suffix>`. Both the gate
@@ -42,7 +42,7 @@ Each scenario prints PASS or FAIL, with the tab's last output when it fails. The
 | grace | a holder that ends inside the grace is waited out without a word |
 | ended | the notice, the HELD file (`gatePid`, `holderPid`, `holderCwd`), the `[conv-hold] … tab start held` line; the holder's end starts the agent, the HELD file goes, `released: ended` |
 | enter | another key does nothing; Enter starts the agent anyway (`released: enter`) |
-| go | a GO file naming another process is ignored and left alone; one naming the gate starts the agent, the gate deletes it (`released: telegram`) |
+| go | a GO file naming another process is ignored and left alone; one naming the gate starts the agent, the gate deletes it (`released: remote`) |
 
 ## The holder
 
