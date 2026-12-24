@@ -1680,6 +1680,15 @@ namespace winrt::TerminalApp::implementation
                         engine.teams->SetSearchFactory([](std::function<void(const ::Agentmaster::Msg::SearchBridgeEvent&)> sink, std::wstring thinkingWord) {
                             return ::Agentmaster::Msg::MakeTeamsSearchBridge(std::move(sink), std::move(thinkingWord));
                         });
+                        // TEAMS_CHANNEL.md §15.12: a new session's MODEL step lists the right-click menu's own models and
+                        // presets, as the Telegram wizard's does (above): LaunchPresetsOs.h is this layer's alone, and its
+                        // readers are stamp-cached under their own lock, so the connector may call this from its poll thread.
+                        engine.teams->SetLaunchMenuSource([](const std::wstring& launchModelsSpec) {
+                            ::Agentmaster::Msg::LaunchMenuInfo info;
+                            info.entries = ::Agentmaster::LaunchMenuEntries(launchModelsSpec);
+                            info.offerAddPresets = ::Agentmaster::ShouldOfferAddPresets();
+                            return info;
+                        });
                     }
                 }
                 catch (...)

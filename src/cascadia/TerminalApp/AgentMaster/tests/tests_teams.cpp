@@ -30,9 +30,9 @@
 //      status emoji, the backlog offer, refused commands, spans in words, the post fingerprint;
 //  19. the confirms of a restart and a park, their watch words, the screen's text, the not-yet answer;
 //  20. Base64 (RFC 4648's test vectors) and the body of a post that shows a PNG as its own hosted content;
-//  21. a new session from a new post: the folder step's payload (a round trip, a separator inside the prompt, words alone),
-//      its text (the first line quoted, the keycaps, a typed path when nothing is listed), a thread's kept first prompt in
-//      the state file, and the card's cut of a long first prompt (in 4);
+//  21. a new session from a new post: the folder step's payload (a round trip, the older form's separator inside the
+//      prompt, words alone), its text (the first line quoted, the keycaps, a typed path when nothing is listed), a
+//      thread's kept first prompt in the state file, and the card's cut of a long first prompt (in 4);
 //  22. the whole conversation as pictures: the part height, the captions (the part, the turns, Last Turn, diffs), the cut
 //      notice (the levels it suggests, typed) and the usage line;
 //  23. a fork from Teams: what each answer launches in each situation (Telegram's tokens), the situations' words, the
@@ -64,7 +64,16 @@
 //      held question (taken by a dialog, posted when its time is up or when its answer follows, an old line that waits
 //      for nothing) and the answer's note; the approval notice with the screen and a picture post that alerts; the raw
 //      Enter's words; and when the question hook is wanted (ClaudeSpawn.h QuestionHookWanted against the connector's own
-//      reading of `teamsInbound`).
+//      reading of `teamsInbound`);
+//  31. a new session's THREE steps and their defaults (§15.12, the owner's D-C16): the steps' words, the periods (1d, 7d,
+//      14d, 1m = 30 days, 3m; one word and nothing else), a step's default (set, cut at 90 days, stopped, pruned, its
+//      JSON, the state's round trip and a state from before it), a step's data in its watch (every member; the form
+//      before the steps read as a folder step; words that only look like it), the model step's choices (the settings'
+//      model first, a preset marked, ten at most) and its text, the window step's choices from the windows' plan (the
+//      default first with its reason, a window's line, what a default keeps), a typed window name (the own name, the
+//      name in the step, a name two windows carry) and `/model <id>`, what a default does for a post (taken, gone),
+//      the "Opening…" reply with the defaults in use, the legend's commands (`/defaults`, `/defaults stop …`,
+//      `/status`, `/help`, another command, words) and their answers, and a search answer's watch payload.
 // The service's half runs against a stand-in for the channel in tests_teams_service.cpp; what needs Graph and a window is
 // checked by the owner's live run at home (TEAMS_CHANNEL.md §13).
 
@@ -1540,9 +1549,11 @@ namespace
         d.folders = { L"C:\\src\\a", L"D:\\b" };
         const T::WizardData back = T::ParseWizardPayload(T::WizardPayload(d));
         CHECK(back.prompt == d.prompt && back.webUrl == d.webUrl && back.folders == d.folders, "teams: the step's payload round-trips");
+        // The payload is a JSON object (§15.12), so the prompt is kept whole: the older form's separator inside it is a
+        // character like any other (TestTeamsNewSessionSteps pins the older form and every member of the new one).
         T::WizardData sep;
         sep.prompt = std::wstring(L"a") + L'\x1F' + L"b";
-        CHECK(T::ParseWizardPayload(T::WizardPayload(sep)).prompt == L"a b", "teams: a separator inside the prompt is replaced");
+        CHECK(T::ParseWizardPayload(T::WizardPayload(sep)).prompt == sep.prompt, "teams: the older form's separator inside the prompt is kept");
         CHECK(T::ParseWizardPayload(L"only words").prompt == L"only words" && T::ParseWizardPayload(L"only words").folders.empty(), "teams: a payload of words only");
         const std::wstring step = T::WizardStepHtml(d.prompt, d.folders);
         CHECK(step.find(L"fix the crash") != std::wstring::npos && step.find(L"please") == std::wstring::npos, "teams: the step quotes the first line");
@@ -1560,6 +1571,364 @@ namespace
         s.threads[L"sid"] = t;
         const auto loaded = T::ChannelStateFromJson(T::ChannelStateToJson(s));
         CHECK(loaded && loaded->threads.count(L"sid") == 1 && loaded->threads.at(L"sid").firstPrompt == L"the owner's words", "teams: a thread's first prompt round-trips");
+    }
+
+    /// <summary>
+    /// Pins a new session's THREE steps and their defaults (TEAMS_CHANNEL.md §15.12, the owner's D-C16): the steps' words,
+    /// the periods, a step's default (set, cut, stopped, pruned; its JSON and the state's), a step's data in its watch
+    /// (every member, the form before the steps, words that only look like it), the model and the window steps' choices
+    /// and texts, the typed replies (`/model &lt;id&gt;`, a window's name), what a default does for a post, the
+    /// "Opening…" reply, the legend's commands and their answers, and a search answer's watch.
+    /// </summary>
+    void TestTeamsNewSessionSteps()
+    {
+        constexpr auto npos = std::wstring::npos;
+        using T::WizardStep;
+        const int64_t now = 1'800'000'000'000LL;
+        const int64_t day = 24LL * 3'600'000;
+
+        // 1. The steps' words (a watch's payload, the state, `/defaults stop …`) and their names.
+        CHECK(std::wstring{ T::WizardStepWord(WizardStep::Folder) } == L"folder" && std::wstring{ T::WizardStepWord(WizardStep::Model) } == L"model" &&
+                  std::wstring{ T::WizardStepWord(WizardStep::Window) } == L"window",
+              "teams steps: each step has its word");
+        CHECK(T::WizardStepFromWord(L"model") == WizardStep::Model && T::WizardStepFromWord(L"window") == WizardStep::Window && T::WizardStepFromWord(L"folder") == WizardStep::Folder,
+              "teams steps: a word names its step");
+        CHECK(!T::WizardStepFromWord(L"Model") && !T::WizardStepFromWord(L"all") && !T::WizardStepFromWord(L""), "teams steps: any other word names none");
+        CHECK(std::wstring{ T::WizardStepName(WizardStep::Window) } == L"Window" && std::wstring{ T::WizardStepName(WizardStep::Folder) } == L"Folder",
+              "teams steps: a step's name as the owner reads it");
+
+        // 2. The periods (D-C16: 1d, 7d, 14d, 1m, 3m): one word and nothing else; a month is 30 days.
+        const T::DefaultPeriod* week = T::ParseDefaultPeriod(L"7d");
+        CHECK(week && week->ms == 7 * day && week->said == L"7 days", "teams steps: 7d is seven days");
+        const T::DefaultPeriod* month = T::ParseDefaultPeriod(L" 1M ");
+        CHECK(month && month->ms == 30 * day, "teams steps: 1m is 30 days, in either case, with blanks around it");
+        const T::DefaultPeriod* quarter = T::ParseDefaultPeriod(L"3m");
+        CHECK(quarter && quarter->ms == T::kNewSessionDefaultMaxMs && T::ParseDefaultPeriod(L"1d") && T::ParseDefaultPeriod(L"14d"),
+              "teams steps: 3m is the longest period; 1d and 14d are periods too");
+        CHECK(!T::ParseDefaultPeriod(L"7d please") && !T::ParseDefaultPeriod(L"2d") && !T::ParseDefaultPeriod(L"7 d") && !T::ParseDefaultPeriod(L""),
+              "teams steps: a period with other words, another length, or nothing is no period");
+        CHECK(T::DefaultPeriodSaid(day) == L"1 day" && T::DefaultPeriodSaid(14 * day) == L"14 days" && T::DefaultPeriodSaid(3 * day) == L"3 days" && T::DefaultPeriodSaid(1000) == L"1 day",
+              "teams steps: a period in the owner's words");
+
+        // 3. A step's default: set for a period, cut at the longest one, stopped, pruned; its JSON.
+        T::NewSessionDefaults d;
+        CHECK(!T::NewSessionDefaultRuns(d.folder, now) && !T::SetNewSessionDefault(d, WizardStep::Folder, L"C:\\src", L"C:\\src", now, 0) && d.folder.untilMs == 0,
+              "teams steps: no default at first, and a period of nothing sets none");
+        CHECK(T::SetNewSessionDefault(d, WizardStep::Folder, L"C:\\src", L"C:\\src", now, 7 * day) && d.folder.value == L"C:\\src" && d.folder.untilMs == now + 7 * day,
+              "teams steps: a pick kept for 7 days ends 7 days later");
+        CHECK(T::NewSessionDefaultRuns(d.folder, now + 7 * day - 1) && !T::NewSessionDefaultRuns(d.folder, now + 7 * day), "teams steps: it runs until its end, not at it");
+        CHECK(T::SetNewSessionDefault(d, WizardStep::Model, L"@local", L"preset Local", now, 400 * day) && d.model.untilMs == now + T::kNewSessionDefaultMaxMs,
+              "teams steps: a period past the longest one is cut back to it");
+        CHECK(T::SetNewSessionDefault(d, WizardStep::Window, L"", L"the window of the folder's newest open tab", now, day) && d.window.value.empty() &&
+                  T::NewSessionDefaultRuns(d.window, now),
+              "teams steps: the window's default can be the rule (no window's id)");
+        CHECK(&T::DefaultOf(d, WizardStep::Folder) == &d.folder && &T::DefaultOf(d, WizardStep::Model) == &d.model && &T::DefaultOf(d, WizardStep::Window) == &d.window,
+              "teams steps: each step has its own default");
+        const json::Value defaultsJson = T::NewSessionDefaultsToJson(d);
+        const T::NewSessionDefaults dBack = T::NewSessionDefaultsFromJson(&defaultsJson);
+        CHECK(dBack.folder.value == L"C:\\src" && dBack.folder.label == L"C:\\src" && dBack.folder.untilMs == now + 7 * day && dBack.model.value == L"@local" &&
+                  dBack.model.label == L"preset Local" && dBack.model.untilMs == now + T::kNewSessionDefaultMaxMs && dBack.window.value.empty() &&
+                  dBack.window.label == L"the window of the folder's newest open tab" && dBack.window.untilMs == now + day,
+              "teams steps: the defaults round-trip through the state's JSON");
+        T::NewSessionDefaults onlyModel;
+        T::SetNewSessionDefault(onlyModel, WizardStep::Model, L"claude-opus-5-5", L"Opus 5.5", now, day);
+        const json::Value onlyModelJson = T::NewSessionDefaultsToJson(onlyModel);
+        CHECK(!onlyModelJson.Find(L"folder") && onlyModelJson.Find(L"model") && !onlyModelJson.Find(L"window"), "teams steps: a step with no default has no member");
+        CHECK(T::NewSessionDefaultsFromJson(nullptr).model.untilMs == 0 && T::NewSessionDefaultsFromJson(&onlyModelJson).folder.untilMs == 0 &&
+                  T::NewSessionDefaultsFromJson(&onlyModelJson).model.value == L"claude-opus-5-5",
+              "teams steps: no member, no default");
+        CHECK(T::StopNewSessionDefault(d, WizardStep::Folder) && d.folder.untilMs == 0 && d.folder.value.empty() && !T::StopNewSessionDefault(d, WizardStep::Folder),
+              "teams steps: a stopped default is gone, and a second stop says there was none");
+        T::NewSessionDefaults pruned;
+        pruned.folder = T::NewSessionDefault{ L"C:\\a", L"C:\\a", now - 1 };
+        pruned.model = T::NewSessionDefault{ L"opus", L"opus", now + 200 * day };
+        pruned.window = T::NewSessionDefault{ L"{w1}", L"window 1", now + day };
+        CHECK(T::PruneNewSessionDefaults(pruned, now) && pruned.folder.untilMs == 0 && pruned.model.untilMs == now + T::kNewSessionDefaultMaxMs && pruned.window.untilMs == now + day,
+              "teams steps: the prune drops a default that ended and cuts an end that lies too far ahead");
+        CHECK(!T::PruneNewSessionDefaults(pruned, now), "teams steps: and it changes nothing more");
+
+        // 4. The state keeps the defaults and how far the legend's own replies were handled; a document from before
+        //    them has neither.
+        T::ChannelState state;
+        state.teamId = L"t";
+        state.channelId = L"c";
+        T::SetNewSessionDefault(state.newSessionDefaults, WizardStep::Folder, L"C:\\src\\app", L"C:\\src\\app", now, 7 * day);
+        state.legendReadToMs = now + 123'456;
+        const auto loaded = T::ChannelStateFromJson(T::ChannelStateToJson(state));
+        CHECK(loaded && loaded->newSessionDefaults.folder.value == L"C:\\src\\app" && loaded->newSessionDefaults.folder.untilMs == now + 7 * day &&
+                  loaded->newSessionDefaults.model.untilMs == 0 && loaded->legendReadToMs == now + 123'456,
+              "teams steps: the state round-trips the defaults and the legend's read mark");
+        const auto bare = T::ChannelStateFromJson(json::Value::MkObj());
+        CHECK(bare && bare->newSessionDefaults.folder.untilMs == 0 && bare->legendReadToMs == 0, "teams steps: a state from before them has no default and no mark");
+        CHECK(T::PruneChannelState(state, now + 8 * day) && state.newSessionDefaults.folder.untilMs == 0, "teams steps: the head's prune ends a default whose period is over");
+
+        // 5. A step's data in its watch: every member round-trips; the form before the steps still reads, as a folder step.
+        T::WizardData w;
+        w.prompt = L"fix the crash\nplease";
+        w.webUrl = L"https://teams.example/l/1";
+        w.step = WizardStep::Window;
+        w.folder = L"C:\\src\\app";
+        w.modelTarget = L"@local";
+        w.modelLabel = L"preset Local";
+        w.models = { { L"", L"Default (claude-opus-5-5)" }, { L"claude-sonnet-5-5", L"Sonnet 5.5" } };
+        T::WizardWindowChoice ruleLine;
+        ruleLine.windowId = L"{w2}";
+        ruleLine.afterSessionId = L"sid-a";
+        ruleLine.name = L"Research (window 2)";
+        ruleLine.ownName = L"Research";
+        ruleLine.detail = L"next to the newest tab";
+        ruleLine.rule = true;
+        T::WizardWindowChoice plainLine;
+        plainLine.windowId = L"{w1}";
+        plainLine.name = L"window 1";
+        plainLine.detail = L"3 tabs";
+        w.windows = { ruleLine, plainLine };
+        w.periodMs = 7 * day;
+        w.used = { T::WizardDefaultUse{ WizardStep::Folder, now + day, false }, T::WizardDefaultUse{ WizardStep::Model, now + 2 * day, true } };
+        w.readToMs = now + 777;
+        const T::WizardData back = T::ParseWizardPayload(T::WizardPayload(w));
+        CHECK(back.prompt == w.prompt && back.webUrl == w.webUrl && back.step == WizardStep::Window && back.folder == w.folder && back.modelTarget == L"@local" &&
+                  back.modelLabel == L"preset Local" && back.periodMs == 7 * day && back.readToMs == now + 777,
+              "teams steps: a step's data round-trips through its watch");
+        CHECK(back.models.size() == 2 && back.models[0].target.empty() && back.models[0].label == L"Default (claude-opus-5-5)" && back.models[1].target == L"claude-sonnet-5-5",
+              "teams steps: with the model step's choices, in their order");
+        CHECK(back.windows.size() == 2 && back.windows[0].windowId == L"{w2}" && back.windows[0].afterSessionId == L"sid-a" && back.windows[0].name == L"Research (window 2)" &&
+                  back.windows[0].ownName == L"Research" && back.windows[0].detail == L"next to the newest tab" && back.windows[0].rule && back.windows[1].windowId == L"{w1}" &&
+                  !back.windows[1].rule && back.windows[1].ownName.empty(),
+              "teams steps: and the window step's choices, the rule's line marked");
+        CHECK(back.used.size() == 2 && back.used[0].step == WizardStep::Folder && back.used[0].untilMs == now + day && !back.used[0].setNow &&
+                  back.used[1].step == WizardStep::Model && back.used[1].setNow,
+              "teams steps: and the defaults this post used");
+        T::WizardData first;
+        first.prompt = std::wstring(L"a") + L'\x1F' + L"b {not json";
+        first.folders = { L"C:\\src\\a", L"D:\\b" };
+        const T::WizardData firstBack = T::ParseWizardPayload(T::WizardPayload(first));
+        CHECK(firstBack.step == WizardStep::Folder && firstBack.prompt == first.prompt && firstBack.folders == first.folders && firstBack.models.empty() && firstBack.periodMs == 0,
+              "teams steps: a folder step keeps the prompt whole, the older form's separator included");
+        const std::wstring olderForm = std::wstring{ L"words" } + L'\x1F' + L"https://teams.example/l/2" + L'\x1F' + L"C:\\a" + L'\x1F' + L"D:\\b";
+        const T::WizardData olderBack = T::ParseWizardPayload(olderForm);
+        CHECK(olderBack.step == WizardStep::Folder && olderBack.prompt == L"words" && olderBack.webUrl == L"https://teams.example/l/2" && olderBack.folders.size() == 2 &&
+                  olderBack.folders[1] == L"D:\\b" && olderBack.readToMs == 0,
+              "teams steps: a watch written before the steps reads as a folder step");
+        CHECK(T::ParseWizardPayload(L"{\"a\":1}").prompt == L"{\"a\":1}" && T::ParseWizardPayload(L"{\"v\":2,\"step\":\"nonsense\"}").prompt == L"{\"v\":2,\"step\":\"nonsense\"}",
+              "teams steps: words that only look like a step's data are a prompt");
+
+        // 6. The folder and the model steps' texts, and the model step's choices.
+        const std::wstring folderStep = T::WizardFolderStepHtml(w.prompt, first.folders);
+        CHECK(folderStep.find(T::WizardStepHtml(w.prompt, first.folders)) == 0 && folderStep.find(L"reply 1d, 7d, 14d, 1m or 3m first") != npos,
+              "teams steps: the folder step ends with how a pick is kept as the default");
+        const std::vector<std::pair<std::wstring, std::wstring>> menu = { { L"Opus 5.5", L"claude-opus-5-5" }, { L"Sonnet 5.5", L"claude-sonnet-5-5" },
+                                                                         { L"", L"claude-haiku-5-5" },         { L"Local", L"@local" },
+                                                                         { L"again", L"CLAUDE-OPUS-5-5" },     { L"nothing", L"" } };
+        const std::vector<T::WizardModelChoice> models = T::BuildWizardModelChoices(L"claude-opus-5-5", menu);
+        CHECK(models.size() == 5 && models[0].target.empty() && models[0].label == L"Default (claude-opus-5-5)", "teams steps: the model step starts with the settings' model");
+        CHECK(models.size() == 5 && models[1].target == L"claude-opus-5-5" && models[1].label == L"Opus 5.5" && models[3].label == L"claude-haiku-5-5" &&
+                  models[4].target == L"@local" && models[4].label == L"preset Local",
+              "teams steps: then the menu: a nameless model by its id, a preset marked, a target listed twice once, an empty target left out");
+        CHECK(T::BuildWizardModelChoices(L"", {}).size() == 1 && T::BuildWizardModelChoices(L"", {})[0].label == L"Default (the settings' model)",
+              "teams steps: with no menu and no model in the settings, the default alone");
+        CHECK(T::WizardSettingsModelLabel(L"claude-opus-5-5") == L"Default (claude-opus-5-5)" && T::WizardSettingsModelLabel(L"") == L"Default (the settings' model)" &&
+                  T::kWizardSettingsModelDefaultLabel == L"the settings' model",
+              "teams steps: the settings' model is shown by its name of today, and kept as a default by its rule");
+        std::vector<std::pair<std::wstring, std::wstring>> longMenu;
+        for (int k = 0; k < 15; ++k)
+        {
+            longMenu.emplace_back(L"Model " + std::to_wstring(k), L"model-" + std::to_wstring(k));
+        }
+        CHECK(T::BuildWizardModelChoices(L"x", longMenu).size() == T::kWizardMaxChoices, "teams steps: ten choices at most (one keycap each)");
+        const std::wstring modelStep = T::WizardModelStepHtml(w.prompt, w.folder, models);
+        CHECK(modelStep.find(L"fix the crash") != npos && modelStep.find(L"please") == npos && modelStep.find(L"<code>C:\\src\\app</code>") != npos,
+              "teams steps: the model step names the post and the folder taken");
+        CHECK(modelStep.find(L"Which model?") != npos && modelStep.find(T::KeycapEmoji(1) + L" Default (claude-opus-5-5)") != npos &&
+                  modelStep.find(T::KeycapEmoji(5) + L" preset Local") != npos && modelStep.find(L"/model &lt;id&gt;") != npos && modelStep.find(L"/model @name") != npos &&
+                  modelStep.find(L"reply 1d, 7d, 14d, 1m or 3m first") != npos,
+              "teams steps: its choices with their keycaps, how another model or a preset is typed, and the default's hint");
+        CHECK(T::WizardStepHeadHtml(w.prompt, w.folder, L"Sonnet 5.5").find(L"</code> \u00B7 Sonnet 5.5") != npos, "teams steps: a later step names the model taken too");
+
+        // 7. The window step: the windows' plan becomes the choices, the default first with its reason.
+        WindowCensus one;
+        one.windowId = L"{w1}";
+        one.lastActive = true;
+        WindowTabInfo shellTab;
+        shellTab.index = 0;
+        shellTab.title = L"pwsh";
+        WindowTabInfo otherTab;
+        otherTab.index = 1;
+        otherTab.title = L"other work";
+        otherTab.sessionId = L"sid-o";
+        one.tabs = { shellTab, otherTab };
+        WindowCensus two;
+        two.windowId = L"{w2}";
+        two.name = L"Research";
+        WindowTabInfo importerTab;
+        importerTab.index = 0;
+        importerTab.title = L"importer";
+        importerTab.sessionId = L"sid-a";
+        WindowTabInfo olderTab;
+        olderTab.index = 1;
+        olderTab.title = L"older";
+        olderTab.sessionId = L"sid-b";
+        two.tabs = { importerTab, olderTab };
+        std::unordered_map<std::wstring, Msg::NewThreadTabFacts> facts;
+        facts[L"sid-o"] = Msg::NewThreadTabFacts{ L"k:other", L"", 100, 100 };
+        facts[L"sid-a"] = Msg::NewThreadTabFacts{ L"k:app", L"", 300, 300 };
+        facts[L"sid-b"] = Msg::NewThreadTabFacts{ L"k:app", L"", 200, 200 };
+        const Msg::NewThreadWindowPlan plan = Msg::BuildNewThreadWindowPlan({ one, two }, facts, L"k:app", L"app");
+        CHECK(plan.windows.size() == 2 && plan.defaultIndex == 1, "teams steps: (the plan's default is the window of the folder's newest tab)");
+        const std::vector<T::WizardWindowChoice> windows = T::BuildWizardWindowChoices(plan);
+        CHECK(windows.size() == 3 && windows[0].rule && windows[0].windowId == L"{w2}" && windows[0].afterSessionId == L"sid-a" && windows[0].name == L"Research (window 2)" &&
+                  windows[0].ownName == L"Research",
+              "teams steps: the window step's first line is the default: that window, the new tab right after the folder's newest tab");
+        CHECK(windows.size() == 3 && !windows[1].rule && windows[1].windowId == L"{w1}" && windows[1].name == L"window 1" && windows[1].ownName.empty() &&
+                  windows[1].afterSessionId.empty() && windows[2].windowId == L"{w2}" && windows[2].afterSessionId == L"sid-a" && !windows[2].rule,
+              "teams steps: then every window in its order, each with its own anchor tab");
+        CHECK(windows.size() == 3 && T::WizardWindowLine(windows[0]) == L"The default: Research (window 2) \u2014 next to \u201Cimporter\u201D, the newest tab in app",
+              "teams steps: the default's line says why");
+        CHECK(windows.size() == 3 && T::WizardWindowLine(windows[1]) == L"window 1 \u00B7 2 tabs \u00B7 newest: \u201Cother work\u201D",
+              "teams steps: a window's line: its tabs and its newest tab");
+        CHECK(windows.size() == 3 && T::WizardWindowDefaultLabel(windows[0]) == L"the window of the folder's newest open tab" && T::WizardWindowDefaultLabel(windows[1]) == L"window 1",
+              "teams steps: kept as a default, the first line is the rule and any other line the window");
+        const T::WizardWindowChoice byRule = plan.windows.size() == 2 ? T::WizardWindowChoiceOf(plan.windows[1], true) : T::WizardWindowChoice{};
+        CHECK(byRule.rule && byRule.windowId == L"{w2}" && byRule.afterSessionId == L"sid-a" && byRule.name == L"Research (window 2)" && byRule.detail.empty(),
+              "teams steps: a plan's window as the choice a default takes");
+        CHECK(T::BuildWizardWindowChoices(Msg::NewThreadWindowPlan{}).empty(), "teams steps: no window answered: nothing to list");
+        const std::wstring windowStep = T::WizardWindowStepHtml(w.prompt, w.folder, L"Sonnet 5.5", windows);
+        CHECK(windowStep.find(L"Which window?") != npos && windowStep.find(T::KeycapEmoji(1) + L" The default: Research (window 2)") != npos &&
+                  windowStep.find(T::KeycapEmoji(2) + L" window 1") != npos && windowStep.find(L"\u00B7 Sonnet 5.5") != npos &&
+                  windowStep.find(L"reply 1d, 7d, 14d, 1m or 3m first") != npos,
+              "teams steps: the window step's text");
+
+        // 8. The typed replies: a window's name, `/model <id>`.
+        bool ambiguous = true;
+        CHECK(T::MatchWizardWindowReply(L"research", windows, ambiguous) == size_t{ 2 } && !ambiguous,
+              "teams steps: a window's own name picks it (never the default's line), in any case");
+        CHECK(T::MatchWizardWindowReply(L" Window 1 ", windows, ambiguous) == size_t{ 1 } && T::MatchWizardWindowReply(L"Research (window 2)", windows, ambiguous) == size_t{ 2 },
+              "teams steps: so does its name in the step");
+        CHECK(!T::MatchWizardWindowReply(L"2", windows, ambiguous) && !ambiguous && !T::MatchWizardWindowReply(L"somewhere", windows, ambiguous) &&
+                  !T::MatchWizardWindowReply(L"  ", windows, ambiguous),
+              "teams steps: a bare number and other words name no window");
+        T::WizardWindowChoice workA;
+        workA.name = L"Work (window 1)";
+        workA.ownName = L"Work";
+        T::WizardWindowChoice workB;
+        workB.name = L"Work (window 2)";
+        workB.ownName = L"Work";
+        CHECK(!T::MatchWizardWindowReply(L"work", { workA, workB }, ambiguous) && ambiguous, "teams steps: a name two windows carry picks neither, and says so");
+        CHECK(T::MatchWizardWindowReply(L"Work (window 2)", { workA, workB }, ambiguous) == size_t{ 1 } && !ambiguous, "teams steps: the name with its number still picks");
+        const T::WizardModelReply typedModel = T::ParseWizardModelReply(L"/model claude-opus-5-5[1m]");
+        CHECK(typedModel.command && typedModel.id == L"claude-opus-5-5[1m]" && typedModel.problem.empty(), "teams steps: /model <id> names another model");
+        CHECK(T::ParseWizardModelReply(L"/MODEL  opus ").id == L"opus" && T::ParseWizardModelReply(L"/model@bot sonnet[1m]").id == L"sonnet[1m]",
+              "teams steps: in any case, and addressed to a name");
+        const T::WizardModelReply bareModel = T::ParseWizardModelReply(L"/model");
+        const T::WizardModelReply twoWords = T::ParseWizardModelReply(L"/model two words");
+        CHECK(bareModel.command && bareModel.id.empty() && !bareModel.problem.empty() && twoWords.command && twoWords.id.empty() && !twoWords.problem.empty(),
+              "teams steps: /model with no id, or with one that cannot be a model id, says why");
+        CHECK(!T::ParseWizardModelReply(L"/models").command && !T::ParseWizardModelReply(L"opus").command && !T::ParseWizardModelReply(L"").command,
+              "teams steps: any other reply is not for the model step");
+        const T::WizardModelReply typedPreset = T::ParseWizardModelReply(L"/model @Local");
+        CHECK(typedPreset.command && typedPreset.preset == L"@Local" && typedPreset.id.empty() && typedPreset.problem.empty() && typedModel.preset.empty(),
+              "teams steps: /model @name names a preset, which is no model id");
+        CHECK(T::ParseWizardModelReply(L"/model @").preset.empty() && !T::ParseWizardModelReply(L"/model @").problem.empty() && T::ParseWizardModelReply(L"/model @a b").preset.empty(),
+              "teams steps: a bare @, or two words, names no preset");
+        const std::optional<T::WizardModelChoice> inMenu = T::WizardPresetInMenu(menu, L"@LOCAL");
+        CHECK(inMenu && inMenu->target == L"@local" && inMenu->label == L"preset Local", "teams steps: a typed preset takes the launch menu's own target and name, in any case");
+        CHECK(!T::WizardPresetInMenu(menu, L"@nope") && !T::WizardPresetInMenu(menu, L"claude-opus-5-5") && !T::WizardPresetInMenu({}, L"@local") &&
+                  !T::WizardPresetInMenu(menu, L"@"),
+              "teams steps: a preset the menu does not list, a model id, an empty menu and a bare @ name none");
+        const std::optional<T::WizardModelChoice> nameless = T::WizardPresetInMenu({ { L"", L"@bare" } }, L"@bare");
+        CHECK(nameless && nameless->label == L"preset @bare", "teams steps: a preset with no name in the menu is shown by its token");
+
+        // 9. What a step's default does for a post: taken, or gone (it then ends and the step is asked).
+        using T::WizardDefaultVerdict;
+        const std::vector<std::pair<std::wstring, std::wstring>> presets = { { L"Local", L"@LOCAL" } };
+        CHECK(T::ModelDefaultVerdict(T::NewSessionDefault{}, presets, now) == WizardDefaultVerdict::None, "teams steps: no default: the model step is asked");
+        CHECK(T::ModelDefaultVerdict(T::NewSessionDefault{ L"", L"Default (x)", now + day }, {}, now) == WizardDefaultVerdict::Take &&
+                  T::ModelDefaultVerdict(T::NewSessionDefault{ L"claude-opus-5-5", L"Opus", now + day }, {}, now) == WizardDefaultVerdict::Take,
+              "teams steps: the settings' model and a model id are taken as they are");
+        CHECK(T::ModelDefaultVerdict(T::NewSessionDefault{ L"@local", L"preset Local", now + day }, presets, now) == WizardDefaultVerdict::Take &&
+                  T::ModelDefaultVerdict(T::NewSessionDefault{ L"@local", L"preset Local", now + day }, {}, now) == WizardDefaultVerdict::Gone,
+              "teams steps: a preset must still be in the menu: one the menu lost ends its default");
+        CHECK(T::ModelDefaultVerdict(T::NewSessionDefault{ L"@local", L"preset Local", now - 1 }, {}, now) == WizardDefaultVerdict::None, "teams steps: a default that ended takes nothing");
+        size_t index = 99;
+        CHECK(T::WindowDefaultVerdict(T::NewSessionDefault{}, plan, now, index) == WizardDefaultVerdict::None && index == 99, "teams steps: no default: the window step is asked");
+        CHECK(T::WindowDefaultVerdict(T::NewSessionDefault{ L"", L"the rule", now + day }, plan, now, index) == WizardDefaultVerdict::Take && index == 1,
+              "teams steps: the rule takes the window of the folder's newest tab for THIS post");
+        CHECK(T::WindowDefaultVerdict(T::NewSessionDefault{ L"", L"the rule", now + day }, Msg::NewThreadWindowPlan{}, now, index) == WizardDefaultVerdict::None,
+              "teams steps: the rule with no window that answered takes nothing");
+        CHECK(T::WindowDefaultVerdict(T::NewSessionDefault{ L"{w1}", L"window 1", now + day }, plan, now, index) == WizardDefaultVerdict::Take && index == 0,
+              "teams steps: a window the owner named is that window while it is open");
+        CHECK(T::WindowDefaultVerdict(T::NewSessionDefault{ L"{gone}", L"Old", now + day }, plan, now, index) == WizardDefaultVerdict::Gone,
+              "teams steps: a named window that closed ends its default");
+
+        // 10. The "Opening…" reply names the folder, the model, the window and every default in use.
+        const std::vector<T::WizardDefaultNote> notes = { T::WizardDefaultNote{ WizardStep::Folder, L"2027-01-02 14:09", false },
+                                                          T::WizardDefaultNote{ WizardStep::Model, L"2027-01-08 09:00", true } };
+        const std::wstring opening = T::WizardOpeningHtml(L"C:\\src\\app", L"Sonnet 5.5", L"Research (window 2)", notes);
+        CHECK(opening.find(L"<i>Opening a session in</i> <code>C:\\src\\app</code> \u00B7 Sonnet 5.5 \u00B7 Research (window 2)\u2026") == 0,
+              "teams steps: the opening reply names the folder, the model and the window");
+        CHECK(opening.find(L"Folder: your default, until 2027-01-02 14:09") != npos && opening.find(L"Model: kept as your default until 2027-01-08 09:00") != npos &&
+                  opening.find(L"/defaults") != npos,
+              "teams steps: and each default in use: one that ran, one that this post's pick made, and where they are ended");
+        CHECK(T::WizardOpeningHtml(L"C:\\a", L"", L"", {}) == L"<i>Opening a session in</i> <code>C:\\a</code>\u2026", "teams steps: with no default in use, the one line");
+
+        // 11. The legend's commands (its thread is the place for what belongs to no session).
+        using T::LegendCommandKind;
+        CHECK(T::ParseLegendCommand(L"/defaults").kind == LegendCommandKind::Defaults && T::ParseLegendCommand(L" /Defaults ").kind == LegendCommandKind::Defaults,
+              "teams legend: /defaults, in any case");
+        const T::LegendCommand stopModel = T::ParseLegendCommand(L"/defaults stop model");
+        const T::LegendCommand stopAll = T::ParseLegendCommand(L"/defaults stop ALL");
+        CHECK(stopModel.kind == LegendCommandKind::DefaultsStop && !stopModel.all && stopModel.step == WizardStep::Model && stopAll.kind == LegendCommandKind::DefaultsStop && stopAll.all,
+              "teams legend: /defaults stop names one step, or all");
+        CHECK(T::ParseLegendCommand(L"/defaults stop").kind == LegendCommandKind::DefaultsUsage && T::ParseLegendCommand(L"/defaults stop everything").kind == LegendCommandKind::DefaultsUsage &&
+                  T::ParseLegendCommand(L"/defaults show").kind == LegendCommandKind::DefaultsUsage,
+              "teams legend: /defaults with words it does not know is answered with its usage");
+        CHECK(T::ParseLegendCommand(L"/status").kind == LegendCommandKind::Status && T::ParseLegendCommand(L"/status@agentmaster").kind == LegendCommandKind::Status &&
+                  T::ParseLegendCommand(L"/help").kind == LegendCommandKind::Help && T::ParseLegendCommand(L"/start").kind == LegendCommandKind::Help,
+              "teams legend: /status, /help and /start");
+        const T::LegendCommand otherCommand = T::ParseLegendCommand(L"/Retitle the importer");
+        CHECK(otherCommand.kind == LegendCommandKind::Unknown && otherCommand.name == L"retitle", "teams legend: another command is known as one, by its name");
+        CHECK(T::ParseLegendCommand(L"defaults").kind == LegendCommandKind::None && T::ParseLegendCommand(L"/").kind == LegendCommandKind::None &&
+                  T::ParseLegendCommand(L"").kind == LegendCommandKind::None && T::ParseLegendCommand(L"see /defaults").kind == LegendCommandKind::None,
+              "teams legend: words that start with no slash are no command");
+
+        // 12. The answers under the legend.
+        T::NewSessionDefaults running;
+        T::SetNewSessionDefault(running, WizardStep::Folder, L"C:\\src\\<app>", L"C:\\src\\<app>", now, 7 * day);
+        T::SetNewSessionDefault(running, WizardStep::Window, L"", L"the window of the folder's newest open tab", now, day);
+        const std::function<std::wstring(int64_t)> when = [](int64_t ms) { return L"T" + std::to_wstring(ms); };
+        const std::wstring report = T::DefaultsReportHtml(running, now, when);
+        CHECK(report.find(L"Folder: <b>C:\\src\\&lt;app&gt;</b> until T" + std::to_wstring(now + 7 * day) + L" (7d left)") != npos,
+              "teams legend: /defaults lists a running default: what it takes, until when, and how long that is");
+        CHECK(report.find(L"Window: <b>the window of the folder's newest open tab</b>") != npos && report.find(L"Model:") == npos && report.find(L"/defaults stop folder") != npos,
+              "teams legend: the rule in words, no line for a step with no default, and how one is ended");
+        CHECK(T::DefaultsReportHtml(T::NewSessionDefaults{}, now, when).find(L"None runs") != npos, "teams legend: with no default the report says that every step is asked");
+        const std::wstring laterReport = T::DefaultsReportHtml(running, now + 2 * day, when);
+        CHECK(laterReport.find(L"Folder:") != npos && laterReport.find(L"Window:") == npos && laterReport.find(L"(5d left)") != npos, "teams legend: a default that ended is not listed");
+        CHECK(T::DefaultsReportHtml(running, now, {}).find(L"Folder:") != npos, "teams legend: a caller with no clock word still lists them");
+        CHECK(T::DefaultsUsageHtml().find(L"/defaults stop all") != npos && T::LegendHelpHtml().find(L"/status") != npos && T::LegendHelpHtml().find(L"/defaults") != npos,
+              "teams legend: the usage line and the help name the commands");
+        CHECK(T::InboundOffLegendHtml().find(L"teamsInbound") != npos, "teams legend: a command written while words from Teams are off has its own answer");
+
+        // 13. A search answer takes number emoji; the legend post says so, and names its own commands.
+        CHECK(T::SearchAnswerPayload(L"123-4") == L"search:123-4" && T::IsSearchAnswerPayload(L"search:123-4") && !T::IsSearchAnswerPayload(T::WizardPayload(w)) &&
+                  !T::IsSearchAnswerPayload(L"") && !T::IsSearchAnswerPayload(L"sear"),
+              "teams steps: a search answer's watch is told from a step's by its payload");
+        T::SearchListing listed;
+        listed.sessionId = L"aaaaaaaa-1111";
+        CHECK(T::SearchAnswerHtml(L"One fits.", { listed }, now).find(L"react with its number, " + T::KeycapEmoji(1) + L" to " + T::KeycapEmoji(10)) != npos &&
+                  !T::SearchOldAnswerHtml().empty() && T::kSearchAnswerWatchMs == 6LL * 3'600'000,
+              "teams steps: the answer says that a number emoji picks; an older answer has its own words");
+        bool stepRow = false;
+        bool searchRow = false;
+        for (const T::LegendRow& legendRow : T::LegendRows())
+        {
+            stepRow = stepRow || legendRow.on == L"a step under your new post";
+            searchRow = searchRow || legendRow.on == L"a search answer";
+        }
+        CHECK(stepRow && searchRow && T::BuildLegendHtml({}, L"").find(L"/defaults") != npos, "teams steps: the legend names both, and its own commands");
+        CHECK(T::ActionForReaction(T::MessageKind::Step, T::KeycapEmoji(1)).action == T::Action::Pick && T::ActionForReaction(T::MessageKind::Step, T::KeycapEmoji(10)).pick == 10 &&
+                  T::ActionForReaction(T::MessageKind::Step, T::kEmojiYes).action == T::Action::None,
+              "teams steps: on a step and on a search answer only a number acts");
     }
 
     /// <summary>Pins section 22: the conversation pictures' part height, captions, cut notice and usage line.</summary>
@@ -3254,6 +3623,7 @@ void TestTeams()
     TestTeamsEmojiActions();
     TestTeamsPictures();
     TestTeamsWizard();
+    TestTeamsNewSessionSteps();
     TestTeamsAllScreen();
     TestTeamsFork();
     TestTeamsSearch();

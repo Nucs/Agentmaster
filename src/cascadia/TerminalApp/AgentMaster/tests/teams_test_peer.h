@@ -18,6 +18,10 @@
 // removed for good (a 404, as a deleted legend answers), SEVERAL services on one stand-in (each an install of its own:
 // ArmAtStart, SetInstall), and the tick's start checks run by hand (Tick).
 //
+// M14 (§15.12) added: the window step's census asked on the caller's thread (SetCensusOnCaller: the app asks it on a
+// worker), the two settings the model step reads (SetLaunchSettings), the tick's step for the windows' answers to a
+// launch (SettleLaunchAnswers), and an event of the Search agent handed in by hand (SearchEvent, SearchRows).
+//
 // A header of its own (as messaging_test_peer.h): one program may define a class only once, and the service's tests may
 // be split over files later.
 //
@@ -1322,6 +1326,13 @@ namespace Agentmaster::Teams
             s._asksSeen.clear();
             s._approvalAlerts.clear();
             s._lastEnterKeyMs.clear();
+            // M14: the last search answer's rows and its key (a watch that an earlier run left on its answer names a key
+            // this run never has), how far the Search thread was read, and the sessions whose launch was asked.
+            s._searchRows.clear();
+            s._searchReadToMs = 0;
+            s._searchAnswerSerial = 0;
+            s._searchAnswerKey.clear();
+            s._launching.clear();
         }
 
         /// <summary>
@@ -1783,6 +1794,58 @@ namespace Agentmaster::Teams
         static void PostReplyCommitting(TeamsService& s, const std::wstring& sessionId, const std::wstring& html, int64_t commitTo)
         {
             s._postReply(sessionId, html, AlertKind::None, OutboxPriority::Mirror, commitTo);
+        }
+
+        // ----- M14: a new session's three steps and their defaults, the Search picks by emoji (TEAMS_CHANNEL.md §15.12) -----
+
+        /// <summary>
+        /// Makes the window step ask the windows on the CALLER's thread (TeamsService::_censusOnCaller). In the app the
+        /// census blocks until every window answered from its UI thread, so it runs on a worker of its own; a test has no
+        /// thread to wait for, and its census hook answers at once.
+        /// </summary>
+        /// <param name="s">The service.</param>
+        /// <param name="onCaller">True = on the caller's thread.</param>
+        static void SetCensusOnCaller(TeamsService& s, bool onCaller)
+        {
+            std::lock_guard lk{ s._mtx };
+            s._censusOnCaller = onCaller;
+        }
+
+        /// <summary>Sets what an Apply takes from the settings for the model step: the launch models' list and the settings' model.</summary>
+        /// <param name="s">The service.</param>
+        /// <param name="launchModelsSpec">The `launchModels` setting (handed to the launch menu's source as it is).</param>
+        /// <param name="settingsModel">The `model` setting ("" = Claude Code's own default): what the step's first line names.</param>
+        /// <exception cref="std::bad_alloc">If the words cannot be stored.</exception>
+        static void SetLaunchSettings(TeamsService& s, const std::wstring& launchModelsSpec, const std::wstring& settingsModel)
+        {
+            std::lock_guard lk{ s._mtx };
+            s._launchModelsSpec = launchModelsSpec;
+            s._settingsModel = settingsModel;
+        }
+
+        /// <summary>The tick's step for the windows' answers to the launches asked from Teams (a new session, a resume from Search).</summary>
+        /// <param name="s">The service.</param>
+        /// <param name="nowMs">The tick's clock (Unix ms).</param>
+        static void SettleLaunchAnswers(TeamsService& s, int64_t nowMs)
+        {
+            s._settleLaunchAnswers(nowMs);
+        }
+
+        /// <summary>Hands the service one event of the Search agent, as the agent's sink does (its own thread in the app).</summary>
+        /// <param name="s">The service.</param>
+        /// <param name="ev">The event (an Answer carries the rows the agent showed).</param>
+        static void SearchEvent(TeamsService& s, const Msg::SearchBridgeEvent& ev)
+        {
+            s._onSearchEvent(ev);
+        }
+
+        /// <summary>How many rows of the last search answer the service knows (a pick reads them).</summary>
+        /// <param name="s">The service.</param>
+        /// <returns>The count.</returns>
+        static size_t SearchRows(TeamsService& s)
+        {
+            std::lock_guard lk{ s._mtx };
+            return s._searchRows.size();
         }
     };
 }

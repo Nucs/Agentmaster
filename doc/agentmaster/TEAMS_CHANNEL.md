@@ -263,8 +263,10 @@ The private channel (posts layout; the chat layout works the same)
 - **A session's thread:** (a) the root's reactions, compared with the last set read → card actions (§8); (b) `GET
   replies?$top=20` (newest first) → the owner's replies newer than the last one read → prompts and commands (§7.5); (c)
   a `GET` of each WATCHED reply in the thread (an open question, a confirm, a queued prompt) → its reactions.
-- **The legend:** its reactions (➕ starts a new session).
-- **The 🔎 Search thread:** the owner's new replies are search requests.
+- **The legend:** its reactions (➕ says how a new session is opened, §9.2), and the owner's replies under it:
+  `/defaults`, `/status`, `/help` (§9.2).
+- **The 🔎 Search thread:** the owner's number emoji on the newest answer, then the owner's new replies: search
+  requests, picks, `/clear` (§9.3).
 - **A post whose new session is under way** (its step waits, or this run started one for it): the step's reactions and
   the owner's replies under it (§9.1).
 - **A new root:** written by the owner in this run, not Agentmaster's (the journal), not starting with a marker prefix of another
@@ -355,7 +357,8 @@ action in Teams, or the connector's start:
   Esc, ↩️ the raw Enter key (§15.9), 🌙 a park (a confirm during a turn), ☀️ starts a parked tab, 🔄 a restart after its confirm
   (KeepInterrupted: the PC asks nothing); 📜 draws the whole conversation as pictures (below); 🔀 forks the session
   (below). ✅ / ❌ on a backlog offer sends or drops it; ❌ on the owner's queued prompt takes it out of the
-  queue while it waits (the watch ends when it is sent). A keycap on a new post's folder step picks that folder (§9.1);
+  queue while it waits (the watch ends when it is sent). A number emoji on a step under a new post picks that folder, model
+  or window (§9.1), and one on the newest search answer opens that session (§9.3);
   ➕ on the legend answers under it that a new post opens a session (§9.2).
 - **📜 and `/allscreen`** (Telegram's §21.39, `_allScreenTeams`): the WHOLE conversation drawn from the TRANSCRIPT, never
   the terminal (a fullscreen Claude Code keeps no scrollback), so no window is asked and a parked tab or a closed session
@@ -397,24 +400,62 @@ action in Teams, or the connector's start:
 - **Which posts:** the owner's new post (§7.2's rule) written while Agentmaster runs. A post older than the run is
   history at every poll (§7.1): a post written while Agentmaster was closed opens nothing. A post is asked about once
   per run (`_wizardRoots`): every reply under it changes it again in the delta.
-- **The folder step** (`_startWizard`; `WizardStepHtml`): a reply under the post, "🆕 New session for “<first line>”
-  📁 Which folder? React with its number, or reply with a folder's full path:", then up to ten folders, 1️⃣–🔟. The list
-  is Telegram's picker list, the recent half (`_wizardFolders`, as `MessagingService::_buildNewThreadListsNow`): where
-  the registry's sessions worked, the most recent first, the machine's temp folders left out, a folder known to be gone
+- **Three steps** (D-C16; §15.12 has the owner's view): the folder, the model, the window. Each is a reply under the
+  post that is watched for an hour (`kWizardStepMs`; a `Watched` of kind Step), and one step waits at a time. A step's
+  data rides its watch (`WizardPayload`, a JSON object: the words, the post's link, the step, what the earlier steps
+  took, the choices in their order, a period the owner asked for, the defaults this post used, and how far the owner's
+  replies were read), so a restart in the middle still knows all of it. A PC that can start no session now
+  (`ServiceHooks::startBlocked`: it has no PowerShell 7) says so under the post with its own reason, and no step is
+  asked.
+- **The folder step** (`_wizardEnterFolder`; `WizardFolderStepHtml`): "🆕 New session for “<first line>” 📁 Which
+  folder? React with its number, or reply with a folder's full path:", then up to ten folders, 1️⃣–🔟. The list is
+  Telegram's picker list, the recent half (`_wizardFolders`, as `MessagingService::_buildNewThreadListsNow`): where the
+  registry's sessions worked, the most recent first, the machine's temp folders left out, a folder known to be gone
   left out (bounded checks: 250 ms each, 1.5 s in all; a UNC path, or a folder that did not answer, is listed). With no
-  folder to list, only a typed path is asked for. The step is watched for an hour (`kWizardStepMs`, a `Watched` of kind
-  Step whose payload keeps the words, the post's link and the list: `WizardPayload`, so a restart in between still knows
-  them); the poll runs every 5 s for two minutes after the post.
-- **The pick** (`_wizardStep`): the owner's keycap on the step (consumed: removed again) picks a listed folder; or the
-  owner's reply that is one folder's full path (`Msg::NewThreadTypedFolder`) names one. Each reply is read once
-  (`_wizardRepliesMs`): words that name no folder are not read again. The folder is checked again
-  (`_pickWizardFolder`: a fresh probe, at most 2 s): a folder that is not there, or that did not answer, is said under the
-  post, and the step stays for another pick. A deleted post, or a deleted step, ends the step.
-- **The launch** (`_launchFromWizard`): the step's watch ends, "Opening a session in <folder>…" is posted, and a window
-  is asked through `ServiceHooks::launchAnswered` (NewSession in the folder; the tab titled by the post's first line,
-  `Msg::NewThreadNameForMessage`; the settings' model; the window the engine picks, the one activated last). The session
-  id is minted by the service and marked as launching (`_launching`) BEFORE the ask: the tab can exist, live in the
-  registry, before the answer reaches the tick, and the threads' step must not post a root of its own for it meanwhile.
+  folder to list, only a typed path is asked for.
+- **The model step** (`_wizardEnterModel`; `BuildWizardModelChoices`, `WizardModelStepHtml`): the folder taken, then
+  "🧠 Which model?" and up to ten choices: `Default (<the settings' model>)` first, then the launch menu's own list —
+  the configured launch models, then every visible preset ("preset <name>") — as the PC's right-click menu has it
+  (`Msg::BuildNewThreadModelChoices` over the app's `LaunchMenuSource`, set from `TerminalPage.AgentEngine.cpp`).
+  Another model is typed as `/model <id>` (the Telegram wizard's check, `Msg::ParseNewThreadModelId`: the id goes onto
+  claude's command line). A preset of the menu that the list has no line for is typed as `/model @name`: the MENU's own
+  target is launched, never the typed text (`WizardPresetInMenu`). A bare word is not taken for a model: under a post
+  it is too easily a remark.
+- **The window step** (`_wizardEnterWindow` → `_wizardWindows`; `BuildWizardWindowChoices`, `WizardWindowStepHtml`):
+  every window is asked for its tab strip (`ServiceHooks::windowCensus`, which blocks until each window answered from
+  its UI thread, 4 s at most — so on a worker thread of its own, which holds the service weakly), and the plan is
+  Telegram's (`Msg::BuildNewThreadWindowPlan`). Line 1 is THE DEFAULT, "The default: <window> — next to “<tab>”, the
+  newest tab in <folder>": the window of the folder's newest open tab, the new tab right after it. Then each window in
+  its order, by its name ("Research (window 2)", "window 1"), with its tab count and its newest tab. A reply that is a
+  listed window's name picks it (`MatchWizardWindowReply`; a name two windows carry picks neither, and says so). With
+  one window nothing is asked (the tab opens there); with no window that answered, the launch goes to the PC's own
+  choice of window. "A new window" is not offered: the launch request has no such target.
+- **A pick** (`_wizardStep`): the owner's number emoji on the step (consumed: removed again), or the typed reply the
+  step takes. Each reply of the owner's under the post is read once (the step's own mark, `WizardData::readToMs`, which
+  the watch keeps across a restart): words that are for no step are not read again. An emoji's pick is FOUND first and
+  APPLIED after the replies were read, because a period typed just before the emoji arrives with the same poll; a reply
+  written after the emoji is for the next step. The folder is checked again (`_pickWizardFolder`: a fresh probe, at
+  most 2 s): a folder that is not there, or that did not answer, is said under the post, and the step stays for
+  another pick. A deleted post, or a deleted step, ends the step.
+- **A default for a period** (`ChannelState::newSessionDefaults`, in the state's head row): a reply under a step that
+  is one of `1d`, `7d`, `14d`, `1m` (30 days) or `3m` (90 days) and nothing else (`ParseDefaultPeriod`) gets 👌, and
+  the pick that follows is kept as THAT step's default for that long (`_wizardTook` → `SetNewSessionDefault`). While a
+  default runs its step is not asked. What is kept: the folder's path; the model's launch target — for the settings'
+  model the RULE "whatever the settings name" (`kWizardSettingsModelDefaultLabel`), not the model of that day —; for
+  the window step's first line the RULE "the window of the folder's newest open tab" (worked out anew for each post),
+  for any other line that window. A default that names something that is gone ENDS, is said under the post, and its
+  step is asked: a folder that is not there (a folder that only did not answer keeps its default, and the post picks
+  one), a preset that the launch menu lost (`ModelDefaultVerdict`), a named window that closed
+  (`WindowDefaultVerdict`). Defaults that ended are pruned with the head (`PruneNewSessionDefaults`), and an end that
+  lies more than 90 days ahead is cut back (a PC clock that was set back).
+- **The launch** (`_launchFromWizard`): "Opening a session in <folder> · <model> · <window>…" is posted, with one line
+  per default in use — "your default, until <date>" or "kept as your default until <date>" — and where they are shown
+  and ended (`WizardOpeningHtml`). A window is asked through `ServiceHooks::launchAnswered` (NewSession in the folder;
+  the tab titled by the post's first line, `Msg::NewThreadNameForMessage`; the model taken, "" = the settings' model;
+  the window taken and the tab its new tab opens after, or the window the engine picks). The last gates stand here:
+  `teamsInbound` (§15.6) and the PC's own refusal to start a session, each said under the post. The session id is
+  minted by the service and marked as launching (`_launching`) BEFORE the ask: the tab can exist, live in the registry,
+  before the answer reaches the tick, and the threads' step must not post a root of its own for it meanwhile.
 - **The answer** (`RemoteLaunchReply`, exactly once, from any thread, maybe before the ask returned) is only queued under
   a leaf lock and wakes the tick (`_onLaunchAnswered`, as `MessagingService::_onLaunchAnswered`), so a window's thread
   never waits on the service's lock; a fork's answer (§8 🔀) takes the same path. The tick settles it first in its pass
@@ -428,14 +469,30 @@ action in Teams, or the connector's start:
     would stay for good, §8); the dormant tab is started.
   - **Refused:** the reason (`RemoteLaunchRefusalText`) under the post; the post is done (the owner writes a new one).
   - An answer that reaches a later run (the settings changed meanwhile) binds nothing (`LaunchAsk::runMs`).
-- **Not in the code yet:** the model step and the window step (Telegram's wizard, `MessagingNewThreadWizard.h`), extra
-  folders (`/add-dir`, Telegram's ➕ message), an offer for a post written while Agentmaster was closed (like §7.4's).
+- **Limits:** a step that nobody answers ends after its hour, silently (the owner writes a new post). A restart
+  BETWEEN two steps — after a pick, before the next step's post was answered — leaves the post without a step; the
+  post is marked as handled, so the owner writes a new one. To pick differently while a default runs, end the default
+  first (`/defaults stop …`, §9.2). The window step lists ten lines (the default and nine windows).
+- **Not in the code:** extra folders (`/add-dir`, Telegram's ➕ message), a new window as a target.
 
 ### 9.2 From the legend
 
 - ➕ on the legend (consumed) is answered under the legend: "🆕 To open a session, write a NEW post in this channel: its
   words are the session's first prompt." A session needs its first prompt, and a new post carries it (D-C9), so the
   designed root "🆕 New session" with the steps in its thread (the owner's first reply the first prompt) is not built.
+- **The legend's thread is the place for what belongs to no session** (§15.12; `_legendCommands`, `ParseLegendCommand`).
+  A reply of the owner's under the legend is read from the page that the lease read already brings (§15.3: no request
+  of its own), once (`ChannelState::legendReadToMs`), and only while it is fresh by Graph's clock (§15.9: a
+  `/defaults stop all` of yesterday must not end a default made today). Only the install that works in the channel
+  acts on them.
+  - `/defaults`: each step whose default runs, what it takes, until when and how long that is; and how a default is
+    made and ended (`DefaultsReportHtml`).
+  - `/defaults stop folder | model | window | all`: ends them ("Ended.", or "No such default was set."), then the same
+    report. `/defaults` with any other words: the usage line.
+  - `/status`: the cog's status line (who posts, edits, reads and reacts; the newest problem), then the defaults.
+  - `/help` (and `/start`): these commands. Another command is answered "does nothing under the legend", with the
+    help. Words that are no command are the owner's own note: nothing is posted.
+  - With `teamsInbound` other than `all` a command is answered with one line and does nothing (`InboundOffLegendHtml`).
 
 ### 9.3 Search
 
@@ -459,7 +516,14 @@ action in Teams, or the connector's start:
   one is resumed into a tab (`RemoteLaunchRequest` Resume, `LaunchAsk::Kind::SearchPick`), and the Search thread hears
   how it went (`_settleSearchPick`: resumed, open already, a NEW session when its transcript is gone, or why not); the
   resumed session gets a thread of its own.
-- Not in the code yet: picks by reaction (a number is typed), Telegram's per-pick menu (fork, new session here).
+- **A pick by emoji** (§15.12; `_searchEmojiPick`): an answer that lists sessions is watched from its post's answer on
+  (`MessageKind::Step`, payload `search:<key>`, six hours: `kSearchAnswerWatchMs`), and the owner's number emoji on it,
+  1️⃣ to 🔟, is the typed number's pick. The emoji is consumed and the answer stays watched: it takes every pick. Only
+  the NEWEST answer's rows are known, so the key names the answer (the run and the answer's count in it): a newer
+  answer ends the watch of the one before it; after `/clear`, and after a restart, an emoji on the watched answer is
+  answered "That answer is not the newest one" and its watch ends. An emoji is an action (§15.6): it picks with
+  `teamsInbound: actions` too, where a typed number does not.
+- Not in the code: Telegram's per-pick menu (fork, new session here).
 
 ## 10. Settings and the cog
 
@@ -917,19 +981,25 @@ moment where that is too much. The last gates are the functions that hand words 
   After 6 s the notice goes alone and names 🖼️. It is ONE alert with the dialog of the same moment: a question dialog
   that opens while the notice waits takes its place, and a dialog that opens within 30 s after a notice posts its
   questions without a second alert.
-- **A new session** (D-C16; M14): three steps under the owner's post, each a numbered reply: the folder (as §9.1), the
-  model (the settings' model first, then the catalog and the presets: `MessagingNewThreadWizard.h`'s lists), the window
-  (the default — the folder's newest open tab, right after it —, then each window by name, then a new window:
-  `ServiceHooks::windowCensus`).
-  - **A default for a period:** the owner replies `1d`, `7d`, `14d`, `1m` or `3m` under a step before the tap; that tap's
-    pick is the default of that step until the period ends (24 hours, 7, 14, 30 and 90 days), and the step is skipped
-    meanwhile. The folder step can have one too: a new post then starts with no tap. The "Opening…" reply names each
-    default in use and its end.
-  - **`/defaults`** under the legend shows the running defaults; `/defaults stop model | window | folder | all` ends
-    them. The legend's thread is the place for what belongs to no session (`/defaults`, `/status`, `/help`).
-  - A start the PC refuses (no PowerShell 7: `ServiceHooks::startBlocked`; a folder that is gone) is answered under the
-    post with the reason.
-- **The 🔎 Search thread:** a pick by a number emoji on the answer, beside the typed number.
+- **A new session** (D-C16; M14; the mechanics are §9.1): three steps under the owner's post, each a numbered reply.
+  - **The folder:** the folders sessions worked in, 1️⃣–🔟, or a folder's full path typed.
+  - **The model:** `Default (<the settings' model>)` first, then the launch menu's models and presets
+    (`MessagingNewThreadWizard.h`'s list). Another model is typed as `/model <id>`, a preset that has no line as
+    `/model @name`.
+  - **The window:** line 1 is the default — the window of the folder's newest open tab, the new tab right after it —,
+    then each window by its name (`ServiceHooks::windowCensus`); a window's name can be typed. With one window, or with
+    no window that answered, the step is not asked.
+  - **A default for a period:** the owner replies `1d`, `7d`, `14d`, `1m` or `3m` under a step BEFORE the pick (the
+    reply gets 👌); that pick is the default of that step until the period ends (24 hours, 7, 14, 30 and 90 days), and
+    the step is not asked meanwhile. Every step can have one: with all three a new post opens its session with no tap.
+    The "Opening…" reply names each default in use and its end. A default that names something gone (a folder, a
+    preset, a window) ends, and its step is asked.
+  - **`/defaults`** under the legend shows the running defaults; `/defaults stop folder | model | window | all` ends
+    them. The legend's thread is the place for what belongs to no session (`/defaults`, `/status`, `/help`; §9.2).
+  - A start the PC refuses (no PowerShell 7: `ServiceHooks::startBlocked`) is answered under the post with the PC's
+    reason, before any step is asked and again at the launch; a launch that no window took, or that the window
+    refused, is answered there too.
+- **The 🔎 Search thread:** a pick by a number emoji on the newest answer, beside the typed number (§9.3).
 - **The conversation hold** (MESSAGING.md §21.60; M15): one notice per hold in the thread, "⚙️ ⏸️ Waiting: this
   conversation already runs in another claude (…)"; ▶️ on it starts the tab anyway.
 - **The automatic restart's plan** (MESSAGING.md §21.62; M15): the card's line "🔁 Restarts by itself at 07:00 · try 2 ·
@@ -948,7 +1018,7 @@ moment where that is too much. The last gates are the functions that hand words 
 | M11 | The pace and the poll at a state change, the budget (§15.7); a watched reply's emoji from the replies page and the second read of a thread that shows nothing new (§15.8); the read before a retry, the card rules, the status emoji (§15.10); the tick's shared records and the public rules (§15.11) | yes, in three parts (§15.15; not compiled: D-C11): the poll; the read before a retry, the card rules, the status emoji; the tick | the harness; O10, O12; a count of requests in the log |
 | M12 | The row store, a closed session's 30 days, threads adopted by their footers (§15.11) | yes (§15.15; not compiled: D-C11) | the harness; a lost profile, live |
 | M13 | Questions; the raw ↩️; the approval alert with the screen (§15.12, §15.9) | yes (§15.15; not compiled: D-C11) | the harness; a live question |
-| M14 | A new session's three steps, the defaults, `/defaults`, the refusals; Search picks by emoji (§15.12) | no | the harness; a live post |
+| M14 | A new session's three steps, the defaults, `/defaults`, the refusals; Search picks by emoji (§15.12) | yes (§15.15; not compiled: D-C11) | the harness; a live post |
 | M15 | The hold, the restart plan, `/retitle`, `/note`, `/btw`, `/queue`, ⚡ and ⏫, an edited or deleted waiting reply (§15.12, §15.9) | no | the harness |
 | M16 | The cog: the channel list, the holder and Take over, the new settings (the check box of `teamsSoleMemberConfirmed` among them); the PC's notification of a lost reader (§15.10); this document rewritten as built; SETTINGS.md, LOGGING.md, CLAUDE.md | no | the owner's eyes |
 
@@ -1300,3 +1370,75 @@ moment where that is too much. The last gates are the functions that hand words 
   or by words, while the PC's dialog and the Telegram card stay usable; the answer's line says where the answer was
   given; an approval notice shows the terminal's screen and says which emoji on the card answer it; and ↩️ on the card
   presses Enter whatever the screen shows.
+
+**M14: a new session's three steps and their defaults, the legend's commands, Search picks by emoji (2026-12-24; not compiled, D-C11).**
+
+- **The steps' rules are pure** (`TeamsModels.h` section 21, over `MessagingNewThreadWizard.h`, called, not copied):
+  `WizardStep`; `WizardData` and its payload (`WizardPayload` writes a JSON object, "v": 2; `ParseWizardPayload` still
+  reads the form before the steps — the words, the link and the folders joined by U+001F — as a folder step, and words
+  that only look like a step's data are a prompt); the model step's choices and text (`WizardSettingsModelLabel`,
+  `BuildWizardModelChoices`, `WizardModelStepHtml`); the window step's (`BuildWizardWindowChoices`,
+  `WizardWindowChoiceOf`, `WizardWindowLine`, `WizardWindowStepHtml`); the typed replies (`ParseWizardModelReply`,
+  `WizardPresetInMenu`, `MatchWizardWindowReply`); what a default does for a post (`ModelDefaultVerdict`,
+  `WindowDefaultVerdict`); the opening reply (`WizardOpeningHtml`).
+- **The defaults** (before the state in `TeamsModels.h`): `DefaultPeriod` and `kDefaultPeriods` (the owner's five),
+  `ParseDefaultPeriod`, `NewSessionDefault`, `NewSessionDefaults`, `SetNewSessionDefault`, `StopNewSessionDefault`,
+  `PruneNewSessionDefaults`, their JSON. `ChannelState` gained `newSessionDefaults` and `legendReadToMs`; both are in
+  the head row, which changes for them only when the owner sets or ends a default, one ends, or a reply under the
+  legend was handled.
+- **The service** (`TeamsService.cpp`): `_startWizard` → `_wizardEnterFolder` → `_wizardEnterModel` →
+  `_wizardEnterWindow` → `_wizardWindows` → `_launchFromWizard`; a pick goes `_wizardStep` → `_pickWizardFolder` /
+  `_pickWizardModel` / `_pickWizardWindow` → `_wizardTook` (the watch ends, the read mark moves, a period makes the
+  default). `_postWizardStep` posts a step and watches it from its answer on; `_keepWizardData` writes a waiting step's
+  changed data into its watch; `_launchMenu` reads the launch menu; `_startBlockedWhy` asks the PC.
+- **The launch menu's source** (`TeamsService::SetLaunchMenuSource`; `Msg::LaunchMenuSource`, the Telegram bot's own
+  seam): `TerminalPage.AgentEngine.cpp` sets it once per process (`LaunchMenuEntries`, `ShouldOfferAddPresets`). `Apply`
+  takes `launchModels` and `model` from the settings.
+- **The windows' census runs on a worker thread** (`_wizardEnterWindow`): the hook blocks until every window answered
+  from its UI thread. The worker holds the service weakly and names the run that asked (`_startedMs`): a run that
+  stopped or changed meanwhile gets nothing (`_wizardWindows`). The harness sets `_censusOnCaller`.
+- **The legend's commands**: `_leaseStep` hands back the first page it read (`firstPage`), and `_onChangedRoot` gives
+  it to `_legendCommands` when this install works in the channel. No request is added.
+- **Search picks by emoji**: `_onSearchEvent` makes the answer's key, ends the watch of the answer before it and
+  watches the new answer from its post's answer on; `_watchedStep` hands every number emoji of such a watch to
+  `_searchEmojiPick`; `_searchStep` reads the watched answer before the replies; `/clear` and a start forget the key.
+- **The legend post** has two more rows (a step under your new post; a search answer) and one more line (the commands
+  under it). Its text changes once, so an install that is updated edits its legend one time.
+- **Where the code differs from this section's first text** (§15.12 and §9 now say what the code does):
+  - "a new window" is not offered at the window step: `RemoteLaunchRequest` has no such target;
+  - a model that is not listed is typed as `/model <id>` (a preset as `/model @name`); a bare word is not taken;
+  - a period is acknowledged by 👌 on the owner's reply, with no post of its own;
+  - kept as a default, the settings' model and the window step's first line are RULES, not that day's model or window;
+  - "a folder that is gone" is not a refusal of the launch: a default folder that is gone ends its default, and a
+    picked folder that is gone is said and the step stays;
+  - `/status` under the legend is the connector's status line and the defaults (a session's `/status` is its thread's).
+- **Found on the way:**
+  - A period and the number emoji that follows it usually arrive with ONE poll. The step read its emoji first and
+    applied the pick at once, so the default was never made. The pick is found, the replies are read, then the pick is
+    applied; a reply written after the emoji is left for the next step.
+  - A folder that failed its check left the typed path unmarked in the watch: after a restart it was read, and
+    answered, a second time. The step's read mark is in the watch now (`WizardData::readToMs`, `_keepWizardData`).
+  - The step's payload was three fields joined by a separator, and replaced a separator inside the prompt by a blank.
+    It is a JSON object now, and the prompt is kept whole.
+  - A default for the settings' model stored the label "Default (<the model of that day>)". The settings can change
+    while the default runs, so the default's label is the rule, and a post names the model the settings name then.
+  - The model step lists ten lines. A preset past them could not be picked at all (a preset's token is no model id):
+    `/model @name` takes it from the launch menu.
+- **The harness.** The peer gained `SetCensusOnCaller`, `SetLaunchSettings`, `SettleLaunchAnswers`, `SearchEvent` and
+  `SearchRows`, and `ForgetRun` forgets the search answer's rows and key and the launches asked. `tests_teams.cpp`:
+  `TestTeamsNewSessionSteps` (and `TestTeamsWizard`'s payload check, which pinned the replaced separator).
+  `tests_teams_service.cpp`: scenarios 38 to 43, with a stand-in for the PC's windows (the census, the answered
+  launch, the PC's refusal) and a scratch folder that exists: the three steps to a launch; the periods, the defaults
+  and the post that is asked nothing; the defaults that end and the refusals; the typed model, the typed preset, a
+  window's name and a restart in the middle; the legend's commands; the Search picks. ⚠ A typed reply in the Search
+  thread is read only when it was written in this run by Graph's clock, and the stand-in's clock moves a second at
+  every write: a test that types there sets the run's start an hour back (`SetStartedMs`).
+- **Not built here** (§9.1 *Limits*): a way to pick differently for ONE post while a default runs (the owner ends the
+  default first); a notice when a step's hour is over; the steps of a post whose pick was taken and whose next step
+  was lost to a restart.
+- **What the owner sees differently:** a new post asks its folder, then its model, then its window, each by a number
+  emoji or by a typed reply; a reply of `1d`, `7d`, `14d`, `1m` or `3m` before a pick keeps that pick as the step's
+  default, and with three defaults a new post opens its session with no tap; the "Opening…" reply names the model, the
+  window and each default in use with its end; `/defaults`, `/status` and `/help` work as replies under the legend
+  post; a PC that can start no session says why under the post; and a number emoji on the newest search answer opens
+  that session.

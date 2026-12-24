@@ -279,6 +279,16 @@ namespace Agentmaster::Teams
         void SetSearchFactory(Msg::SearchBridgeFactory factory) noexcept;
 
         /// <summary>
+        /// Sets the source of the launch-model menu that a new session's MODEL step lists (TEAMS_CHANNEL.md §15.12): the
+        /// right-click menu's own models and presets, read by app-only code (LaunchPresetsOs.h: the presets file,
+        /// Credential Manager) — the same seam as the Telegram wizard's (Msg::LaunchMenuSource). Set once per process by the
+        /// app layer (TerminalPage.AgentEngine.cpp), before or while the connector runs. Without one (the test harness,
+        /// unless a test sets one) the model step offers the settings' model and a typed id only. Never throws.
+        /// </summary>
+        /// <param name="source">The source (empty = none). Called on the poll thread; it must be thread-safe.</param>
+        void SetLaunchMenuSource(Msg::LaunchMenuSource source) noexcept;
+
+        /// <summary>
         /// Sets the question registry (TEAMS_CHANNEL.md §15.12): the engine's AskRegistry, in which this connector takes
         /// part under its own name (kAskConnectorTeams) beside the Telegram bot. A question dialog of Claude Code that the
         /// registry hands over is then shown in the session's thread and answered there by emoji and by words. Set once per
@@ -681,10 +691,13 @@ namespace Agentmaster::Teams
         /// install's = it goes silent (_goSilent). A legend that is gone (404) leaves the state: this install's own is posted
         /// again by the tick; after the HOLDER's, a silent install makes the start's search again.
         /// </summary>
+        /// <param name="firstPage">When not null: receives the legend's NEWEST replies as Graph listed them (the read's first
+        /// page; left as it was when that page could not be read). The legend's own commands are read from it (§15.12:
+        /// _legendCommands), so they cost no request of their own.</param>
         /// <returns>True when this install may work in the channel; false when it is silent, or when the legend's thread
         /// could not be read (the next poll asks again).</returns>
         /// <exception cref="std::bad_alloc">If the replies cannot be read into memory.</exception>
-        bool _leaseStep();
+        bool _leaseStep(json::Value* firstPage = nullptr);
         /// <summary>
         /// Queues this install's lease as a reply under the legend (LeaseHtml). Its answer makes the install the holder —
         /// only when the post it hangs under is still the legend then (a lease under a legend that was folded meanwhile
@@ -1403,15 +1416,124 @@ namespace Agentmaster::Teams
         void _postImage(const std::wstring& sessionId, const std::wstring& captionHtml, const std::string& png, AlertKind alert = AlertKind::None,
                         OutboxPriority priority = OutboxPriority::Answer);
         /// <summary>
-        /// A new post of the owner (§9.1, D-C9): its folder step is posted as a reply (the folders sessions worked in, numbered)
-        /// and watched (MessageKind::Step, the WizardData in its payload, for an hour). Once per post: in this run by
-        /// _wizardRoots, and across runs by the state's list of handled posts (ChannelState::doneRoots, §15.9), which a step
-        /// that could not be posted takes back. Poll thread.
+        /// A new post of the owner (§9.1, D-C9; §15.12, D-C16): its THREE steps start — the folder, the model, the window,
+        /// each a numbered reply that is watched (MessageKind::Step, the WizardData in its payload, for an hour), and each
+        /// skipped while its default runs. Once per post: in this run by _wizardRoots, and across runs by the state's list
+        /// of handled posts (ChannelState::doneRoots, §15.9), which a step that could not be posted takes back. A PC that
+        /// can start no session now (ServiceHooks::startBlocked: no PowerShell 7) is said under the post, and no step is
+        /// asked. Poll thread.
         /// </summary>
         /// <param name="root">The owner's new post (only its id, its text and its link are read: an offer's ✅ passes the
         /// words its watch kept, §15.9).</param>
         /// <exception cref="std::bad_alloc">If the step cannot be built.</exception>
         void _startWizard(const InboundMessage& root);
+        /// <summary>
+        /// Why NO session can start on the PC now (ServiceHooks::startBlocked: it has no PowerShell 7), as whole sentences;
+        /// "" = one can. A hook that throws reads as "one can": the launch itself then says what stopped it.
+        /// </summary>
+        /// <returns>The reason, or "".</returns>
+        std::wstring _startBlockedWhy() noexcept;
+        /// <summary>
+        /// The launch menu as it is NOW (SetLaunchMenuSource's source, asked with the `launchModels` setting): the model
+        /// step's list, the check of a default preset, and the lookup of a preset the owner typed (`/model @name`). The
+        /// source is called outside _mtx (it reads the presets file under its own lock).
+        /// </summary>
+        /// <returns>The menu; empty when no source is set or the source failed (logged, Rule #18): the model step then
+        /// offers the settings' model and a typed id only.</returns>
+        Msg::LaunchMenuInfo _launchMenu() noexcept;
+        /// <summary>
+        /// Posts one step of a new session under the owner's post and watches it from its answer on (the watch needs the
+        /// reply's id; the step's data rides the watch, so a restart in between still knows it). A step that could not be
+        /// posted takes the post's "handled" marks back: the post's next change starts its steps again.
+        /// </summary>
+        /// <param name="rootId">The owner's post.</param>
+        /// <param name="data">The step's data (its `step` names the step).</param>
+        /// <param name="html">The step's text (Teams HTML).</param>
+        /// <exception cref="std::bad_alloc">If the post cannot be built.</exception>
+        void _postWizardStep(const std::wstring& rootId, const WizardData& data, const std::wstring& html);
+        /// <summary>
+        /// The FOLDER step (§15.12): while the folder's default runs and its folder is there, the step is skipped; a default
+        /// whose folder is gone ENDS (said under the post) and the step is asked; else the folders sessions worked in are
+        /// listed (_wizardFolders). Poll thread.
+        /// </summary>
+        /// <param name="rootId">The owner's post.</param>
+        /// <param name="data">What the post carries so far.</param>
+        /// <exception cref="std::bad_alloc">If the step cannot be built.</exception>
+        /// <remarks>Blocks for up to kNewThreadPickProbeWaitMs (2 s) on an unreachable default folder, as a pick does.</remarks>
+        void _wizardEnterFolder(const std::wstring& rootId, WizardData data);
+        /// <summary>
+        /// The MODEL step (§15.12): the launch menu is read (the app's source, outside the lock); while the model's default
+        /// runs the step is skipped — a default PRESET the menu lost ends, and the step is asked —; else the settings' model
+        /// and the menu's models and presets are listed (BuildWizardModelChoices). Poll thread.
+        /// </summary>
+        /// <param name="rootId">The owner's post.</param>
+        /// <param name="data">What the post carries so far (its folder is taken).</param>
+        /// <exception cref="std::bad_alloc">If the step cannot be built.</exception>
+        void _wizardEnterModel(const std::wstring& rootId, WizardData data);
+        /// <summary>
+        /// The WINDOW step (§15.12): every window is asked for its tab strip (ServiceHooks::windowCensus, which BLOCKS up to
+        /// Msg::kNewThreadCensusTimeoutMs — so on a worker thread of its own, holding the service weakly), the plan is built
+        /// (Msg::BuildNewThreadWindowPlan) and handed to _wizardWindows. A host without the census goes there at once with
+        /// no window. Poll thread.
+        /// </summary>
+        /// <param name="rootId">The owner's post.</param>
+        /// <param name="data">What the post carries so far (its folder and its model are taken).</param>
+        /// <exception cref="std::bad_alloc">If the worker's data cannot be allocated.</exception>
+        void _wizardEnterWindow(const std::wstring& rootId, WizardData data);
+        /// <summary>
+        /// The windows answered (the census worker's thread, or the poll thread in a host without a census): while the
+        /// window's default runs the step is skipped — a default window that closed ends, and the step is asked —; with no
+        /// window or one, nothing is asked (the PC's own choice, or that window); else the windows are listed
+        /// (BuildWizardWindowChoices). A run that stopped or changed since the census was asked does nothing.
+        /// </summary>
+        /// <param name="rootId">The owner's post.</param>
+        /// <param name="data">What the post carries so far.</param>
+        /// <param name="plan">The windows' plan (empty = no window answered).</param>
+        /// <param name="runMs">The run that asked the census (TeamsService::_startedMs then).</param>
+        void _wizardWindows(const std::wstring& rootId, WizardData data, Msg::NewThreadWindowPlan plan, int64_t runMs) noexcept;
+        /// <summary>
+        /// A step's pick was taken: the step's watch ends (a second pick finds nothing), the owner's replies read so far
+        /// are remembered, and — when the owner asked for a period before the pick — the pick becomes that step's default
+        /// (ChannelState::newSessionDefaults), noted in `data.used` for the "Opening…" reply.
+        /// </summary>
+        /// <param name="rootId">The owner's post.</param>
+        /// <param name="stepId">The step's reply (its watch ends here).</param>
+        /// <param name="data">The step's data (changed: the period is spent, the read mark moves, a default is noted).</param>
+        /// <param name="value">What the step took, as a default keeps it (NewSessionDefault::value).</param>
+        /// <param name="label">What the owner reads for it.</param>
+        /// <param name="readToMs">The newest reply of the owner's the step read (Graph's clock, Unix ms).</param>
+        /// <exception cref="std::bad_alloc">If the default or the note cannot be stored.</exception>
+        void _wizardTook(const std::wstring& rootId, const std::wstring& stepId, WizardData& data, const std::wstring& value, const std::wstring& label, int64_t readToMs);
+        /// <summary>
+        /// A step that goes on waiting keeps its changed data in its watch (a period the owner asked for, the read mark
+        /// that moved): the state is saved with it, so a restart reads none of those replies again. A watch that ended
+        /// meanwhile is left alone.
+        /// </summary>
+        /// <param name="stepId">The step's reply.</param>
+        /// <param name="data">The step's data as it is now.</param>
+        /// <exception cref="std::bad_alloc">If the payload cannot be built.</exception>
+        void _keepWizardData(const std::wstring& stepId, const WizardData& data);
+        /// <summary>
+        /// The model step's pick (a listed model, one typed as `/model &lt;id&gt;`, or a preset of the launch menu typed as
+        /// `/model @name`): taken, then the window step. Kept as a default, the settings' model is stored as the rule
+        /// (kWizardSettingsModelDefaultLabel), not under the name of the model the settings name today.
+        /// </summary>
+        /// <param name="rootId">The owner's post.</param>
+        /// <param name="stepId">The model step's reply.</param>
+        /// <param name="data">The step's data.</param>
+        /// <param name="target">The launch target ("" = the settings' model).</param>
+        /// <param name="label">What the owner reads for it in this post's steps and its "Opening…" reply.</param>
+        /// <param name="readToMs">The newest reply of the owner's the step read.</param>
+        /// <exception cref="std::bad_alloc">If the next step cannot be built.</exception>
+        void _pickWizardModel(const std::wstring& rootId, const std::wstring& stepId, WizardData data, const std::wstring& target, const std::wstring& label, int64_t readToMs);
+        /// <summary>The window step's pick: taken, then the launch (a default keeps the RULE for the first line, the window itself for any other).</summary>
+        /// <param name="rootId">The owner's post.</param>
+        /// <param name="stepId">The window step's reply.</param>
+        /// <param name="data">The step's data.</param>
+        /// <param name="choice">The picked line of the step.</param>
+        /// <param name="readToMs">The newest reply of the owner's the step read.</param>
+        /// <exception cref="std::bad_alloc">If the request cannot be built.</exception>
+        void _pickWizardWindow(const std::wstring& rootId, const std::wstring& stepId, WizardData data, const WizardWindowChoice& choice, int64_t readToMs);
         /// <summary>
         /// The folders a new session's step offers (§9.1): Telegram's picker list, the recent half
         /// (MessagingService::_buildNewThreadListsNow) — where the registry's sessions worked, the most recent first, the
@@ -1427,43 +1549,74 @@ namespace Agentmaster::Teams
         /// </remarks>
         std::vector<std::wstring> _wizardFolders();
         /// <summary>
-        /// A post whose folder step waits (§9.1): the owner's number emoji on the step picks a listed folder (consumed: removed
-        /// again), or the owner's reply that is one folder's full path names one (Msg::NewThreadTypedFolder). Each reply is read
-        /// once (_wizardRepliesMs). A deleted post ends its step. Poll thread.
+        /// A post whose step waits (§9.1, §15.12): the owner's number emoji on the step picks a listed folder, model or
+        /// window (consumed: removed again). The owner's replies under the post are read once each (the step's own read
+        /// mark, WizardData::readToMs, which the watch keeps across a restart): a PERIOD word ("7d") makes the pick that
+        /// follows the step's default and gets the done emoji; a folder's full path (the folder step), `/model &lt;id&gt;`
+        /// or `/model @name` for a preset that the launch menu lists (the model step), or a window's name (the window
+        /// step) picks. A deleted post ends its step. Poll thread.
         /// </summary>
         /// <param name="root">The owner's post as the delta gave it.</param>
         /// <exception cref="std::bad_alloc">If the step cannot be read into memory.</exception>
+        /// <remarks>
+        /// An emoji's pick is FOUND first and APPLIED after the replies were read: a period typed just before the emoji
+        /// arrives with the same poll, and the pick must be kept for it. With an emoji's pick, only the replies written up
+        /// to the emoji's time are read here — a later one is for the next step (a period there is for the next pick) —
+        /// and words among them that are no period are for no step. A replies read that fails does not lose the pick: the
+        /// step's reactions were noted as read already, so the pick is applied without them.
+        /// </remarks>
         void _wizardStep(const InboundMessage& root);
         /// <summary>
-        /// The pick's check (§9.1, Telegram's §21.17.4): a FRESH bounded probe of the folder (kNewThreadPickProbeWaitMs). A folder
-        /// that is not there, or that did not answer, is said under the post and the step stays for another pick; an existing
-        /// folder launches.
+        /// The folder pick's check (§9.1, Telegram's §21.17.4): a FRESH bounded probe of the folder
+        /// (kNewThreadPickProbeWaitMs). A folder that is not there, or that did not answer, is said under the post and the
+        /// step stays for another pick; an existing folder is taken, and the model step follows.
         /// </summary>
         /// <param name="rootId">The owner's post.</param>
         /// <param name="stepId">The folder step.</param>
         /// <param name="data">The step's data.</param>
         /// <param name="folder">The folder picked or typed.</param>
         /// <param name="readToMs">The newest owner reply the step read (Unix ms; LaunchAsk::readToMs).</param>
-        /// <exception cref="std::bad_alloc">If an answer or the request cannot be built.</exception>
+        /// <exception cref="std::bad_alloc">If an answer or the next step cannot be built.</exception>
         /// <remarks>Blocks the poll thread for up to kNewThreadPickProbeWaitMs (2 s) on an unreachable folder, as Telegram's pick does.</remarks>
-        void _pickWizardFolder(const std::wstring& rootId, const std::wstring& stepId, const WizardData& data, const std::wstring& folder, int64_t readToMs);
+        void _pickWizardFolder(const std::wstring& rootId, const std::wstring& stepId, WizardData data, const std::wstring& folder, int64_t readToMs);
         /// <summary>
-        /// Asks a window for the new session (ServiceHooks::launchAnswered, NewSession in `folder`, a session id minted here),
-        /// with the post's words to come as its first prompt. The step's watch ends first (a second pick finds nothing); the id is
-        /// recorded as launching (_launching) BEFORE the ask, so the threads' step posts no root of its own for a session whose
-        /// tab exists before its answer reaches the tick; "Opening a session in …" is posted under the post. Poll thread.
+        /// Asks a window for the new session (ServiceHooks::launchAnswered: NewSession in the taken folder, with the taken
+        /// model, in the taken window right after its anchor tab; a session id minted here), with the post's words to come
+        /// as its first prompt. The id is recorded as launching (_launching) BEFORE the ask, so the threads' step posts no
+        /// root of its own for a session whose tab exists before its answer reaches the tick. "Opening a session in …" is
+        /// posted under the post, with each default in use and its end. Any thread (the poll thread, or the census worker).
         /// </summary>
         /// <param name="rootId">The owner's post.</param>
-        /// <param name="stepId">The folder step (its watch ends here).</param>
-        /// <param name="data">The step's data.</param>
-        /// <param name="folder">The folder (checked by _pickWizardFolder).</param>
-        /// <param name="readToMs">The newest owner reply the step read (Unix ms).</param>
+        /// <param name="data">What the steps took (the folder; the model; the defaults in use).</param>
+        /// <param name="window">The window taken; null = the PC's own choice (no window answered the census, or the host has none).</param>
         /// <exception cref="std::bad_alloc">If the request cannot be built.</exception>
         /// <remarks>
-        /// A host without the answered launch (an older engine, a test harness), or one that takes no request (no window), is
-        /// answered under the post at once; the post is then done: the owner writes a new one.
+        /// The last gates stand here: `teamsInbound` (the first prompt is words written in Teams, §15.6) and the PC's own
+        /// refusal to start any session (ServiceHooks::startBlocked), each said under the post. A host without the
+        /// answered launch, or one that takes no request (no window, or the picked window closed since), is answered under
+        /// the post at once; the post is then done: the owner writes a new one.
         /// </remarks>
-        void _launchFromWizard(const std::wstring& rootId, const std::wstring& stepId, const WizardData& data, const std::wstring& folder, int64_t readToMs);
+        void _launchFromWizard(const std::wstring& rootId, const WizardData& data, const WizardWindowChoice* window);
+        /// <summary>
+        /// The owner's replies under the LEGEND (§15.12: the place for what belongs to no session), from the page the lease
+        /// step read: each is handled once (ChannelState::legendReadToMs), and only while it is fresh by Graph's clock
+        /// (§15.9). `/defaults` shows a new session's defaults, `/defaults stop …` ends them, `/status` says what the
+        /// connector is doing, `/help` lists these; words that are no command are left alone. With `teamsInbound` other than
+        /// "all" a command is answered with one line and does nothing. Poll thread.
+        /// </summary>
+        /// <param name="legendId">The legend post.</param>
+        /// <param name="page">The legend's newest replies, as Graph listed them.</param>
+        /// <exception cref="std::bad_alloc">If an answer cannot be built.</exception>
+        void _legendCommands(const std::wstring& legendId, const json::Value& page);
+        /// <summary>
+        /// A number emoji on a search answer (§15.12): the emoji is consumed; on the NEWEST answer it picks that row
+        /// (_searchPick), on an older one — whose rows are no longer known — it is answered once and that answer's watch ends.
+        /// </summary>
+        /// <param name="w">The answer's watch.</param>
+        /// <param name="pick">The number, 1-based.</param>
+        /// <param name="emoji">The owner's emoji (removed again).</param>
+        /// <exception cref="std::bad_alloc">If an answer cannot be built.</exception>
+        void _searchEmojiPick(const Watched& w, int pick, const std::wstring& emoji);
         /// <summary>
         /// The window's answer to a launch asked from Teams, a new session's or a fork's (RemoteLaunchReply: exactly once, ANY
         /// thread — the window's UI thread when it acted, maybe before the ask returned). It only queues the answer under a leaf
@@ -2089,6 +2242,18 @@ namespace Agentmaster::Teams
         std::set<std::wstring> _wizardRoots;
         /// <summary>The newest owner reply each waiting step read (by post; Unix ms, the server's clock): a reply is read once.</summary>
         std::map<std::wstring, int64_t> _wizardRepliesMs;
+        /// <summary>§15.12, under _mtx: the launch-model menu's source (SetLaunchMenuSource); empty = the settings' model and a typed id only.</summary>
+        Msg::LaunchMenuSource _launchMenuSource;
+        /// <summary>§15.12, under _mtx: AppSettings::launchModels as the last Apply had it — the spec the model step's menu reads.</summary>
+        std::wstring _launchModelsSpec;
+        /// <summary>§15.12, under _mtx: AppSettings::model as the last Apply had it — what the model step's "Default" names.</summary>
+        std::wstring _settingsModel;
+        /// <summary>
+        /// The windows' census of the window step is asked on the CALLING thread (false = on a worker of its own, as in the
+        /// app, where it blocks for seconds). Only the test harness sets it, so a test's stand-in census answers before
+        /// the step returns. Under _mtx.
+        /// </summary>
+        bool _censusOnCaller{ false };
         /// <summary>
         /// The new sessions asked of a window whose answer has not been settled (by session id): the threads' step posts no root
         /// for them — their post becomes their thread (§9.1).
@@ -2116,6 +2281,13 @@ namespace Agentmaster::Teams
         std::wstring _searchThinking{ L"high" };
         /// <summary>The last Search answer's rows, for the picks by number (a restart forgets them: ask again). Under _mtx.</summary>
         std::vector<SearchListing> _searchRows;
+        /// <summary>How many Search answers this run posted: the newest answer's key is made of the run and this count. Under _mtx.</summary>
+        uint64_t _searchAnswerSerial{ 0 };
+        /// <summary>
+        /// The key of the answer whose rows `_searchRows` holds ("" = none in this run): only that answer's watch picks by a
+        /// number emoji (§15.12); an emoji on any older answer is answered once. Under _mtx.
+        /// </summary>
+        std::wstring _searchAnswerKey;
         /// <summary>The newest owner reply in the Search thread already read (Unix ms; the run's start at first). Under _mtx.</summary>
         int64_t _searchReadToMs{ 0 };
         /// <summary>The Search root's post is in flight (it is posted once). Under _mtx.</summary>

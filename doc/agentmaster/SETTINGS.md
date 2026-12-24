@@ -313,6 +313,11 @@ shows there; it is read again 2.5 s and 8 s after Sign in).
   question hook is written into the hooks settings, as `messagingEnabled` writes it for the Telegram bot
   (INTERACTIVE_TOOLS.md §10.7). It reaches the claudes that START afterwards: a session that runs already shows its
   questions in the thread to be answered at the PC, until it is restarted.
+- **A new session from a new post** (TEAMS_CHANNEL.md §9.1, §15.12) reads two settings of the Sessions tab: `model`
+  (the model step's first line, "Default (<model>)") and `launchModels` (the launch menu's models; the presets come
+  from the Presets tab). The steps' DEFAULTS are no setting: the owner makes one in the channel (a reply of `1d`,
+  `7d`, `14d`, `1m` or `3m` before a pick) and ends it there (`/defaults stop …` under the legend post); they are
+  kept in the connector's state store with their ends.
 - A session gets a thread by Telegram's rule, with Telegram's `messagingIdleGraceMinutes` (one setting for both).
 - Another channel, app, tenant or Azure CLI switch, the shared-channel switch, and `teamsInbound` to or from `none`
   restart the service; `teamsVerbose`, `teamsForeignMarkers` and a change between `all` and `actions` apply while it runs.
