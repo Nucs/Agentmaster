@@ -61,6 +61,7 @@
 #include "Json.h"
 #include "MessagingCardEdits.h" // DecideCardEdit, CardContextWorthAnEdit: which card edits are worth a call (section 17; the Telegram bot's own rules, called, not copied)
 #include "MessagingModels.h" // StateGlyph, StateLabel, TopicDisplayName, TgTitleColorSquare, TgEscapeHtml, CardButtonFacts
+#include "MessagingNewThreadWizard.h" // the model step's list, the window step's plan, a typed model id (section 21; the Telegram wizard's own rules, called, not copied)
 #include "SessionModels.h"
 #include "Sha256.h" // Sha256Hex: an install's id in the channel (section 25)
 
@@ -1186,6 +1187,8 @@ namespace Agentmaster::Teams
             { L"a confirm request", kEmojiYes, L"yes, within 60 s" },
             { L"your queued prompt", kEmojiNo, L"take it out of the queue" },
             { L"this post", kEmojiNew, L"start a new session" },
+            { L"a step under your new post", L"1\uFE0F\u20E3 … \U0001F51F", L"pick that folder, model or window (reply 1d, 7d, 14d, 1m or 3m first to keep the pick as that step's default)" },
+            { L"a search answer", L"1\uFE0F\u20E3 … \U0001F51F", L"open that session" },
         };
         return rows;
     }
@@ -1239,6 +1242,8 @@ namespace Agentmaster::Teams
         h += L"<i>My posts start with " + std::wstring{ kSignClaude } + L" (Claude's words), " + std::wstring{ kSignOwner } +
              L" (your words, written somewhere else) or " + std::wstring{ kSignAgentmaster } +
              L" (Agentmaster). Do not start a message of yours with one of them: I take it for a post of mine and do nothing with it.</i><br>";
+        // §15.12: this post's own thread is the place for what belongs to no session.
+        h += L"<i>Reply under this post: <code>/defaults</code> (a new session's defaults), <code>/status</code>, <code>/help</code>.</i><br>";
         h += L"<b>Fleet</b>";
         if (!updatedWord.empty())
         {
@@ -2869,6 +2874,293 @@ namespace Agentmaster::Teams
         std::vector<Reaction> reactions;
     };
 
+    // ----- A new session's steps, and a step's default for a period (TEAMS_CHANNEL.md §15.12; the owner's D-C16) -----
+    //
+    // A new post of the owner's opens a session in three steps: the folder, the model, the window. The owner can keep a
+    // step's pick as its DEFAULT for a period ("1d", "7d", "14d", "1m", "3m" — the owner's own list): while it runs, that
+    // step is not asked. The defaults are the connector's state (they outlive a restart), so their types stand here,
+    // before the state; the steps' texts and rules are in section 21.
+
+    /// <summary>A step of a new session from a new post (D-C16: "Three steps").</summary>
+    enum class WizardStep
+    {
+        /// <summary>Which folder the session works in.</summary>
+        Folder,
+        /// <summary>Which model it runs (the settings' model, a listed model, a preset).</summary>
+        Model,
+        /// <summary>Which window its tab opens in.</summary>
+        Window
+    };
+
+    /// <summary>A step's word in a watch's payload, in the state and in the owner's `/defaults stop …`.</summary>
+    /// <param name="step">The step.</param>
+    /// <returns>"folder", "model" or "window" (a static string; "folder" for a value outside the enum).</returns>
+    inline const wchar_t* WizardStepWord(WizardStep step) noexcept
+    {
+        switch (step)
+        {
+        case WizardStep::Model:
+            return L"model";
+        case WizardStep::Window:
+            return L"window";
+        case WizardStep::Folder:
+        default:
+            return L"folder";
+        }
+    }
+
+    /// <summary>WizardStepWord's inverse.</summary>
+    /// <param name="word">The word (exact, lower case).</param>
+    /// <returns>The step; nothing for any other word.</returns>
+    inline std::optional<WizardStep> WizardStepFromWord(std::wstring_view word) noexcept
+    {
+        for (const WizardStep step : { WizardStep::Folder, WizardStep::Model, WizardStep::Window })
+        {
+            if (word == WizardStepWord(step))
+            {
+                return step;
+            }
+        }
+        return std::nullopt;
+    }
+
+    /// <summary>The longest period a default runs for: "3m", 90 days. A stored end past now + this is cut back to it (a PC clock that jumped).</summary>
+    inline constexpr int64_t kNewSessionDefaultMaxMs = 90LL * 24 * 60 * 60 * 1000;
+
+    /// <summary>One period the owner can keep a pick for (D-C16: "1d, 7d, 14d, 1m, 3m").</summary>
+    struct DefaultPeriod
+    {
+        /// <summary>The word the owner replies ("7d").</summary>
+        std::wstring_view word;
+        /// <summary>How long it runs (ms).</summary>
+        int64_t ms;
+        /// <summary>The period in the owner's words ("7 days").</summary>
+        std::wstring_view said;
+    };
+
+    /// <summary>The periods, in the owner's order. A month is 30 days: a default must end at a time the owner can foresee.</summary>
+    inline constexpr DefaultPeriod kDefaultPeriods[] = {
+        { L"1d", 1LL * 24 * 60 * 60 * 1000, L"1 day" },
+        { L"7d", 7LL * 24 * 60 * 60 * 1000, L"7 days" },
+        { L"14d", 14LL * 24 * 60 * 60 * 1000, L"14 days" },
+        { L"1m", 30LL * 24 * 60 * 60 * 1000, L"30 days" },
+        { L"3m", 90LL * 24 * 60 * 60 * 1000, L"90 days" },
+    };
+
+    /// <summary>
+    /// The period a reply under a step asks for: the reply is ONE of the period words and nothing else ("7d", " 1M ";
+    /// letters in either case). A reply with any other word beside it is no period: "7d please" is words.
+    /// </summary>
+    /// <param name="text">The reply's plain text.</param>
+    /// <returns>The period, or null when the reply is not one.</returns>
+    /// <exception cref="std::bad_alloc">If the trimmed text cannot be allocated.</exception>
+    inline const DefaultPeriod* ParseDefaultPeriod(std::wstring_view text)
+    {
+        std::wstring word = detail::Trim(text);
+        for (wchar_t& c : word)
+        {
+            if (c >= L'A' && c <= L'Z')
+            {
+                c = static_cast<wchar_t>(c - L'A' + L'a');
+            }
+        }
+        for (const DefaultPeriod& p : kDefaultPeriods)
+        {
+            if (word == p.word)
+            {
+                return &p;
+            }
+        }
+        return nullptr;
+    }
+
+    /// <summary>The period in the owner's words for a length in ms ("7 days"); the days counted for a length that is no listed period.</summary>
+    /// <param name="ms">The length (ms).</param>
+    /// <returns>The words.</returns>
+    /// <exception cref="std::bad_alloc">If the words cannot be allocated.</exception>
+    inline std::wstring DefaultPeriodSaid(int64_t ms)
+    {
+        for (const DefaultPeriod& p : kDefaultPeriods)
+        {
+            if (p.ms == ms)
+            {
+                return std::wstring{ p.said };
+            }
+        }
+        const int64_t days = (std::max)(int64_t{ 1 }, ms / (24LL * 60 * 60 * 1000));
+        return std::to_wstring(days) + (days == 1 ? L" day" : L" days");
+    }
+
+    /// <summary>One step's default: what the step takes by itself, and until when.</summary>
+    struct NewSessionDefault
+    {
+        /// <summary>
+        /// What the step takes. Folder: the folder's path. Model: the launch target (a model id, "@preset"; "" = the
+        /// settings' model). Window: the window's id; "" = the RULE "the window of the folder's newest open tab, right
+        /// after it", which is worked out anew for each post.
+        /// </summary>
+        std::wstring value;
+        /// <summary>What the owner reads for it (the folder's path, the model's name, the window's name).</summary>
+        std::wstring label;
+        /// <summary>When it ends (the PC's clock, Unix ms); 0 = the step has no default.</summary>
+        int64_t untilMs{ 0 };
+    };
+
+    /// <summary>The three steps' defaults (ChannelState::newSessionDefaults).</summary>
+    struct NewSessionDefaults
+    {
+        /// <summary>The folder step's.</summary>
+        NewSessionDefault folder;
+        /// <summary>The model step's.</summary>
+        NewSessionDefault model;
+        /// <summary>The window step's.</summary>
+        NewSessionDefault window;
+    };
+
+    /// <summary>A step's default (to read or to change).</summary>
+    /// <param name="d">The defaults.</param>
+    /// <param name="step">The step.</param>
+    /// <returns>Its default.</returns>
+    inline NewSessionDefault& DefaultOf(NewSessionDefaults& d, WizardStep step) noexcept
+    {
+        return step == WizardStep::Model ? d.model : (step == WizardStep::Window ? d.window : d.folder);
+    }
+
+    /// <summary>A step's default (to read).</summary>
+    /// <param name="d">The defaults.</param>
+    /// <param name="step">The step.</param>
+    /// <returns>Its default.</returns>
+    inline const NewSessionDefault& DefaultOf(const NewSessionDefaults& d, WizardStep step) noexcept
+    {
+        return step == WizardStep::Model ? d.model : (step == WizardStep::Window ? d.window : d.folder);
+    }
+
+    /// <summary>Does a step's default run now?</summary>
+    /// <param name="d">The default.</param>
+    /// <param name="nowMs">The clock (the PC's, Unix ms).</param>
+    /// <returns>True while its end is ahead.</returns>
+    inline bool NewSessionDefaultRuns(const NewSessionDefault& d, int64_t nowMs) noexcept
+    {
+        return d.untilMs > nowMs;
+    }
+
+    /// <summary>
+    /// Keeps a step's pick as that step's default for a period (D-C16). A period that is not positive sets nothing; one
+    /// past kNewSessionDefaultMaxMs is cut back to it.
+    /// </summary>
+    /// <param name="d">The defaults (changed in place).</param>
+    /// <param name="step">The step.</param>
+    /// <param name="value">What the step takes (NewSessionDefault::value).</param>
+    /// <param name="label">What the owner reads for it.</param>
+    /// <param name="nowMs">The clock (the PC's, Unix ms).</param>
+    /// <param name="periodMs">How long it runs (ms).</param>
+    /// <returns>True when a default was set.</returns>
+    /// <exception cref="std::bad_alloc">If the value or the label cannot be stored.</exception>
+    inline bool SetNewSessionDefault(NewSessionDefaults& d, WizardStep step, std::wstring value, std::wstring label, int64_t nowMs, int64_t periodMs)
+    {
+        if (periodMs <= 0)
+        {
+            return false;
+        }
+        NewSessionDefault& slot = DefaultOf(d, step);
+        slot.value = std::move(value);
+        slot.label = std::move(label);
+        slot.untilMs = nowMs + (std::min)(periodMs, kNewSessionDefaultMaxMs);
+        return true;
+    }
+
+    /// <summary>Ends a step's default.</summary>
+    /// <param name="d">The defaults (changed in place).</param>
+    /// <param name="step">The step.</param>
+    /// <returns>True when the step had a default (running or ended and not pruned yet).</returns>
+    inline bool StopNewSessionDefault(NewSessionDefaults& d, WizardStep step) noexcept
+    {
+        NewSessionDefault& slot = DefaultOf(d, step);
+        const bool had = slot.untilMs != 0;
+        slot = NewSessionDefault{};
+        return had;
+    }
+
+    /// <summary>
+    /// Drops the defaults that ended, and cuts an end that lies further ahead than the longest period back to it (the PC's
+    /// clock was set back after the default was made).
+    /// </summary>
+    /// <param name="d">The defaults (changed in place).</param>
+    /// <param name="nowMs">The clock (the PC's, Unix ms).</param>
+    /// <returns>True when anything changed (the state is then saved).</returns>
+    inline bool PruneNewSessionDefaults(NewSessionDefaults& d, int64_t nowMs) noexcept
+    {
+        bool changed = false;
+        for (const WizardStep step : { WizardStep::Folder, WizardStep::Model, WizardStep::Window })
+        {
+            NewSessionDefault& slot = DefaultOf(d, step);
+            if (slot.untilMs == 0)
+            {
+                continue;
+            }
+            if (slot.untilMs <= nowMs)
+            {
+                slot = NewSessionDefault{};
+                changed = true;
+            }
+            else if (slot.untilMs > nowMs + kNewSessionDefaultMaxMs)
+            {
+                slot.untilMs = nowMs + kNewSessionDefaultMaxMs;
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    /// <summary>The defaults as the state's JSON: one member per step that HAS a default ("folder", "model", "window"), each {value, label, untilMs}.</summary>
+    /// <param name="d">The defaults.</param>
+    /// <returns>The object (empty when no step has one).</returns>
+    /// <exception cref="std::bad_alloc">If the object cannot be allocated.</exception>
+    inline json::Value NewSessionDefaultsToJson(const NewSessionDefaults& d)
+    {
+        json::Value root = json::Value::MkObj();
+        for (const WizardStep step : { WizardStep::Folder, WizardStep::Model, WizardStep::Window })
+        {
+            const NewSessionDefault& slot = DefaultOf(d, step);
+            if (slot.untilMs == 0)
+            {
+                continue;
+            }
+            json::Value o = json::Value::MkObj();
+            o.Set(L"value", json::Value::MkStr(slot.value));
+            o.Set(L"label", json::Value::MkStr(slot.label));
+            o.Set(L"untilMs", json::Value::MkNum(static_cast<double>(slot.untilMs)));
+            root.Set(WizardStepWord(step), std::move(o));
+        }
+        return root;
+    }
+
+    /// <summary>NewSessionDefaultsToJson's inverse. A member that is missing, is no object or has no end reads as "no default".</summary>
+    /// <param name="v">The state's member (null = the state has none).</param>
+    /// <returns>The defaults.</returns>
+    /// <exception cref="std::bad_alloc">If a value cannot be allocated.</exception>
+    inline NewSessionDefaults NewSessionDefaultsFromJson(const json::Value* v)
+    {
+        NewSessionDefaults d;
+        if (!v || v->type != json::Value::Type::Obj)
+        {
+            return d;
+        }
+        for (const WizardStep step : { WizardStep::Folder, WizardStep::Model, WizardStep::Window })
+        {
+            const json::Value* o = v->Find(WizardStepWord(step));
+            if (!o || o->type != json::Value::Type::Obj || o->I64At(L"untilMs") <= 0)
+            {
+                continue;
+            }
+            NewSessionDefault& slot = DefaultOf(d, step);
+            slot.value = o->StrAt(L"value");
+            slot.label = o->StrAt(L"label");
+            slot.untilMs = o->I64At(L"untilMs");
+        }
+        return d;
+    }
+
     /// <summary>
     /// The connector's persisted state (§5, §15.11): one row store per channel, `messaging\teams\state-&lt;8 hex&gt;.db`
     /// (ChannelStateDbLeaf; the Telegram bot's Msg::StateDb). The store keeps the state's document cut into rows: one row
@@ -2925,6 +3217,16 @@ namespace Agentmaster::Teams
         /// (ResetForAdoption), since the cards it had found were only in memory.
         /// </summary>
         bool adopting{ false };
+        /// <summary>
+        /// The steps of a new session that are NOT asked now, each with what it takes and until when (TEAMS_CHANNEL.md
+        /// §15.12, D-C16). In the head row: it changes only when the owner sets or stops a default, or one ends.
+        /// </summary>
+        NewSessionDefaults newSessionDefaults;
+        /// <summary>
+        /// The time of the newest reply of the owner's under the LEGEND that was handled (Graph's clock, Unix ms; 0 = none
+        /// yet): a command written there (`/defaults`, `/status`, `/help`) runs once, also across a restart.
+        /// </summary>
+        int64_t legendReadToMs{ 0 };
     };
 
     /// <summary>A message kind's word in the state file.</summary>
@@ -3182,6 +3484,10 @@ namespace Agentmaster::Teams
         root.Set(L"toldEditLost", json::Value::MkBool(s.toldEditLost));
         // §15.11: the read of the whole channel for this install's cards is under way.
         root.Set(L"adopting", json::Value::MkBool(s.adopting));
+        // §15.12: a new session's defaults (an empty object while no step has one), and how far the legend's own replies
+        // were handled.
+        root.Set(L"newSessionDefaults", NewSessionDefaultsToJson(s.newSessionDefaults));
+        root.Set(L"legendReadToMs", json::Value::MkNum(static_cast<double>(s.legendReadToMs)));
         return root;
     }
 
@@ -3346,20 +3652,25 @@ namespace Agentmaster::Teams
         s.toldReadLost = v.BoolAt(L"toldReadLost");
         s.toldEditLost = v.BoolAt(L"toldEditLost");
         s.adopting = v.BoolAt(L"adopting");
+        // A document written before these members has none: no default runs, and the legend's replies are handled from
+        // this run's start on (TeamsService::_legendCommands never acts on a reply older than the run).
+        s.newSessionDefaults = NewSessionDefaultsFromJson(v.Find(L"newSessionDefaults"));
+        s.legendReadToMs = v.I64At(L"legendReadToMs");
         return s;
     }
 
     /// <summary>
     /// Drops what the state's HEAD no longer needs (§5): own reactions older than kJournalKeepMs, watched messages past
-    /// their expiry, and handled new posts older than kDoneRootKeepMs. No thread row is dropped here: a closed session's
-    /// row leaves through DropExpiredClosedThreads (§15.11), and an open session's thread lives as long as the session.
+    /// their expiry, handled new posts older than kDoneRootKeepMs, and a new session's defaults that ended (§15.12). No
+    /// thread row is dropped here: a closed session's row leaves through DropExpiredClosedThreads (§15.11), and an open
+    /// session's thread lives as long as the session.
     /// </summary>
     /// <param name="s">The state.</param>
     /// <param name="nowMs">The clock (Unix ms).</param>
     /// <returns>True when anything was dropped (the state is then saved).</returns>
     inline bool PruneChannelState(ChannelState& s, int64_t nowMs)
     {
-        bool changed = false;
+        bool changed = PruneNewSessionDefaults(s.newSessionDefaults, nowMs);
         for (auto it = s.doneRoots.begin(); it != s.doneRoots.end();)
         {
             if (nowMs - it->second > kDoneRootKeepMs)
@@ -6177,9 +6488,71 @@ namespace Agentmaster::Teams
     /// <summary>The most folders the step lists (one keycap each: 1️⃣ … 🔟).</summary>
     inline constexpr size_t kWizardMaxFolders = 10;
 
+    /// <summary>One choice of the model step (§15.12): what the owner reads, and what the launch is given.</summary>
+    struct WizardModelChoice
+    {
+        /// <summary>The launch target: a model id, "@preset", or "" for the settings' model.</summary>
+        std::wstring target;
+        /// <summary>What the step shows for it.</summary>
+        std::wstring label;
+    };
+
+    /// <summary>One choice of the window step (§15.12): the window, and the tab its new tab opens right after.</summary>
+    struct WizardWindowChoice
+    {
+        /// <summary>The window's record id (RemoteLaunchRequest::windowId).</summary>
+        std::wstring windowId;
+        /// <summary>The session whose tab the new tab opens right after (RemoteLaunchRequest::afterSessionId); "" = the strip's end.</summary>
+        std::wstring afterSessionId;
+        /// <summary>What names the window in a sentence (plain text): "Research (window 2)", or "window 2" for an unnamed one.</summary>
+        std::wstring name;
+        /// <summary>The name the owner gave the window at the PC ("" = unnamed): a typed reply picks a window by it.</summary>
+        std::wstring ownName;
+        /// <summary>What the step says after the name (plain text): the default's reason, or the window's tab count and newest tab.</summary>
+        std::wstring detail;
+        /// <summary>The choice is the RULE (the window of the folder's newest open tab), not a window the owner named: kept as a default, it is worked out anew for each post.</summary>
+        bool rule{ false };
+    };
+
+    /// <summary>A window choice as its step's line shows it (plain text): "The default: window 2 — next to …", "Research (window 2) · 3 tabs · newest: …".</summary>
+    /// <param name="c">The choice.</param>
+    /// <returns>The line's words.</returns>
+    /// <exception cref="std::bad_alloc">If the words cannot be allocated.</exception>
+    inline std::wstring WizardWindowLine(const WizardWindowChoice& c)
+    {
+        std::wstring line = (c.rule ? std::wstring{ L"The default: " } : std::wstring{}) + c.name;
+        if (!c.detail.empty())
+        {
+            line += (c.rule ? L" \x2014 " : L" \x00B7 ") + c.detail;
+        }
+        return line;
+    }
+
+    /// <summary>What a window choice is called as a step's DEFAULT (NewSessionDefault::label): the rule in words, or the window's name.</summary>
+    /// <param name="c">The choice.</param>
+    /// <returns>The label.</returns>
+    /// <exception cref="std::bad_alloc">If the label cannot be allocated.</exception>
+    inline std::wstring WizardWindowDefaultLabel(const WizardWindowChoice& c)
+    {
+        return c.rule ? std::wstring{ L"the window of the folder's newest open tab" } : c.name;
+    }
+
+    /// <summary>A step that a default took for this post, for the "Opening…" line (§15.12: it names each default in use and its end).</summary>
+    struct WizardDefaultUse
+    {
+        /// <summary>The step.</summary>
+        WizardStep step{ WizardStep::Folder };
+        /// <summary>When that default ends (the PC's clock, Unix ms).</summary>
+        int64_t untilMs{ 0 };
+        /// <summary>The default was SET by this post's pick (the owner asked for a period first); false = it ran already.</summary>
+        bool setNow{ false };
+    };
+
     /// <summary>
-    /// What a new post's folder step carries in its watch (Watched::payload), so a restart in the middle still knows it: the
-    /// first prompt (the post's words), the post's deep link, and the folders the step listed, in their order.
+    /// What a new post's step carries in its watch (Watched::payload), so a restart in the middle still knows it: the first
+    /// prompt (the post's words), the post's deep link, which step is asked, what the earlier steps took, the choices this
+    /// step listed in their order, a period the owner asked for before the pick, and how far the owner's replies under the
+    /// post were read.
     /// </summary>
     struct WizardData
     {
@@ -6187,36 +6560,185 @@ namespace Agentmaster::Teams
         std::wstring prompt;
         /// <summary>The post's deep link (the thread's webUrl once the session is live).</summary>
         std::wstring webUrl;
-        /// <summary>The folders listed, 1️⃣ first.</summary>
+        /// <summary>The folders the folder step listed, 1️⃣ first.</summary>
         std::vector<std::wstring> folders;
+        /// <summary>The step that is asked.</summary>
+        WizardStep step{ WizardStep::Folder };
+        /// <summary>The folder taken (set from the model step on).</summary>
+        std::wstring folder;
+        /// <summary>The model taken (set at the window step): the launch target, "" = the settings' model.</summary>
+        std::wstring modelTarget;
+        /// <summary>The taken model's name, as the owner reads it.</summary>
+        std::wstring modelLabel;
+        /// <summary>The models the model step listed, 1️⃣ first.</summary>
+        std::vector<WizardModelChoice> models;
+        /// <summary>The windows the window step listed, 1️⃣ first.</summary>
+        std::vector<WizardWindowChoice> windows;
+        /// <summary>The period the owner asked for at THIS step, before the pick (ms; 0 = none): the pick is then kept as the step's default.</summary>
+        int64_t periodMs{ 0 };
+        /// <summary>The steps a default took for this post so far (or that this post's pick made a default).</summary>
+        std::vector<WizardDefaultUse> used;
+        /// <summary>The time of the newest reply of the owner's under the post that a step read (Graph's clock, Unix ms): a later step, also after a restart, reads none of them again.</summary>
+        int64_t readToMs{ 0 };
     };
 
-    /// <summary>The wizard's watch payload: its fields joined by U+001F (a character no prompt, link or folder path holds).</summary>
+    /// <summary>
+    /// The wizard's watch payload: a JSON object ("v": 2). Members that are empty are left out. (Before the model and the
+    /// window steps the payload was the prompt, the link and the folders joined by U+001F: ParseWizardPayload still reads
+    /// that form, as a folder step.)
+    /// </summary>
     /// <param name="d">The data.</param>
     /// <returns>The payload.</returns>
     /// <exception cref="std::bad_alloc">If the payload cannot be allocated.</exception>
     inline std::wstring WizardPayload(const WizardData& d)
     {
-        std::wstring p = d.prompt;
-        // A U+001F inside the prompt would cut it short when read back: it is replaced (it shows nothing anyway).
-        std::replace(p.begin(), p.end(), L'\x1F', L' ');
-        p += L'\x1F';
-        p += d.webUrl;
-        for (const std::wstring& f : d.folders)
+        json::Value root = json::Value::MkObj();
+        root.Set(L"v", json::Value::MkNum(2));
+        root.Set(L"step", json::Value::MkStr(WizardStepWord(d.step)));
+        root.Set(L"prompt", json::Value::MkStr(d.prompt));
+        root.Set(L"webUrl", json::Value::MkStr(d.webUrl));
+        if (!d.folders.empty())
         {
-            p += L'\x1F';
-            p += f;
+            json::Value folders = json::Value::MkArr();
+            for (const std::wstring& f : d.folders)
+            {
+                folders.Push(json::Value::MkStr(f));
+            }
+            root.Set(L"folders", std::move(folders));
         }
-        return p;
+        if (!d.folder.empty())
+        {
+            root.Set(L"folder", json::Value::MkStr(d.folder));
+        }
+        if (!d.modelTarget.empty() || !d.modelLabel.empty())
+        {
+            root.Set(L"modelTarget", json::Value::MkStr(d.modelTarget));
+            root.Set(L"modelLabel", json::Value::MkStr(d.modelLabel));
+        }
+        if (!d.models.empty())
+        {
+            json::Value models = json::Value::MkArr();
+            for (const WizardModelChoice& m : d.models)
+            {
+                json::Value o = json::Value::MkObj();
+                o.Set(L"t", json::Value::MkStr(m.target));
+                o.Set(L"l", json::Value::MkStr(m.label));
+                models.Push(std::move(o));
+            }
+            root.Set(L"models", std::move(models));
+        }
+        if (!d.windows.empty())
+        {
+            json::Value windows = json::Value::MkArr();
+            for (const WizardWindowChoice& w : d.windows)
+            {
+                json::Value o = json::Value::MkObj();
+                o.Set(L"w", json::Value::MkStr(w.windowId));
+                o.Set(L"a", json::Value::MkStr(w.afterSessionId));
+                o.Set(L"n", json::Value::MkStr(w.name));
+                o.Set(L"o", json::Value::MkStr(w.ownName));
+                o.Set(L"d", json::Value::MkStr(w.detail));
+                o.Set(L"r", json::Value::MkBool(w.rule));
+                windows.Push(std::move(o));
+            }
+            root.Set(L"windows", std::move(windows));
+        }
+        if (d.periodMs > 0)
+        {
+            root.Set(L"periodMs", json::Value::MkNum(static_cast<double>(d.periodMs)));
+        }
+        if (!d.used.empty())
+        {
+            json::Value used = json::Value::MkArr();
+            for (const WizardDefaultUse& u : d.used)
+            {
+                json::Value o = json::Value::MkObj();
+                o.Set(L"s", json::Value::MkStr(WizardStepWord(u.step)));
+                o.Set(L"u", json::Value::MkNum(static_cast<double>(u.untilMs)));
+                o.Set(L"n", json::Value::MkBool(u.setNow));
+                used.Push(std::move(o));
+            }
+            root.Set(L"used", std::move(used));
+        }
+        if (d.readToMs > 0)
+        {
+            root.Set(L"readToMs", json::Value::MkNum(static_cast<double>(d.readToMs)));
+        }
+        return json::Dump(root);
     }
 
-    /// <summary>WizardPayload's inverse.</summary>
+    /// <summary>
+    /// WizardPayload's inverse. A payload that is a JSON object with "v": 2 and a step's word is read as that; any other
+    /// text is the form before the model and the window steps — the prompt, the link and the folders joined by U+001F —
+    /// and reads as a folder step (a payload without a separator is all prompt). A prompt that happens to be a JSON object
+    /// without those two members is still a prompt.
+    /// </summary>
     /// <param name="payload">The payload.</param>
-    /// <returns>The data (a payload without a separator is all prompt).</returns>
+    /// <returns>The data.</returns>
     /// <exception cref="std::bad_alloc">If the data cannot be allocated.</exception>
     inline WizardData ParseWizardPayload(std::wstring_view payload)
     {
         WizardData d;
+        if (!payload.empty() && payload.front() == L'{')
+        {
+            const auto root = json::Parse(payload);
+            const std::optional<WizardStep> step = root && root->type == json::Value::Type::Obj && root->I64At(L"v") == 2 ?
+                                                       WizardStepFromWord(root->StrAt(L"step")) :
+                                                       std::nullopt;
+            if (step)
+            {
+                d.step = *step;
+                d.prompt = root->StrAt(L"prompt");
+                d.webUrl = root->StrAt(L"webUrl");
+                if (const json::Value* folders = root->Find(L"folders"); folders && folders->type == json::Value::Type::Arr)
+                {
+                    for (const json::Value& f : folders->arr)
+                    {
+                        if (f.type == json::Value::Type::Str && !f.str.empty())
+                        {
+                            d.folders.push_back(f.str);
+                        }
+                    }
+                }
+                d.folder = root->StrAt(L"folder");
+                d.modelTarget = root->StrAt(L"modelTarget");
+                d.modelLabel = root->StrAt(L"modelLabel");
+                if (const json::Value* models = root->Find(L"models"); models && models->type == json::Value::Type::Arr)
+                {
+                    for (const json::Value& o : models->arr)
+                    {
+                        if (o.type == json::Value::Type::Obj)
+                        {
+                            d.models.push_back(WizardModelChoice{ o.StrAt(L"t"), o.StrAt(L"l") });
+                        }
+                    }
+                }
+                if (const json::Value* windows = root->Find(L"windows"); windows && windows->type == json::Value::Type::Arr)
+                {
+                    for (const json::Value& o : windows->arr)
+                    {
+                        if (o.type == json::Value::Type::Obj)
+                        {
+                            d.windows.push_back(WizardWindowChoice{ o.StrAt(L"w"), o.StrAt(L"a"), o.StrAt(L"n"), o.StrAt(L"o"), o.StrAt(L"d"), o.BoolAt(L"r") });
+                        }
+                    }
+                }
+                d.periodMs = (std::max)(int64_t{ 0 }, root->I64At(L"periodMs"));
+                if (const json::Value* used = root->Find(L"used"); used && used->type == json::Value::Type::Arr)
+                {
+                    for (const json::Value& o : used->arr)
+                    {
+                        const std::optional<WizardStep> usedStep = o.type == json::Value::Type::Obj ? WizardStepFromWord(o.StrAt(L"s")) : std::nullopt;
+                        if (usedStep)
+                        {
+                            d.used.push_back(WizardDefaultUse{ *usedStep, o.I64At(L"u"), o.BoolAt(L"n") });
+                        }
+                    }
+                }
+                d.readToMs = (std::max)(int64_t{ 0 }, root->I64At(L"readToMs"));
+                return d;
+            }
+        }
         std::vector<std::wstring> parts;
         size_t at = 0;
         for (;;)
@@ -6266,6 +6788,616 @@ namespace Agentmaster::Teams
             h += L"<br>" + KeycapEmoji(static_cast<int>(k + 1)) + L" <code>" + Msg::TgEscapeHtml(folders[k]) + L"</code>";
         }
         return h;
+    }
+
+    // ----- The three steps and their defaults (TEAMS_CHANNEL.md §15.12; the owner's D-C16) -----
+
+    /// <summary>The most choices the model step and the window step list: one keycap each (1️⃣ … 🔟).</summary>
+    inline constexpr size_t kWizardMaxChoices = 10;
+    /// <summary>The longest window name a step prints (a longer one ends in "…").</summary>
+    inline constexpr size_t kWizardWindowNameChars = 40;
+
+    /// <summary>A step's name as the owner reads it ("Folder", "Model", "Window").</summary>
+    /// <param name="step">The step.</param>
+    /// <returns>The name (a static string).</returns>
+    inline const wchar_t* WizardStepName(WizardStep step) noexcept
+    {
+        switch (step)
+        {
+        case WizardStep::Model:
+            return L"Model";
+        case WizardStep::Window:
+            return L"Window";
+        case WizardStep::Folder:
+        default:
+            return L"Folder";
+        }
+    }
+
+    /// <summary>
+    /// The line every step ends with (D-C16): how the owner keeps this step's pick as its default. The period is a reply
+    /// of its own BEFORE the pick, so one tap still picks.
+    /// </summary>
+    /// <returns>Teams HTML (it starts with a line break).</returns>
+    /// <exception cref="std::bad_alloc">If the line cannot be allocated.</exception>
+    inline std::wstring WizardPeriodHintHtml()
+    {
+        return L"<br><i>To keep your pick as this step's default, reply 1d, 7d, 14d, 1m or 3m first (a day, a week, two weeks, 30 or 90 days).</i>";
+    }
+
+    /// <summary>The folder step as it is posted: WizardStepHtml, and how a pick is kept as the default.</summary>
+    /// <param name="prompt">The post's words.</param>
+    /// <param name="folders">The folders (at most kWizardMaxFolders are listed).</param>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the post cannot be allocated.</exception>
+    inline std::wstring WizardFolderStepHtml(std::wstring_view prompt, const std::vector<std::wstring>& folders)
+    {
+        return WizardStepHtml(prompt, folders) + WizardPeriodHintHtml();
+    }
+
+    /// <summary>
+    /// What a kept default calls the settings' model (NewSessionDefault::label for an empty value). The default keeps the
+    /// RULE "whatever the settings name", not the model the settings named on the day it was made, so its label must not
+    /// carry that model's name: the owner may change the settings while the default runs.
+    /// </summary>
+    inline constexpr std::wstring_view kWizardSettingsModelDefaultLabel = L"the settings' model";
+
+    /// <summary>The settings' model as a step and the "Opening…" reply show it now: "Default (claude-opus-5-5)", or "Default (the settings' model)" when the settings name none.</summary>
+    /// <param name="settingsModel">The settings' model ("" = Claude Code's own default).</param>
+    /// <returns>The label.</returns>
+    /// <exception cref="std::bad_alloc">If the label cannot be allocated.</exception>
+    inline std::wstring WizardSettingsModelLabel(std::wstring_view settingsModel)
+    {
+        return settingsModel.empty() ? std::wstring{ L"Default (the settings' model)" } : L"Default (" + std::wstring{ settingsModel } + L")";
+    }
+
+    /// <summary>
+    /// The model step's choices (§15.12): the settings' model first — "Default (claude-opus-5-5)" —, then the launch
+    /// menu's own list, the configured launch models and every visible preset (Msg::BuildNewThreadModelChoices: a target
+    /// listed twice shows once). kWizardMaxChoices at most: each choice has a keycap; a model past them is typed
+    /// (`/model &lt;id&gt;`).
+    /// </summary>
+    /// <param name="settingsModel">The settings' model ("" = Claude Code's own default).</param>
+    /// <param name="entries">{display name, launch target} pairs, in the menu's order (Msg::LaunchMenuInfo::entries).</param>
+    /// <returns>The choices, 1️⃣ first; never empty (the default is always offered).</returns>
+    /// <exception cref="std::bad_alloc">If the list cannot be allocated.</exception>
+    inline std::vector<WizardModelChoice> BuildWizardModelChoices(std::wstring_view settingsModel, const std::vector<std::pair<std::wstring, std::wstring>>& entries)
+    {
+        std::vector<WizardModelChoice> out;
+        out.push_back(WizardModelChoice{ std::wstring{}, WizardSettingsModelLabel(settingsModel) });
+        for (const Msg::NewThreadModelChoice& c : Msg::BuildNewThreadModelChoices(entries, std::wstring_view{}))
+        {
+            if (out.size() >= kWizardMaxChoices)
+            {
+                break;
+            }
+            out.push_back(WizardModelChoice{ c.target, c.preset ? L"preset " + c.label : c.label });
+        }
+        return out;
+    }
+
+    /// <summary>The first lines of the model and the window steps: the post's first line, and what the earlier steps took.</summary>
+    /// <param name="prompt">The post's words.</param>
+    /// <param name="folder">The folder taken.</param>
+    /// <param name="modelLabel">The model taken ("" = not taken yet: the model step).</param>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the lines cannot be allocated.</exception>
+    inline std::wstring WizardStepHeadHtml(std::wstring_view prompt, std::wstring_view folder, std::wstring_view modelLabel)
+    {
+        std::wstring h = L"\U0001F195 <b>New session</b> for “" + Msg::TgEscapeHtml(Msg::TgFirstLine(prompt, 120)) + L"”<br>\U0001F4C1 <code>" + Msg::TgEscapeHtml(folder) + L"</code>";
+        if (!modelLabel.empty())
+        {
+            h += L" \x00B7 " + Msg::TgEscapeHtml(modelLabel);
+        }
+        return h;
+    }
+
+    /// <summary>
+    /// The model step (§15.12): what was taken so far, then "Which model?" and the choices with their keycaps; another
+    /// model is typed as `/model &lt;id&gt;` (a bare word under a post is too easily a remark to be taken for a model),
+    /// and a preset of the launch menu that the list has no line for as `/model @name`.
+    /// </summary>
+    /// <param name="prompt">The post's words.</param>
+    /// <param name="folder">The folder taken.</param>
+    /// <param name="models">The choices (BuildWizardModelChoices).</param>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the post cannot be allocated.</exception>
+    inline std::wstring WizardModelStepHtml(std::wstring_view prompt, std::wstring_view folder, const std::vector<WizardModelChoice>& models)
+    {
+        std::wstring h = WizardStepHeadHtml(prompt, folder, std::wstring_view{}) +
+                         L"<br>\U0001F9E0 Which model? React with its number, or reply <code>/model &lt;id&gt;</code> for another one "
+                         L"(a preset of the launch menu: <code>/model @name</code>):";
+        const size_t n = (std::min)(models.size(), kWizardMaxChoices);
+        for (size_t k = 0; k < n; ++k)
+        {
+            h += L"<br>" + KeycapEmoji(static_cast<int>(k + 1)) + L" " + Msg::TgEscapeHtml(models[k].label);
+        }
+        return h + WizardPeriodHintHtml();
+    }
+
+    /// <summary>
+    /// The window step's choices (§15.12) from the windows' plan (Msg::BuildNewThreadWindowPlan): first THE DEFAULT — the
+    /// window of the folder's newest open tab, the new tab right after it (the plan's own default and its reason) —, then
+    /// each window in the census order, the new tab after that window's own newest tab of the folder when it has one.
+    /// kWizardMaxChoices at most.
+    /// </summary>
+    /// <param name="plan">The windows' plan.</param>
+    /// <returns>The choices, 1️⃣ first; empty when no window answered.</returns>
+    /// <exception cref="std::bad_alloc">If the list cannot be allocated.</exception>
+    inline std::vector<WizardWindowChoice> BuildWizardWindowChoices(const Msg::NewThreadWindowPlan& plan)
+    {
+        std::vector<WizardWindowChoice> out;
+        if (plan.defaultIndex >= 0 && static_cast<size_t>(plan.defaultIndex) < plan.windows.size())
+        {
+            const Msg::NewThreadWindowChoice& w = plan.windows[static_cast<size_t>(plan.defaultIndex)];
+            WizardWindowChoice rule;
+            rule.windowId = w.windowId;
+            rule.afterSessionId = w.anchorSessionId;
+            rule.name = Msg::NewThreadWindowLabel(w.number, w.name, kWizardWindowNameChars);
+            rule.ownName = w.name;
+            rule.detail = plan.defaultReason;
+            rule.rule = true;
+            out.push_back(std::move(rule));
+        }
+        for (const Msg::NewThreadWindowChoice& w : plan.windows)
+        {
+            if (out.size() >= kWizardMaxChoices)
+            {
+                break;
+            }
+            WizardWindowChoice c;
+            c.windowId = w.windowId;
+            c.afterSessionId = w.anchorSessionId;
+            c.name = Msg::NewThreadWindowLabel(w.number, w.name, kWizardWindowNameChars);
+            c.ownName = w.name;
+            c.detail = std::to_wstring(w.tabCount) + (w.tabCount == 1 ? L" tab" : L" tabs");
+            if (!w.newestTitle.empty())
+            {
+                c.detail += L" \x00B7 newest: “" + w.newestTitle + L"”";
+            }
+            out.push_back(std::move(c));
+        }
+        return out;
+    }
+
+    /// <summary>
+    /// One window of a plan as the choice a default or a lone window takes (§15.12): the window, the new tab right after
+    /// its newest tab of the folder when it has one, and its name.
+    /// </summary>
+    /// <param name="w">The plan's window.</param>
+    /// <param name="rule">The choice stands for the RULE (the window of the folder's newest tab), not for this window by name.</param>
+    /// <returns>The choice (no detail: it is not a step's line).</returns>
+    /// <exception cref="std::bad_alloc">If the choice cannot be allocated.</exception>
+    inline WizardWindowChoice WizardWindowChoiceOf(const Msg::NewThreadWindowChoice& w, bool rule)
+    {
+        WizardWindowChoice c;
+        c.windowId = w.windowId;
+        c.afterSessionId = w.anchorSessionId;
+        c.name = Msg::NewThreadWindowLabel(w.number, w.name, kWizardWindowNameChars);
+        c.ownName = w.name;
+        c.rule = rule;
+        return c;
+    }
+
+    /// <summary>The window step (§15.12): what was taken so far, then "Which window?" and the choices with their keycaps; a window is also picked by its name.</summary>
+    /// <param name="prompt">The post's words.</param>
+    /// <param name="folder">The folder taken.</param>
+    /// <param name="modelLabel">The model taken.</param>
+    /// <param name="windows">The choices (BuildWizardWindowChoices).</param>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the post cannot be allocated.</exception>
+    inline std::wstring WizardWindowStepHtml(std::wstring_view prompt, std::wstring_view folder, std::wstring_view modelLabel, const std::vector<WizardWindowChoice>& windows)
+    {
+        std::wstring h = WizardStepHeadHtml(prompt, folder, modelLabel) + L"<br>Which window? React with its number, or reply with a window's name:";
+        const size_t n = (std::min)(windows.size(), kWizardMaxChoices);
+        for (size_t k = 0; k < n; ++k)
+        {
+            h += L"<br>" + KeycapEmoji(static_cast<int>(k + 1)) + L" " + Msg::TgEscapeHtml(WizardWindowLine(windows[k]));
+        }
+        return h + WizardPeriodHintHtml();
+    }
+
+    /// <summary>A reply under the model step, as ParseWizardModelReply read it.</summary>
+    struct WizardModelReply
+    {
+        /// <summary>The reply is a `/model …` command (anything else is not for the model step).</summary>
+        bool command{ false };
+        /// <summary>The model id it names, checked (Msg::ParseNewThreadModelId); "" when the command names none that can be used.</summary>
+        std::wstring id;
+        /// <summary>Why the command names no usable id (a sentence); "" when `id` is set, or the reply is no command.</summary>
+        std::wstring problem;
+        /// <summary>
+        /// A PRESET the command names ("@name", as the owner typed it, on one word); "" for anything else. It is never
+        /// launched as typed: the service takes the launch menu's own target that equals it (WizardPresetInMenu), so a
+        /// preset the menu does not list cannot be asked for, and no typed text reaches a command line.
+        /// </summary>
+        std::wstring preset;
+    };
+
+    /// <summary>
+    /// Reads a reply under the model step: `/model &lt;id&gt;` names another model (the Telegram wizard's own form and its
+    /// check of the id, which goes onto claude's command line), `/model @name` a preset of the launch menu. Any other
+    /// reply is not for the step.
+    /// </summary>
+    /// <param name="text">The reply's plain text.</param>
+    /// <returns>The reply as read.</returns>
+    /// <exception cref="std::bad_alloc">If the id or the reason cannot be allocated.</exception>
+    inline WizardModelReply ParseWizardModelReply(std::wstring_view text)
+    {
+        WizardModelReply r;
+        const std::optional<std::wstring> arg = Msg::NewThreadModelCommandArg(text);
+        if (!arg)
+        {
+            return r;
+        }
+        r.command = true;
+        if (arg->size() > 1 && arg->front() == L'@' && arg->find_first_of(L" \t\r\n") == std::wstring::npos)
+        {
+            // A preset's token. It is no model id (an id starts with a letter or a digit), so it is told apart here; the
+            // menu decides whether it names anything.
+            r.preset = *arg;
+            return r;
+        }
+        std::wstring reason;
+        if (const std::optional<std::wstring> id = Msg::ParseNewThreadModelId(*arg, &reason))
+        {
+            r.id = *id;
+        }
+        else
+        {
+            r.problem = reason;
+        }
+        return r;
+    }
+
+    /// <summary>
+    /// The launch menu's entry that a typed preset names (`/model @name`): the preset whose target equals the typed
+    /// token, in any case. What launches is the MENU's own target and what the owner reads is the menu's name — the
+    /// typed text only selects, so a preset the menu does not list cannot be asked for.
+    /// </summary>
+    /// <param name="entries">The launch menu's {display name, launch target} pairs (every one, not the step's ten).</param>
+    /// <param name="typed">The typed token ("@name").</param>
+    /// <returns>The choice — its target in the menu's spelling, its label as the step shows a preset ("preset Local") —
+    /// or nothing when the menu lists no such preset.</returns>
+    /// <exception cref="std::bad_alloc">If the choice cannot be allocated.</exception>
+    inline std::optional<WizardModelChoice> WizardPresetInMenu(const std::vector<std::pair<std::wstring, std::wstring>>& entries, std::wstring_view typed)
+    {
+        if (typed.size() < 2 || typed.front() != L'@')
+        {
+            return std::nullopt;
+        }
+        for (const auto& entry : entries)
+        {
+            if (!entry.second.empty() && entry.second.front() == L'@' && Msg::NewThreadTargetsEqual(entry.second, typed))
+            {
+                return WizardModelChoice{ entry.second, L"preset " + (entry.first.empty() ? entry.second : entry.first) };
+            }
+        }
+        return std::nullopt;
+    }
+
+    /// <summary>
+    /// The window a NAME typed under the window step picks: the one listed window whose own name (the name the owner gave
+    /// it at the PC), or whose name in the step ("window 2", "Research (window 2)"), is the whole reply — on one line, in
+    /// any case. The default's line is not matched (it is picked by its number). A name that two listed windows carry
+    /// picks neither.
+    /// </summary>
+    /// <param name="text">The reply's plain text.</param>
+    /// <param name="windows">The step's choices.</param>
+    /// <param name="ambiguous">Set to true when two windows or more carry the name (false otherwise).</param>
+    /// <returns>The choice's 0-based index; nothing for a text that names no window, or several.</returns>
+    /// <exception cref="std::bad_alloc">If the trimmed text cannot be allocated.</exception>
+    inline std::optional<size_t> MatchWizardWindowReply(std::wstring_view text, const std::vector<WizardWindowChoice>& windows, bool& ambiguous)
+    {
+        ambiguous = false;
+        // The names went through TgTitleLine when the plan was built; the text goes through it too (no cut), so both sides
+        // are one trimmed line and compare as the owner sees them.
+        const std::wstring typed = Msg::TgTitleLine(text, 0);
+        if (typed.empty())
+        {
+            return std::nullopt;
+        }
+        std::optional<size_t> found;
+        for (size_t k = 0; k < windows.size(); ++k)
+        {
+            const WizardWindowChoice& c = windows[k];
+            if (c.rule || !((!c.ownName.empty() && Msg::NewThreadTargetsEqual(c.ownName, typed)) || Msg::NewThreadTargetsEqual(c.name, typed)))
+            {
+                continue;
+            }
+            if (found)
+            {
+                ambiguous = true;
+                return std::nullopt;
+            }
+            found = k;
+        }
+        return found;
+    }
+
+    /// <summary>What a step's default does for a post.</summary>
+    enum class WizardDefaultVerdict
+    {
+        /// <summary>No default runs: the step is asked.</summary>
+        None,
+        /// <summary>The default takes the step.</summary>
+        Take,
+        /// <summary>The default names something that is no longer there (a preset the menu lost, a window that closed): it ENDS, and the step is asked.</summary>
+        Gone
+    };
+
+    /// <summary>
+    /// Whether the model step's default takes the step. The settings' model and a model id are taken as they are (a model
+    /// id needs no listing); a PRESET ("@id") must still be in the launch menu — one the menu lost cannot launch, so its
+    /// default ends.
+    /// </summary>
+    /// <param name="d">The model step's default.</param>
+    /// <param name="entries">The launch menu's {display name, launch target} pairs (every one, not the step's ten).</param>
+    /// <param name="nowMs">The clock (the PC's, Unix ms).</param>
+    /// <returns>The verdict.</returns>
+    inline WizardDefaultVerdict ModelDefaultVerdict(const NewSessionDefault& d, const std::vector<std::pair<std::wstring, std::wstring>>& entries, int64_t nowMs) noexcept
+    {
+        if (!NewSessionDefaultRuns(d, nowMs))
+        {
+            return WizardDefaultVerdict::None;
+        }
+        if (d.value.empty() || d.value.front() != L'@')
+        {
+            return WizardDefaultVerdict::Take;
+        }
+        for (const auto& entry : entries)
+        {
+            if (Msg::NewThreadTargetsEqual(entry.second, d.value))
+            {
+                return WizardDefaultVerdict::Take;
+            }
+        }
+        return WizardDefaultVerdict::Gone;
+    }
+
+    /// <summary>
+    /// Whether the window step's default takes the step, and which window it takes. The RULE (an empty value) takes the
+    /// plan's own default — the window of the folder's newest open tab — when a window answered. A window the owner named
+    /// must still be open; one that closed ends the default.
+    /// </summary>
+    /// <param name="d">The window step's default.</param>
+    /// <param name="plan">The windows' plan for this post's folder.</param>
+    /// <param name="nowMs">The clock (the PC's, Unix ms).</param>
+    /// <param name="index">Receives the taken window's place in `plan.windows` (set only for Take).</param>
+    /// <returns>The verdict. None also when the rule runs and no window answered: the launch then goes to the engine's choice.</returns>
+    inline WizardDefaultVerdict WindowDefaultVerdict(const NewSessionDefault& d, const Msg::NewThreadWindowPlan& plan, int64_t nowMs, size_t& index) noexcept
+    {
+        if (!NewSessionDefaultRuns(d, nowMs))
+        {
+            return WizardDefaultVerdict::None;
+        }
+        if (d.value.empty())
+        {
+            if (plan.defaultIndex < 0 || static_cast<size_t>(plan.defaultIndex) >= plan.windows.size())
+            {
+                return WizardDefaultVerdict::None;
+            }
+            index = static_cast<size_t>(plan.defaultIndex);
+            return WizardDefaultVerdict::Take;
+        }
+        for (size_t k = 0; k < plan.windows.size(); ++k)
+        {
+            if (plan.windows[k].windowId == d.value)
+            {
+                index = k;
+                return WizardDefaultVerdict::Take;
+            }
+        }
+        return WizardDefaultVerdict::Gone;
+    }
+
+    /// <summary>One line of the "Opening…" reply about a step's default (WizardOpeningHtml).</summary>
+    struct WizardDefaultNote
+    {
+        /// <summary>The step.</summary>
+        WizardStep step{ WizardStep::Folder };
+        /// <summary>When the default ends, as the owner reads it ("2027-01-02 14:09"; the caller's local clock).</summary>
+        std::wstring untilWord;
+        /// <summary>The default was set by this post's pick; false = it ran already and took the step.</summary>
+        bool setNow{ false };
+    };
+
+    /// <summary>
+    /// The reply that says a session is opening (§15.12): the folder, the model and the window, then one line per default
+    /// in use — "took your default" or "kept as the default" — with its end, and where the defaults are shown and ended.
+    /// </summary>
+    /// <param name="folder">The folder.</param>
+    /// <param name="modelLabel">The model, as the owner reads it ("" = not said).</param>
+    /// <param name="windowLabel">The window, as the owner reads it ("" = the PC's own choice of window).</param>
+    /// <param name="notes">The defaults in use for this post, in the steps' order.</param>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the reply cannot be allocated.</exception>
+    inline std::wstring WizardOpeningHtml(std::wstring_view folder, std::wstring_view modelLabel, std::wstring_view windowLabel, const std::vector<WizardDefaultNote>& notes)
+    {
+        std::wstring h = L"<i>Opening a session in</i> <code>" + Msg::TgEscapeHtml(folder) + L"</code>";
+        if (!modelLabel.empty())
+        {
+            h += L" \x00B7 " + Msg::TgEscapeHtml(modelLabel);
+        }
+        if (!windowLabel.empty())
+        {
+            h += L" \x00B7 " + Msg::TgEscapeHtml(windowLabel);
+        }
+        h += L"\x2026";
+        for (const WizardDefaultNote& note : notes)
+        {
+            h += L"<br>\x23F1 " + std::wstring{ WizardStepName(note.step) } +
+                 (note.setNow ? L": kept as your default until " : L": your default, until ") + Msg::TgEscapeHtml(note.untilWord);
+        }
+        if (!notes.empty())
+        {
+            h += L"<br><i>Reply <code>/defaults</code> under the legend post to see or end them.</i>";
+        }
+        return h;
+    }
+
+    /// <summary>What a reply of the owner's under the LEGEND asks for (§15.12: the legend's thread is the place for what belongs to no session).</summary>
+    enum class LegendCommandKind
+    {
+        /// <summary>Words that are no command.</summary>
+        None,
+        /// <summary>`/defaults`: the running defaults.</summary>
+        Defaults,
+        /// <summary>`/defaults stop folder | model | window | all`.</summary>
+        DefaultsStop,
+        /// <summary>`/defaults` with words it does not know: the usage.</summary>
+        DefaultsUsage,
+        /// <summary>`/status`: the connector's status.</summary>
+        Status,
+        /// <summary>`/help` or `/start`.</summary>
+        Help,
+        /// <summary>Another command: it does nothing under the legend.</summary>
+        Unknown
+    };
+
+    /// <summary>A reply under the legend, as ParseLegendCommand read it.</summary>
+    struct LegendCommand
+    {
+        /// <summary>What it asks for.</summary>
+        LegendCommandKind kind{ LegendCommandKind::None };
+        /// <summary>DefaultsStop: every default ends.</summary>
+        bool all{ false };
+        /// <summary>DefaultsStop: the one step whose default ends (when `all` is false).</summary>
+        WizardStep step{ WizardStep::Folder };
+        /// <summary>Unknown: the command's name without its slash, lower case.</summary>
+        std::wstring name;
+    };
+
+    /// <summary>
+    /// Reads a reply under the legend: `/defaults`, `/defaults stop &lt;folder|model|window|all&gt;`, `/status`, `/help`
+    /// (and `/start`); letters in either case, a "@name" after the command dropped. Anything that starts with no slash is
+    /// no command.
+    /// </summary>
+    /// <param name="text">The reply's plain text.</param>
+    /// <returns>The command as read.</returns>
+    /// <exception cref="std::bad_alloc">If a word cannot be allocated.</exception>
+    inline LegendCommand ParseLegendCommand(std::wstring_view text)
+    {
+        LegendCommand c;
+        const std::wstring trimmed = detail::Trim(text);
+        if (trimmed.size() < 2 || trimmed.front() != L'/')
+        {
+            return c;
+        }
+        // The words, lower case, split at blanks; the command's own word loses its slash and a "@name".
+        std::vector<std::wstring> words;
+        std::wstring word;
+        for (size_t i = 1; i <= trimmed.size(); ++i)
+        {
+            const wchar_t ch = i < trimmed.size() ? trimmed[i] : L' ';
+            if (detail::IsSpace(ch))
+            {
+                if (!word.empty())
+                {
+                    words.push_back(std::move(word));
+                    word.clear();
+                }
+                continue;
+            }
+            word.push_back((ch >= L'A' && ch <= L'Z') ? static_cast<wchar_t>(ch - L'A' + L'a') : ch);
+        }
+        if (words.empty())
+        {
+            return c;
+        }
+        if (const size_t at = words[0].find(L'@'); at != std::wstring::npos)
+        {
+            words[0].resize(at);
+        }
+        c.name = words[0];
+        if (c.name == L"help" || c.name == L"start")
+        {
+            c.kind = LegendCommandKind::Help;
+        }
+        else if (c.name == L"status")
+        {
+            c.kind = LegendCommandKind::Status;
+        }
+        else if (c.name == L"defaults")
+        {
+            if (words.size() == 1)
+            {
+                c.kind = LegendCommandKind::Defaults;
+            }
+            else if (words.size() == 3 && words[1] == L"stop" && words[2] == L"all")
+            {
+                c.kind = LegendCommandKind::DefaultsStop;
+                c.all = true;
+            }
+            else if (const std::optional<WizardStep> step = words.size() == 3 && words[1] == L"stop" ? WizardStepFromWord(words[2]) : std::nullopt)
+            {
+                c.kind = LegendCommandKind::DefaultsStop;
+                c.step = *step;
+            }
+            else
+            {
+                c.kind = LegendCommandKind::DefaultsUsage;
+            }
+        }
+        else
+        {
+            c.kind = LegendCommandKind::Unknown;
+        }
+        return c;
+    }
+
+    /// <summary>
+    /// The answer to `/defaults` (§15.12): each step whose default runs, what it takes and until when; and how a default
+    /// is made and ended.
+    /// </summary>
+    /// <param name="d">The defaults.</param>
+    /// <param name="nowMs">The clock (the PC's, Unix ms).</param>
+    /// <param name="whenWord">A time as the owner reads it (the caller's local clock: "2027-01-02 14:09").</param>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the answer cannot be allocated.</exception>
+    inline std::wstring DefaultsReportHtml(const NewSessionDefaults& d, int64_t nowMs, const std::function<std::wstring(int64_t)>& whenWord)
+    {
+        std::wstring h = L"\x23F1 <b>A new session's defaults</b>";
+        bool any = false;
+        for (const WizardStep step : { WizardStep::Folder, WizardStep::Model, WizardStep::Window })
+        {
+            const NewSessionDefault& slot = DefaultOf(d, step);
+            if (!NewSessionDefaultRuns(slot, nowMs))
+            {
+                continue;
+            }
+            any = true;
+            h += L"<br>" + std::wstring{ WizardStepName(step) } + L": <b>" + Msg::TgEscapeHtml(slot.label.empty() ? slot.value : slot.label) + L"</b> until " +
+                 Msg::TgEscapeHtml(whenWord ? whenWord(slot.untilMs) : std::wstring{}) + L" (" + Msg::TgShortSpan(slot.untilMs - nowMs) + L" left)";
+        }
+        if (!any)
+        {
+            h += L"<br><i>None runs: a new post asks its folder, its model and its window.</i>";
+        }
+        h += L"<br>To keep a pick: under a step, reply 1d, 7d, 14d, 1m or 3m, then pick. To end one: <code>/defaults stop folder</code> (or <code>model</code>, <code>window</code>, <code>all</code>).";
+        return h;
+    }
+
+    /// <summary>The answer to `/defaults` with words it does not know.</summary>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the answer cannot be allocated.</exception>
+    inline std::wstring DefaultsUsageHtml()
+    {
+        return L"Usage: <code>/defaults</code> shows a new session's defaults; <code>/defaults stop folder</code>, <code>/defaults stop model</code>, "
+               L"<code>/defaults stop window</code> or <code>/defaults stop all</code> ends them.";
+    }
+
+    /// <summary>What the legend's thread reads (§15.12), for `/help` there and for words that are no command.</summary>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+    inline std::wstring LegendHelpHtml()
+    {
+        return L"<b>Under the legend</b> (what belongs to no session)<br>"
+               L"<code>/defaults</code>: a new session's defaults; <code>/defaults stop folder|model|window|all</code> ends them<br>"
+               L"<code>/status</code>: what the connector is doing<br>"
+               L"<code>/help</code>: this list<br>"
+               L"A NEW post in the channel opens a session: its folder, its model and its window are asked under it. "
+               L"A reply in a session's thread is a prompt; <code>/help</code> there lists its commands.";
     }
 
     // ===== 22. The whole conversation as pictures (📜, /allscreen) ==========================================================
@@ -6664,9 +7796,46 @@ namespace Agentmaster::Teams
         }
         if (listed > 0)
         {
-            h += L"<br>Reply with a number to open it (\x25B6 = open in a tab; a closed one is resumed into a tab).";
+            h += L"<br>Reply with a number to open it, or react with its number, " + KeycapEmoji(1) + L" to " + KeycapEmoji(10) +
+                 L" (\x25B6 = open in a tab; a closed one is resumed into a tab).";
         }
         return h;
+    }
+
+    /// <summary>The start of the watch payload of a search answer ("search:&lt;key&gt;"): the answer takes the number emoji as picks (§15.12).</summary>
+    inline constexpr std::wstring_view kSearchAnswerPayloadPrefix = L"search:";
+    /// <summary>
+    /// How long the newest search answer is watched for the owner's number emoji: six hours. After it, or after a newer
+    /// answer, a pick is a typed number (the rows stay known until the next answer or a restart).
+    /// </summary>
+    inline constexpr int64_t kSearchAnswerWatchMs = 6LL * 60 * 60 * 1000;
+
+    /// <summary>
+    /// The watch payload of a search answer. The key names the answer (the run and the answer's count in it): only the
+    /// NEWEST answer's rows are known, so an emoji on an older answer, or on one of an earlier run, picks nothing.
+    /// </summary>
+    /// <param name="key">The answer's key.</param>
+    /// <returns>The payload.</returns>
+    /// <exception cref="std::bad_alloc">If the payload cannot be allocated.</exception>
+    inline std::wstring SearchAnswerPayload(std::wstring_view key)
+    {
+        return std::wstring{ kSearchAnswerPayloadPrefix } + std::wstring{ key };
+    }
+
+    /// <summary>Is a watch's payload a search answer's (SearchAnswerPayload)?</summary>
+    /// <param name="payload">The payload.</param>
+    /// <returns>True when it starts with the prefix.</returns>
+    inline bool IsSearchAnswerPayload(std::wstring_view payload) noexcept
+    {
+        return payload.substr(0, kSearchAnswerPayloadPrefix.size()) == kSearchAnswerPayloadPrefix;
+    }
+
+    /// <summary>The answer to a number emoji on a search answer that is not the newest one (its rows are no longer known).</summary>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the answer cannot be allocated.</exception>
+    inline std::wstring SearchOldAnswerHtml()
+    {
+        return L"<i>That answer is not the newest one: react on the newest answer, or search again.</i>";
     }
 
     /// <summary>What a reply in the Search thread is (§9.3).</summary>
@@ -7152,6 +8321,14 @@ namespace Agentmaster::Teams
     inline std::wstring InboundOffSearchHtml()
     {
         return L"<i>Requests from Teams are switched off on this PC (teamsInbound: actions): this one was not run.</i>";
+    }
+
+    /// <summary>The answer to a command under the legend while `teamsInbound` is "actions" (§15.6, §15.12): the command was not run.</summary>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the answer cannot be allocated.</exception>
+    inline std::wstring InboundOffLegendHtml()
+    {
+        return L"<i>Commands from Teams are switched off on this PC (teamsInbound: actions): this one was not run.</i>";
     }
 
     /// <summary>A capability that is gone for this long is told to the owner (§15.10): a token's renewal or a short loss of the network is not.</summary>

@@ -150,19 +150,27 @@ file while its lines come:
     first`, `remote teams esc | /enter | deactivate | screen | restart | wake <sid8> -> asked the hosting window`,
     `remote teams emoji <sid8> -> <action>`, `remote teams <kind> <sid8> -> <action>` (a watched reply's emoji),
     `remote teams unqueue <sid8> -> removed | not waiting`. A new session from a new post (§9.1): `remote teams new post
-    <post id> -> folder step (N folders) | not a folder: <folder> | the folder did not answer: <folder> | deleted: its step
-    ends | its step was deleted: the step ends`, then the launch's begin and end, `remote teams new session <sid8>
-    dir=<folder> -> asking a window` and `remote teams new session <sid8> -> opened; the post is its thread | opened; it has
-    a thread already | no window took it | <RemoteLaunchResultName>` (a begin without an end: the answer never reached the
-    tick). 📜 (§8): `remote teams allscreen <sid8> -> drawing <level>[+diffs][+last]`, and its `[teams] conversation pictures of
+    <post id> -> folder step (N folders) | model step (N choices) | window step (N windows)` for a step that is asked;
+    `-> folder | model | window taken by its default`, `-> the default folder is gone: its default ended | the default
+    folder did not answer | the default model is gone from the menu: its default ended | the default window is closed:
+    its default ended` for a step that a default decides; `-> the next pick of its <step> step is kept for <period>`,
+    `-> folder picked | model picked (<target>) | window picked`, `-> not a folder: <folder> | the folder did not answer:
+    <folder>` for the owner's picks; `-> not opened: the PC can start no session now | not opened: teamsInbound allows no
+    words from Teams`, `-> deleted: its step ends | its step was deleted: the step ends`. Then the launch's begin and
+    end, `remote teams new session <sid8> dir=<folder> [model=<target>] [window=<name>] -> asking a window` and `remote
+    teams new session <sid8> -> opened; the post is its thread | opened; it has a thread already | no window took it |
+    <RemoteLaunchResultName>` (a begin without an end: the answer never reached the tick). The legend's commands
+    (§9.2): `remote teams /defaults -> shown`, `remote teams /defaults stop <step | all> -> ended | none was set`,
+    `remote teams /status (the legend) -> shown`. 📜 (§8): `remote teams allscreen <sid8> -> drawing <level>[+diffs][+last]`, and its `[teams] conversation pictures of
     <sid8>: …` line (parts posted of drawn, rows and rows left out, KB, the drawing's time, a failure). 🔀 (§8): `remote teams
     fork <sid8> -> not asked: <why> | asked (<situation>) | asking a window (<ForkTurnChoiceName>) | no window took it | opened
     <new sid8> [(fresh)] | <RemoteLaunchResultName>`, and the answer to its question as `remote teams fork <sid8> -> pick | no`.
     `/newsession`: `remote teams newsession <sid8> dir=<folder> [model=<id>] -> asking a window`, then `remote teams newsession
     <sid8> -> opened <new sid8> | no window took it | <RemoteLaunchResultName>`. 🔎 Search (§9.3): `remote teams search -> asked
     (turn N, M chars) | answered (N sessions) | failed | cleared`, `remote teams search pick <n> <sid8> -> open already | resume
-    asked | no window took it`, `remote teams search resume <sid8> -> <RemoteLaunchResultName>`, and `[teams] posting the
-    Search thread's root`. Claude's questions (§15.12): `remote teams question <sid8> -> <action>[ (too late) | (not a
+    asked | no window took it`, `remote teams search emoji <n> -> not the newest answer` (a number emoji on an answer
+    whose rows are gone; one on the newest answer logs the pick's own line), `remote teams search resume <sid8> ->
+    <RemoteLaunchResultName>`, and `[teams] posting the Search thread's root`. Claude's questions (§15.12): `remote teams question <sid8> -> <action>[ (too late) | (not a
     question of this run)]` for an emoji on a question's reply, `remote teams question <sid8> -> typed reply taken | not
     taken`, `remote teams question <sid8> -> answered | cancelled[ (too late)]`, and the dialog's own lines `[teams] <sid8>
     question <n>: shown in its thread (N question(s)[, no alert: …]) | decision handed to the hook (N of M question(s)

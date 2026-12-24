@@ -19,6 +19,7 @@
 #include <filesystem>
 #include <iterator> // std::next: the questions pass keeps or erases as it walks a set
 #include <set>
+#include <unordered_map> // the window step's facts per tab (Msg::BuildNewThreadWindowPlan)
 
 #include "ApiErrorRewind.h" // AssessForkContinuation: whether a fork from Teams asks "interrupted or uninterrupted?" (§8 🔀)
 #include "ClaudeInvisibleChars.h" // NormalizePromptTextForCompare: a prompt from Teams known again in its transcript echo
@@ -614,6 +615,10 @@ namespace Agentmaster::Teams
                 // a running bridge takes it below, outside the lock.
                 searchThinkingChanged = _searchThinking != settings.messagingSearchThinking;
                 _searchThinking = settings.messagingSearchThinking;
+                // §15.12: what a new session's model step lists — the launch menu's spec and the model its "Default" names
+                // (the settings every launch at the PC uses). Read by the next model step: no restart.
+                _launchModelsSpec = settings.launchModels;
+                _settingsModel = settings.model;
                 search = _search;
                 _autoSignInTried = false; // each Apply may offer one new sign-in code (a cog Save is a way to ask for one)
             }
@@ -773,6 +778,10 @@ namespace Agentmaster::Teams
                 // are forgotten (a number after a restart asks to search again).
                 _searchReadToMs = 0;
                 _searchRows.clear();
+                // §15.12: no answer of this run yet. A watch that an earlier run left on its answer names a key this run
+                // never has, so an emoji on it is answered "not the newest answer" and its watch ends.
+                _searchAnswerSerial = 0;
+                _searchAnswerKey.clear();
                 _searchPosting = false;
                 _searchRetryAtMs = 0;
                 _outbox.clear();
@@ -1020,6 +1029,20 @@ namespace Agentmaster::Teams
         {
             // Rule #18. Recovery: no search in this run (std::function's move does not throw; the lock might).
             LogSwallowedException(L"TeamsService::SetSearchFactory");
+        }
+    }
+
+    void TeamsService::SetLaunchMenuSource(Msg::LaunchMenuSource source) noexcept
+    {
+        try
+        {
+            std::lock_guard lk{ _mtx };
+            _launchMenuSource = std::move(source); // read by the next model step (a step already posted keeps its list)
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the model step offers the settings' model and a typed id only.
+            LogSwallowedException(L"TeamsService::SetLaunchMenuSource");
         }
     }
 
@@ -4067,7 +4090,7 @@ namespace Agentmaster::Teams
 
     // ===== one install per channel (§15.3) ===================================================================================
 
-    bool TeamsService::_leaseStep()
+    bool TeamsService::_leaseStep(json::Value* firstPage)
     {
         std::shared_ptr<GraphClient> http;
         TeamsConfig config;
@@ -4127,6 +4150,10 @@ namespace Agentmaster::Teams
                     }
                 }
                 return false;
+            }
+            if (firstPage && pageNumber == 1)
+            {
+                *firstPage = r.body; // §15.12: the legend's newest replies, for the owner's commands under it (_legendCommands)
             }
             std::vector<LeaseInfo> leases = LeasesInPage(r.body, ownerId);
             if (!leases.empty())
@@ -5191,7 +5218,13 @@ namespace Agentmaster::Teams
             }
             if (holdsLease)
             {
-                _leaseStep();
+                // §15.12: the same read gives the legend's newest replies. The owner's commands under the legend
+                // (/defaults, /status, /help) are handled from it — only by an install that still works in the channel.
+                json::Value page;
+                if (_leaseStep(&page) && page.type == json::Value::Type::Obj)
+                {
+                    _legendCommands(root.id, page);
+                }
             }
             return;
         }
@@ -6324,6 +6357,123 @@ namespace Agentmaster::Teams
         return changed;
     }
 
+    void TeamsService::_legendCommands(const std::wstring& legendId, const json::Value& page)
+    {
+        std::vector<InboundMessage> fresh;
+        InboundMode inbound = InboundMode::All;
+        {
+            std::lock_guard lk{ _mtx };
+            // The owner's own replies, not journaled, not signed, newer than the last one handled. The leases and the
+            // notices under the legend are Agentmaster's (signed), so they are never among them.
+            fresh = NewOwnerReplies(page, _owner.id, _runOwnPosts, _state.legendReadToMs, _config.foreignMarkers);
+            inbound = _config.inbound;
+        }
+        for (const InboundMessage& m : fresh)
+        {
+            if (_isRecentOwnPost(legendId, m))
+            {
+                continue; // Agentmaster's own, read before its answer journaled it (a belt: its sign says so too)
+            }
+            {
+                // Handled once, also across a restart: the mark is the state's.
+                std::lock_guard lk{ _mtx };
+                if (m.createdMs > _state.legendReadToMs)
+                {
+                    _state.legendReadToMs = m.createdMs;
+                    _stateDirty = true;
+                }
+            }
+            const LegendCommand command = ParseLegendCommand(m.text);
+            if (command.kind == LegendCommandKind::None)
+            {
+                continue; // words under the legend that are no command: the owner's own note, left alone
+            }
+            // §15.9: a command acts only while it is fresh by Graph's clock. One written while Agentmaster was closed is
+            // not run hours later (a `/defaults stop all` of yesterday must not end a default made today).
+            if (ClassifyAge(m.createdMs, _graphNowMs()) != AgeVerdict::Act)
+            {
+                continue;
+            }
+            {
+                std::lock_guard lk{ _mtx };
+                _lastOwnerActionMs = TeamsNowMs(); // D-C14: the owner acts — a trigger of the poll's pace
+            }
+            if (inbound != InboundMode::All)
+            {
+                // §15.6: a command is words written in Teams, and none act now. Said under it (it was read once, above).
+                _postToRoot(legendId, InboundOffLegendHtml(), {});
+                continue;
+            }
+            const int64_t now = TeamsNowMs();
+            const std::function<std::wstring(int64_t)> whenWord = [](int64_t ms) { return DateClockWord(ms); };
+            switch (command.kind)
+            {
+            case LegendCommandKind::Defaults:
+            {
+                NewSessionDefaults defaults;
+                {
+                    std::lock_guard lk{ _mtx };
+                    defaults = _state.newSessionDefaults;
+                }
+                _postToRoot(legendId, DefaultsReportHtml(defaults, now, whenWord), {});
+                LogNav(L"remote teams /defaults -> shown");
+                break;
+            }
+            case LegendCommandKind::DefaultsStop:
+            {
+                NewSessionDefaults defaults;
+                bool ended = false;
+                {
+                    std::lock_guard lk{ _mtx };
+                    if (command.all)
+                    {
+                        for (const WizardStep step : { WizardStep::Folder, WizardStep::Model, WizardStep::Window })
+                        {
+                            ended = StopNewSessionDefault(_state.newSessionDefaults, step) || ended;
+                        }
+                    }
+                    else
+                    {
+                        ended = StopNewSessionDefault(_state.newSessionDefaults, command.step);
+                    }
+                    if (ended)
+                    {
+                        _stateDirty = true;
+                    }
+                    defaults = _state.newSessionDefaults;
+                }
+                _postToRoot(legendId,
+                            std::wstring{ ended ? L"<i>Ended.</i><br>" : L"<i>No such default was set.</i><br>" } + DefaultsReportHtml(defaults, now, whenWord),
+                            {});
+                LogNav(L"remote teams /defaults stop " + (command.all ? std::wstring{ L"all" } : std::wstring{ WizardStepWord(command.step) }) + (ended ? L" -> ended" : L" -> none was set"));
+                break;
+            }
+            case LegendCommandKind::DefaultsUsage:
+                _postToRoot(legendId, DefaultsUsageHtml(), {});
+                break;
+            case LegendCommandKind::Status:
+            {
+                // What the cog's status line says (who posts, edits, reads and reacts; the newest problem), then the defaults.
+                NewSessionDefaults defaults;
+                {
+                    std::lock_guard lk{ _mtx };
+                    defaults = _state.newSessionDefaults;
+                }
+                _postToRoot(legendId, L"\U0001F4CA " + Msg::TgEscapeHtml(StatusText()) + L"<br>" + DefaultsReportHtml(defaults, now, whenWord), {});
+                LogNav(L"remote teams /status (the legend) -> shown");
+                break;
+            }
+            case LegendCommandKind::Help:
+                _postToRoot(legendId, LegendHelpHtml(), {});
+                break;
+            case LegendCommandKind::Unknown:
+            default:
+                _postToRoot(legendId, L"<code>/" + Msg::TgEscapeHtml(command.name) + L"</code> does nothing under the legend.<br>" + LegendHelpHtml(), {});
+                break;
+            }
+        }
+    }
+
     void TeamsService::_legendReactions(const InboundMessage& root)
     {
         std::vector<Reaction> acts;
@@ -6556,6 +6706,24 @@ namespace Agentmaster::Teams
                     {
                         // Rule #18; recovery: this pick is lost (its emoji may stay on the reply); the owner sets it again.
                         LogSwallowedException(L"TeamsService::_watchedStep (a question's emoji)");
+                    }
+                    continue;
+                }
+                if (w.kind == MessageKind::Step && IsSearchAnswerPayload(w.payload))
+                {
+                    // §15.12: a search answer takes every pick too (the owner opens the first session, then the third), and
+                    // its watch stays until a newer answer replaces it.
+                    if (ra.action == Action::Pick)
+                    {
+                        try
+                        {
+                            _searchEmojiPick(w, ra.pick, react.emoji);
+                        }
+                        catch (...)
+                        {
+                            // Rule #18; recovery: this pick is lost (its emoji may stay on the answer); the owner sets it again.
+                            LogSwallowedException(L"TeamsService::_watchedStep (a search answer's emoji)");
+                        }
                     }
                     continue;
                 }
@@ -8394,6 +8562,18 @@ namespace Agentmaster::Teams
         {
             return;
         }
+        // §15.12: first the owner's number emoji on the newest answer (a pick), then the replies — an emoji acts before a
+        // reply written in the same moment, as in a session's thread. An emoji is an ACTION: it acts with `teamsInbound`
+        // "actions" too (§15.6).
+        try
+        {
+            _watchedStep(root.id);
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the emoji are read again at the thread's next change; the replies are read below.
+            LogSwallowedException(L"TeamsService::_searchStep (the answer's emoji)");
+        }
         GraphResult replies;
         if (!_readGet(*http, RepliesPath(config.teamId, config.channelId, root.id) + L"?$top=" + std::to_wstring(kRepliesPerRead), L"search replies", replies) ||
             !replies.Ok())
@@ -8437,6 +8617,9 @@ namespace Agentmaster::Teams
                     std::lock_guard lk{ _mtx };
                     bridge = _search;
                     _searchRows.clear();
+                    // §15.12: no answer's rows are known any more: the watched answer takes no pick (its emoji is then
+                    // answered "not the newest answer").
+                    _searchAnswerKey.clear();
                 }
                 if (bridge)
                 {
@@ -8560,12 +8743,58 @@ namespace Agentmaster::Teams
             }
             const size_t count = rows.size();
             const std::wstring html = SearchAnswerHtml(ev.text, rows, TeamsNowMs());
+            std::wstring key;
             {
                 // The picks read THIS answer's rows: an answer that listed nothing leaves no rows to pick.
                 std::lock_guard lk{ _mtx };
                 _searchRows = std::move(rows);
+                // §15.12: this answer is the newest one. Its key names the run and its count in it; the watches of the
+                // answers before it end here (their rows are gone: an emoji on one of them could only pick a wrong session).
+                key = std::to_wstring(_startedMs >= 0 ? _startedMs % 100'000'000 : 0) + L"-" + std::to_wstring(++_searchAnswerSerial);
+                _searchAnswerKey = key;
+                const size_t before = _state.watched.size();
+                _state.watched.erase(std::remove_if(_state.watched.begin(), _state.watched.end(),
+                                                    [&rootId](const Watched& w) { return w.kind == MessageKind::Step && w.rootId == rootId && IsSearchAnswerPayload(w.payload); }),
+                                     _state.watched.end());
+                if (_state.watched.size() != before)
+                {
+                    _stateDirty = true;
+                }
             }
-            _postToRoot(rootId, html, {});
+            // An answer that lists sessions is watched from its answer on (its id): the owner's number emoji on it picks.
+            std::function<void(const GraphResult&)> watchIt;
+            if (count > 0)
+            {
+                watchIt = [this, rootId, key](const GraphResult& r) {
+                    try
+                    {
+                        const std::wstring id = r.Ok() ? r.body.StrAt(L"id") : std::wstring{};
+                        if (id.empty())
+                        {
+                            return; // not posted: the picks are typed numbers
+                        }
+                        std::lock_guard lk{ _mtx };
+                        if (_searchAnswerKey != key)
+                        {
+                            return; // a newer answer came meanwhile: this one's rows are gone
+                        }
+                        Watched w;
+                        w.messageId = id;
+                        w.rootId = rootId;
+                        w.kind = MessageKind::Step;
+                        w.payload = SearchAnswerPayload(key);
+                        w.expiresMs = TeamsNowMs() + kSearchAnswerWatchMs;
+                        _state.watched.push_back(std::move(w));
+                        _stateDirty = true;
+                    }
+                    catch (...)
+                    {
+                        // Rule #18. Recovery: the answer is posted but not watched: its picks are typed numbers.
+                        LogSwallowedException(L"TeamsService::_onSearchEvent (the answer's watch)");
+                    }
+                };
+            }
+            _postToRoot(rootId, html, watchIt);
             LogNav(L"remote teams search -> answered (" + std::to_wstring(count) + L" sessions)");
         }
         catch (...)
@@ -8650,6 +8879,31 @@ namespace Agentmaster::Teams
             _postToRoot(rootId, L"No window could open it: open Agentmaster at the PC, then pick it again.", {});
             LogNav(L"remote teams search pick " + ShortId(row.sessionId) + L" -> no window took it");
         }
+    }
+
+    void TeamsService::_searchEmojiPick(const Watched& w, int pick, const std::wstring& emoji)
+    {
+        // Consumed first: the answer's reactions stay free for the next pick.
+        _react(w.rootId, w.messageId, emoji, false);
+        bool newest = false;
+        {
+            std::lock_guard lk{ _mtx };
+            newest = !_searchAnswerKey.empty() && w.payload == SearchAnswerPayload(_searchAnswerKey);
+            if (!newest)
+            {
+                // An answer of an earlier run, or one a newer answer replaced: its rows are not known, so its watch ends.
+                _state.watched.erase(std::remove_if(_state.watched.begin(), _state.watched.end(), [&w](const Watched& x) { return x.messageId == w.messageId; }),
+                                     _state.watched.end());
+                _stateDirty = true;
+            }
+        }
+        if (!newest)
+        {
+            _postToRoot(w.rootId, SearchOldAnswerHtml(), {});
+            LogNav(L"remote teams search emoji " + std::to_wstring(pick) + L" -> not the newest answer");
+            return;
+        }
+        _searchPick(w.rootId, pick); // the same path as a typed number: an open session is named, a closed one resumed
     }
 
     void TeamsService::_settleSearchPick(const LaunchAsk& launch, const RemoteLaunchOutcome& outcome)
@@ -8803,22 +9057,49 @@ namespace Agentmaster::Teams
             _postToRoot(root.id, L"A new session cannot be opened from Teams here: open it at the PC.", {});
             return;
         }
+        if (const std::wstring why = _startBlockedWhy(); !why.empty())
+        {
+            // §15.12: the PC can start no session now (it has no PowerShell 7). Said under the post with the PC's own
+            // reason, and no step is asked: three picks that end in a refusal would only cost the owner's time. The post
+            // is done (its marks above): the owner writes a new one when the PC can start sessions again.
+            _postToRoot(root.id, L"\x26A0 " + TeamsHtmlFromTelegramHtml(Msg::TgEscapeHtml(why)) + L"<br><i>Write a new post when that is fixed.</i>", {});
+            LogNav(L"remote teams new post " + root.id + L" -> not opened: the PC can start no session now");
+            return;
+        }
         WizardData data;
         data.prompt = prompt;
         data.webUrl = root.webUrl;
-        data.folders = _wizardFolders();
-        const std::wstring rootId = root.id;
+        _wizardEnterFolder(root.id, std::move(data));
+    }
+
+    std::wstring TeamsService::_startBlockedWhy() noexcept
+    {
+        try
+        {
+            return _hooks.startBlocked ? _hooks.startBlocked() : std::wstring{};
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: read as "a session can start": the launch itself then says what stopped it.
+            LogSwallowedException(L"TeamsService::_startBlockedWhy");
+            return {};
+        }
+    }
+
+    void TeamsService::_postWizardStep(const std::wstring& rootId, const WizardData& data, const std::wstring& html)
+    {
         const std::wstring payload = WizardPayload(data);
-        // The step is watched from its answer on (the watch needs its id): a number emoji on it picks a folder. Its data rides
-        // the watch, so a restart in between still knows the words and the list.
-        _postToRoot(rootId, WizardStepHtml(prompt, data.folders), [this, rootId, payload](const GraphResult& r) {
+        // The step is watched from its answer on (the watch needs its id): a number emoji on it picks. Its data rides the
+        // watch, so a restart in between still knows the words, what the earlier steps took, and the list.
+        _postToRoot(rootId, html, [this, rootId, payload](const GraphResult& r) {
             try
             {
                 const std::wstring id = r.Ok() ? r.body.StrAt(L"id") : std::wstring{};
                 std::lock_guard lk{ _mtx };
                 if (id.empty())
                 {
-                    // The step did not go: the post's next change asks again (by its age then: a step, an offer, or nothing).
+                    // The step did not go: the post's next change starts its steps again (by its age then: the steps, an
+                    // offer, or nothing). What an earlier step took is asked again: a pick is cheaper than a lost post.
                     _wizardRoots.erase(rootId);
                     _state.doneRoots.erase(rootId);
                     _stateDirty = true;
@@ -8836,10 +9117,278 @@ namespace Agentmaster::Teams
             catch (...)
             {
                 // Rule #18. Recovery: the step is posted but not watched: its pick does nothing; the owner writes a new post.
-                LogSwallowedException(L"TeamsService::_startWizard (the step's watch)");
+                LogSwallowedException(L"TeamsService::_postWizardStep (the step's watch)");
             }
         });
+    }
+
+    void TeamsService::_wizardEnterFolder(const std::wstring& rootId, WizardData data)
+    {
+        data.step = WizardStep::Folder;
+        data.periodMs = 0;
+        NewSessionDefault def;
+        {
+            std::lock_guard lk{ _mtx };
+            def = _state.newSessionDefaults.folder;
+        }
+        if (NewSessionDefaultRuns(def, TeamsNowMs()))
+        {
+            // The default's folder is checked like a pick (a FRESH bounded probe): it can be gone since the default was made.
+            const FolderProbeAnswer probe = SharedFolderProber().Probe(def.value, Msg::kNewThreadPickProbeWaitMs, 0);
+            const std::wstring shown = L"<code>" + Msg::TgEscapeHtml(def.value) + L"</code>";
+            if (probe == FolderProbeAnswer::Folder)
+            {
+                data.folder = def.value;
+                data.used.push_back(WizardDefaultUse{ WizardStep::Folder, def.untilMs, false });
+                LogNav(L"remote teams new post " + rootId + L" -> folder taken by its default");
+                _wizardEnterModel(rootId, std::move(data));
+                return;
+            }
+            if (probe == FolderProbeAnswer::NotFolder)
+            {
+                // A default that can take no step any more ENDS: it would be refused at every post until its period ran out.
+                {
+                    std::lock_guard lk{ _mtx };
+                    StopNewSessionDefault(_state.newSessionDefaults, WizardStep::Folder);
+                    _stateDirty = true;
+                }
+                _postToRoot(rootId, L"Your default folder " + shown + L" is not there any more: its default ended.", {});
+                LogNav(L"remote teams new post " + rootId + L" -> the default folder is gone: its default ended");
+            }
+            else
+            {
+                // It did not answer (a sleeping disk, a share): the default stays, and this post picks its folder.
+                _postToRoot(rootId, L"Your default folder " + shown + L" did not answer: pick a folder for this post.", {});
+                LogNav(L"remote teams new post " + rootId + L" -> the default folder did not answer");
+            }
+        }
+        data.folders = _wizardFolders();
+        _postWizardStep(rootId, data, WizardFolderStepHtml(data.prompt, data.folders));
         LogNav(L"remote teams new post " + rootId + L" -> folder step (" + std::to_wstring(data.folders.size()) + L" folders)");
+    }
+
+    Msg::LaunchMenuInfo TeamsService::_launchMenu() noexcept
+    {
+        try
+        {
+            Msg::LaunchMenuSource source;
+            std::wstring spec;
+            {
+                std::lock_guard lk{ _mtx };
+                source = _launchMenuSource;
+                spec = _launchModelsSpec;
+            }
+            // Outside the lock: the menu reads the presets file (stamp-cached under its own lock).
+            return source ? source(spec) : Msg::LaunchMenuInfo{};
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: an empty menu — the model step offers the settings' model and a typed id only, and a
+            // typed preset is answered "not in the launch menu".
+            LogSwallowedException(L"TeamsService::_launchMenu");
+            return Msg::LaunchMenuInfo{};
+        }
+    }
+
+    void TeamsService::_wizardEnterModel(const std::wstring& rootId, WizardData data)
+    {
+        data.step = WizardStep::Model;
+        data.periodMs = 0;
+        std::wstring settingsModel;
+        NewSessionDefault def;
+        {
+            std::lock_guard lk{ _mtx };
+            settingsModel = _settingsModel;
+            def = _state.newSessionDefaults.model;
+        }
+        const Msg::LaunchMenuInfo info = _launchMenu();
+        switch (ModelDefaultVerdict(def, info.entries, TeamsNowMs()))
+        {
+        case WizardDefaultVerdict::Take:
+            data.modelTarget = def.value;
+            // The settings' model is a RULE (whatever the settings name now): its name is today's, not the default's day's.
+            data.modelLabel = def.value.empty() ? WizardSettingsModelLabel(settingsModel) : def.label;
+            data.used.push_back(WizardDefaultUse{ WizardStep::Model, def.untilMs, false });
+            LogNav(L"remote teams new post " + rootId + L" -> model taken by its default");
+            _wizardEnterWindow(rootId, std::move(data));
+            return;
+        case WizardDefaultVerdict::Gone:
+        {
+            // A preset the launch menu lost cannot launch: its default ends, and this post picks its model.
+            {
+                std::lock_guard lk{ _mtx };
+                StopNewSessionDefault(_state.newSessionDefaults, WizardStep::Model);
+                _stateDirty = true;
+            }
+            _postToRoot(rootId, L"Your default model <b>" + Msg::TgEscapeHtml(def.label.empty() ? def.value : def.label) + L"</b> is no longer in the launch menu: its default ended.", {});
+            LogNav(L"remote teams new post " + rootId + L" -> the default model is gone from the menu: its default ended");
+            break;
+        }
+        case WizardDefaultVerdict::None:
+        default:
+            break;
+        }
+        data.models = BuildWizardModelChoices(settingsModel, info.entries);
+        _postWizardStep(rootId, data, WizardModelStepHtml(data.prompt, data.folder, data.models));
+        LogNav(L"remote teams new post " + rootId + L" -> model step (" + std::to_wstring(data.models.size()) + L" choices)");
+    }
+
+    void TeamsService::_wizardEnterWindow(const std::wstring& rootId, WizardData data)
+    {
+        data.step = WizardStep::Window;
+        data.periodMs = 0;
+        int64_t runMs = 0;
+        bool onCaller = false;
+        {
+            std::lock_guard lk{ _mtx };
+            runMs = _startedMs;
+            onCaller = _censusOnCaller;
+        }
+        const auto census = _hooks.windowCensus;
+        if (!census)
+        {
+            _wizardWindows(rootId, std::move(data), Msg::NewThreadWindowPlan{}, runMs); // a host without windows to ask: the PC's own choice
+            return;
+        }
+        const std::shared_ptr<SessionRegistry> registry = _registry;
+        const std::weak_ptr<TeamsService> self = weak_from_this();
+        // The census and the plan. It BLOCKS until every window answered from its UI thread (up to kNewThreadCensusTimeoutMs),
+        // so it never runs on the poll thread in the app. It holds the service weakly: a stop does not wait for it.
+        auto work = [self, rootId, runMs, census, registry](WizardData carried) noexcept {
+            Msg::NewThreadWindowPlan plan;
+            try
+            {
+                std::vector<WindowCensus> windows;
+                try
+                {
+                    windows = census(Msg::kNewThreadCensusTimeoutMs);
+                }
+                catch (...)
+                {
+                    // Rule #18. Recovery: no window answered — the launch goes to the PC's own choice of window.
+                    LogSwallowedException(L"TeamsService (new session: the windows' census)");
+                }
+                // The registry's facts per tab (the census reports only each window's strip): where each session works and
+                // how new it is. A lean copy (no queues).
+                std::unordered_map<std::wstring, Msg::NewThreadTabFacts> facts;
+                if (registry)
+                {
+                    for (const auto& s : registry->SnapshotLiveForCards())
+                    {
+                        Msg::NewThreadTabFacts f;
+                        f.dirKey = NormDirKey(TrimFolderPath(s.workingDir));
+                        f.worksInKey = s.inferredWorkingDir.empty() ? std::wstring{} : NormDirKey(TrimFolderPath(s.inferredWorkingDir));
+                        f.createdMs = s.createdUnixMs > 0 ? s.createdUnixMs : s.convCreatedUnixMs;
+                        f.recentMs = MostRecentSortKeyMs(s);
+                        facts.emplace(s.id, std::move(f));
+                    }
+                }
+                plan = Msg::BuildNewThreadWindowPlan(windows, facts, NormDirKey(TrimFolderPath(carried.folder)), Msg::NewThreadFolderLeaf(carried.folder));
+            }
+            catch (...)
+            {
+                // Rule #18. Recovery: an empty plan — the launch goes on with the PC's own choice of window, instead of a
+                // post that waits for a step that never comes.
+                LogSwallowedException(L"TeamsService (new session: the window step)");
+                plan = Msg::NewThreadWindowPlan{};
+            }
+            if (const auto me = self.lock())
+            {
+                me->_wizardWindows(rootId, std::move(carried), std::move(plan), runMs); // never throws
+            }
+        };
+        if (onCaller)
+        {
+            work(std::move(data));
+            return;
+        }
+        try
+        {
+            std::thread(work, std::move(data)).detach();
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: no thread for the census (std::system_error, or no memory for its arguments). `data` may
+            // have been moved into the thread's arguments before the failure, so nothing here can go on with the post's
+            // words: the post is answered instead, and the owner writes a new one (this post is marked done).
+            LogSwallowedException(L"TeamsService::_wizardEnterWindow (start the census)");
+            _postToRoot(rootId, L"The windows could not be asked: write a new post to try again.", {});
+        }
+    }
+
+    void TeamsService::_wizardWindows(const std::wstring& rootId, WizardData data, Msg::NewThreadWindowPlan plan, int64_t runMs) noexcept
+    {
+        try
+        {
+            NewSessionDefault def;
+            {
+                std::lock_guard lk{ _mtx };
+                if (_stopping || _startedMs != runMs)
+                {
+                    return; // the run that asked the windows ended (a stop, a changed channel): this run's state may be another channel's
+                }
+                def = _state.newSessionDefaults.window;
+            }
+            size_t index = 0;
+            switch (WindowDefaultVerdict(def, plan, TeamsNowMs(), index))
+            {
+            case WizardDefaultVerdict::Take:
+            {
+                // The rule (an empty value) names the window of the folder's newest tab for THIS post; a window the owner
+                // named is that window, as long as it is open.
+                const WizardWindowChoice taken = WizardWindowChoiceOf(plan.windows[index], def.value.empty());
+                data.used.push_back(WizardDefaultUse{ WizardStep::Window, def.untilMs, false });
+                LogNav(L"remote teams new post " + rootId + L" -> window taken by its default");
+                _launchFromWizard(rootId, data, &taken);
+                return;
+            }
+            case WizardDefaultVerdict::Gone:
+            {
+                // The window the owner named closed: its default ends, and this post picks its window.
+                {
+                    std::lock_guard lk{ _mtx };
+                    StopNewSessionDefault(_state.newSessionDefaults, WizardStep::Window);
+                    _stateDirty = true;
+                }
+                _postToRoot(rootId, L"Your default window <b>" + Msg::TgEscapeHtml(def.label) + L"</b> is not open any more: its default ended.", {});
+                LogNav(L"remote teams new post " + rootId + L" -> the default window is closed: its default ended");
+                break;
+            }
+            case WizardDefaultVerdict::None:
+            default:
+                break;
+            }
+            if (plan.windows.empty())
+            {
+                // No window answered (or the host has no census): the PC's own choice of window, as before the window step.
+                _launchFromWizard(rootId, data, nullptr);
+                return;
+            }
+            if (plan.windows.size() == 1)
+            {
+                // One window: nothing to ask. Its tab opens right after the folder's newest tab when the window has one.
+                const WizardWindowChoice only = WizardWindowChoiceOf(plan.windows[0], true);
+                _launchFromWizard(rootId, data, &only);
+                return;
+            }
+            data.windows = BuildWizardWindowChoices(plan);
+            _postWizardStep(rootId, data, WizardWindowStepHtml(data.prompt, data.folder, data.modelLabel, data.windows));
+            LogNav(L"remote teams new post " + rootId + L" -> window step (" + std::to_wstring(plan.windows.size()) + L" windows)");
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the post gets no window step and no launch. It is said under the post when that still
+            // works, so the owner does not wait for a session that will not come.
+            LogSwallowedException(L"TeamsService::_wizardWindows");
+            try
+            {
+                _postToRoot(rootId, L"The new session could not be opened (hooks.log says why): write a new post to try again.", {});
+            }
+            catch (...)
+            {
+                LogSwallowedException(L"TeamsService::_wizardWindows (the answer)");
+            }
+        }
     }
 
     void TeamsService::_wizardStep(const InboundMessage& root)
@@ -8847,7 +9396,7 @@ namespace Agentmaster::Teams
         std::optional<Watched> watch;
         std::shared_ptr<GraphClient> http;
         TeamsConfig config;
-        int64_t readTo = 0;
+        int64_t seenMs = 0;
         bool ended = false;
         {
             std::lock_guard lk{ _mtx };
@@ -8867,10 +9416,8 @@ namespace Agentmaster::Teams
                 else
                 {
                     watch = *it;
-                    // The owner's replies are read once: those read before do not count again (nor, after a restart, any older
-                    // than the post itself).
                     const auto seen = _wizardRepliesMs.find(root.id);
-                    readTo = (std::max)(root.createdMs, seen == _wizardRepliesMs.end() ? int64_t{ 0 } : seen->second);
+                    seenMs = seen == _wizardRepliesMs.end() ? int64_t{ 0 } : seen->second;
                 }
             }
         }
@@ -8883,10 +9430,19 @@ namespace Agentmaster::Teams
         {
             return; // the step's answer has not come back yet (the watch needs its id), or the step ended (a pick, an expiry)
         }
-        const WizardData data = ParseWizardPayload(watch->payload);
-        // 1. The owner's number emoji on the step picks a listed folder.
+        WizardData data = ParseWizardPayload(watch->payload);
+        const std::wstring stepId = watch->messageId;
+        // The owner's replies are read once: not those an earlier step read (the watch keeps that mark across a restart),
+        // nor those this run read, nor any older than the post itself.
+        int64_t readTo = (std::max)((std::max)(root.createdMs, data.readToMs), seenMs);
+        const size_t choices = data.step == WizardStep::Model ? data.models.size() : (data.step == WizardStep::Window ? data.windows.size() : data.folders.size());
+        // 1. The owner's number emoji on the step names a listed choice. The pick is only FOUND here, and applied after the
+        //    replies were read (below): a period the owner typed just before the emoji arrives with the same poll, and the
+        //    pick must be kept for it.
+        std::optional<Reaction> picked; // the emoji that picks (the first one that names a listed choice)
+        size_t pickedIndex = 0; // the choice it names (0-based), when `picked` is set
         GraphResult stepRead;
-        if (!_readGet(*http, MessagePath(config.teamId, config.channelId, root.id, watch->messageId), L"new session step", stepRead))
+        if (!_readGet(*http, MessagePath(config.teamId, config.channelId, root.id, stepId), L"new session step", stepRead))
         {
             return; // no source can read now: the post's next change reads it again
         }
@@ -8896,12 +9452,12 @@ namespace Agentmaster::Teams
             std::vector<Reaction> acts;
             {
                 std::lock_guard lk{ _mtx };
-                const auto it = std::find_if(_state.watched.begin(), _state.watched.end(), [&watch](const Watched& x) { return x.messageId == watch->messageId; });
+                const auto it = std::find_if(_state.watched.begin(), _state.watched.end(), [&stepId](const Watched& x) { return x.messageId == stepId; });
                 if (it == _state.watched.end())
                 {
                     return; // ended meanwhile (an expiry)
                 }
-                acts = OwnerReactionsToAct(watch->messageId, DiffReactions(it->reactions, step.reactions), _owner.id, _state.ownReactions);
+                acts = OwnerReactionsToAct(stepId, DiffReactions(it->reactions, step.reactions), _owner.id, _state.ownReactions);
                 it->reactions = step.reactions;
                 _stateDirty = true;
                 if (!acts.empty())
@@ -8913,14 +9469,13 @@ namespace Agentmaster::Teams
             for (const Reaction& react : acts)
             {
                 const ReactionAction ra = ActionForReaction(MessageKind::Step, react.emoji);
-                if (ra.action != Action::Pick || ra.pick < 1 || static_cast<size_t>(ra.pick) > data.folders.size())
+                if (ra.action != Action::Pick || ra.pick < 1 || static_cast<size_t>(ra.pick) > choices)
                 {
                     continue; // a feeling, or a number the step did not list
                 }
-                _react(root.id, watch->messageId, react.emoji, false); // consumed: the step is free for another pick
-                // The owner's replies older than the pick are not prompts once the post is the session's thread.
-                _pickWizardFolder(root.id, watch->messageId, data, data.folders[static_cast<size_t>(ra.pick) - 1], (std::max)(readTo, react.atMs));
-                return;
+                picked = react;
+                pickedIndex = static_cast<size_t>(ra.pick) - 1;
+                break; // the first number decides: a step takes one pick
             }
         }
         else if (stepRead.httpStatus == 404)
@@ -8928,7 +9483,7 @@ namespace Agentmaster::Teams
             // The step is gone (the owner deleted it): its watch goes too, and with it the post's new session.
             {
                 std::lock_guard lk{ _mtx };
-                _state.watched.erase(std::remove_if(_state.watched.begin(), _state.watched.end(), [&watch](const Watched& x) { return x.messageId == watch->messageId; }),
+                _state.watched.erase(std::remove_if(_state.watched.begin(), _state.watched.end(), [&stepId](const Watched& x) { return x.messageId == stepId; }),
                                      _state.watched.end());
                 _stateDirty = true;
                 _wizardRepliesMs.erase(root.id);
@@ -8936,20 +9491,34 @@ namespace Agentmaster::Teams
             LogNav(L"remote teams new post " + root.id + L" -> its step was deleted: the step ends");
             return;
         }
-        // 2. Or the owner's reply that is one folder's full path.
-        GraphResult replies;
-        if (!_readGet(*http, RepliesPath(config.teamId, config.channelId, root.id) + L"?$top=" + std::to_wstring(kRepliesPerRead), L"new session replies", replies) ||
-            !replies.Ok())
-        {
-            return;
-        }
+        // 2. The owner's replies under the post: a period for the pick, a folder's full path, /model <id>, a window's name.
         std::vector<InboundMessage> fresh;
         {
-            std::lock_guard lk{ _mtx };
-            fresh = NewOwnerReplies(replies.body, _owner.id, _runOwnPosts, readTo, _config.foreignMarkers);
+            GraphResult replies;
+            const bool repliesRead =
+                _readGet(*http, RepliesPath(config.teamId, config.channelId, root.id) + L"?$top=" + std::to_wstring(kRepliesPerRead), L"new session replies", replies) && replies.Ok();
+            if (!repliesRead && !picked)
+            {
+                return; // nothing to act on: the post's next change reads them again
+            }
+            if (repliesRead)
+            {
+                std::lock_guard lk{ _mtx };
+                fresh = NewOwnerReplies(replies.body, _owner.id, _runOwnPosts, readTo, _config.foreignMarkers);
+            }
+            // An emoji's pick with no replies read is applied as it is: the step's reactions were noted as read above, so a
+            // return here would lose the pick for good. Only a period typed just before it is then not known.
         }
+        // A reply written AFTER the emoji is for the next step (a period there is for the next pick), so it stays unread
+        // here. A reaction for which Graph gave no time takes every reply of this read.
+        const int64_t pickedWhenMs = picked ? (picked->atMs > 0 ? picked->atMs : INT64_MAX) : 0;
+        bool keep = false; // the step goes on waiting with changed data (a period, a moved read mark): its watch keeps it
         for (const InboundMessage& m : fresh)
         {
+            if (picked && m.createdMs > pickedWhenMs)
+            {
+                break; // oldest first: every later reply was written after the pick too
+            }
             if (_isRecentOwnPost(root.id, m))
             {
                 continue; // Agentmaster's own, read before its answer journaled it (a belt: its sign says so too)
@@ -8957,53 +9526,202 @@ namespace Agentmaster::Teams
             {
                 std::lock_guard lk{ _mtx };
                 int64_t& seen = _wizardRepliesMs[root.id];
-                seen = (std::max)(seen, m.createdMs); // read once: words that name no folder are not read again
+                seen = (std::max)(seen, m.createdMs); // read once: words that are for no step are not read again
                 _lastOwnerActionMs = TeamsNowMs();
                 _threadActiveMs[root.id] = _lastOwnerActionMs;
             }
-            if (const auto folder = Msg::NewThreadTypedFolder(m.text))
+            readTo = (std::max)(readTo, m.createdMs);
+            if (data.readToMs < m.createdMs)
             {
-                _pickWizardFolder(root.id, watch->messageId, data, *folder, m.createdMs);
-                return;
+                data.readToMs = m.createdMs;
+                keep = true;
             }
+            if (const DefaultPeriod* period = ParseDefaultPeriod(m.text))
+            {
+                // D-C16: the pick that follows is kept as this step's default for that long. Said by the done emoji on
+                // the owner's own reply (no post: the step's text stays as it is).
+                data.periodMs = period->ms;
+                keep = true;
+                _react(root.id, m.id, kEmojiDone, true);
+                LogNav(L"remote teams new post " + root.id + L" -> the next pick of its " + WizardStepWord(data.step) + L" step is kept for " + std::wstring{ period->word });
+                continue;
+            }
+            if (picked)
+            {
+                continue; // the emoji takes the step: words written before it are for no step (they were read once, above)
+            }
+            if (data.step == WizardStep::Folder)
+            {
+                if (const auto folder = Msg::NewThreadTypedFolder(m.text))
+                {
+                    _pickWizardFolder(root.id, stepId, std::move(data), *folder, readTo);
+                    return;
+                }
+            }
+            else if (data.step == WizardStep::Model)
+            {
+                const WizardModelReply typed = ParseWizardModelReply(m.text);
+                if (typed.command && !typed.id.empty())
+                {
+                    _pickWizardModel(root.id, stepId, std::move(data), typed.id, typed.id, readTo);
+                    return;
+                }
+                if (typed.command && !typed.preset.empty())
+                {
+                    // A preset by its "@name" (one that the step's ten lines had no place for): only a preset that the
+                    // launch menu lists NOW is taken, and what launches is the menu's own target, never the typed text.
+                    if (const std::optional<WizardModelChoice> preset = WizardPresetInMenu(_launchMenu().entries, typed.preset))
+                    {
+                        _pickWizardModel(root.id, stepId, std::move(data), preset->target, preset->label, readTo);
+                        return;
+                    }
+                    _postToRoot(root.id, L"No preset <code>" + Msg::TgEscapeHtml(Msg::TgFirstLine(typed.preset, 60)) + L"</code> is in the launch menu: the step waits.", {});
+                }
+                else if (typed.command)
+                {
+                    // "/model" with no id, or one that cannot go onto claude's command line: why, and the step waits.
+                    _postToRoot(root.id, Msg::TgEscapeHtml(typed.problem), {});
+                }
+            }
+            else
+            {
+                bool ambiguous = false;
+                if (const std::optional<size_t> named = MatchWizardWindowReply(m.text, data.windows, ambiguous))
+                {
+                    const WizardWindowChoice choice = data.windows[*named]; // copied: `data` moves into the pick
+                    _pickWizardWindow(root.id, stepId, std::move(data), choice, readTo);
+                    return;
+                }
+                if (ambiguous)
+                {
+                    _postToRoot(root.id, L"Two windows carry that name: react with the window's number.", {});
+                }
+            }
+        }
+        if (picked)
+        {
+            _react(root.id, stepId, picked->emoji, false); // consumed: the owner's emoji leaves the step
+            // The owner's replies older than the pick are not prompts once the post is the session's thread.
+            const int64_t pickedAtMs = (std::max)(readTo, picked->atMs);
+            switch (data.step)
+            {
+            case WizardStep::Model:
+            {
+                const WizardModelChoice choice = data.models[pickedIndex]; // copied: `data` moves into the pick
+                _pickWizardModel(root.id, stepId, std::move(data), choice.target, choice.label, pickedAtMs);
+                break;
+            }
+            case WizardStep::Window:
+            {
+                const WizardWindowChoice choice = data.windows[pickedIndex];
+                _pickWizardWindow(root.id, stepId, std::move(data), choice, pickedAtMs);
+                break;
+            }
+            case WizardStep::Folder:
+            default:
+            {
+                const std::wstring folder = data.folders[pickedIndex];
+                _pickWizardFolder(root.id, stepId, std::move(data), folder, pickedAtMs);
+                break;
+            }
+            }
+            return;
+        }
+        if (keep)
+        {
+            _keepWizardData(stepId, data);
         }
     }
 
-    void TeamsService::_pickWizardFolder(const std::wstring& rootId, const std::wstring& stepId, const WizardData& data, const std::wstring& folder, int64_t readToMs)
+    void TeamsService::_keepWizardData(const std::wstring& stepId, const WizardData& data)
+    {
+        const std::wstring payload = WizardPayload(data);
+        std::lock_guard lk{ _mtx };
+        const auto it = std::find_if(_state.watched.begin(), _state.watched.end(), [&stepId](const Watched& x) { return x.messageId == stepId; });
+        if (it != _state.watched.end() && it->payload != payload)
+        {
+            it->payload = payload;
+            _stateDirty = true;
+        }
+    }
+
+    void TeamsService::_wizardTook(const std::wstring& rootId, const std::wstring& stepId, WizardData& data, const std::wstring& value, const std::wstring& label, int64_t readToMs)
+    {
+        const int64_t now = TeamsNowMs();
+        std::lock_guard lk{ _mtx };
+        // The step's watch ends: a second pick finds nothing (the post stays in _wizardRoots: its steps never start again).
+        _state.watched.erase(std::remove_if(_state.watched.begin(), _state.watched.end(), [&stepId](const Watched& x) { return x.messageId == stepId; }), _state.watched.end());
+        _stateDirty = true;
+        int64_t& seen = _wizardRepliesMs[rootId];
+        seen = (std::max)(seen, readToMs);
+        data.readToMs = (std::max)(data.readToMs, readToMs);
+        if (data.periodMs > 0 && SetNewSessionDefault(_state.newSessionDefaults, data.step, value, label, now, data.periodMs))
+        {
+            // D-C16: the owner asked for a period before this pick. From now on the step is not asked until it ends.
+            data.used.push_back(WizardDefaultUse{ data.step, DefaultOf(_state.newSessionDefaults, data.step).untilMs, true });
+        }
+        data.periodMs = 0; // spent: the next step's pick is kept only when its own step is asked for a period
+    }
+
+    void TeamsService::_pickWizardFolder(const std::wstring& rootId, const std::wstring& stepId, WizardData data, const std::wstring& folder, int64_t readToMs)
     {
         // A FRESH check (Telegram's §21.17.4): a listed folder can be gone since the list was made, and a typed one may never have
         // been there. A folder that is not there, or that did not answer, is said, and the step stays for another pick.
         const FolderProbeAnswer probe = SharedFolderProber().Probe(folder, Msg::kNewThreadPickProbeWaitMs, 0);
         const std::wstring shown = L"<code>" + Msg::TgEscapeHtml(folder) + L"</code>";
-        if (probe == FolderProbeAnswer::NotFolder)
+        if (probe != FolderProbeAnswer::Folder)
         {
-            _postToRoot(rootId, shown + L" is not a folder on the PC. React with another number, or reply with an existing folder's full path.", {});
-            LogNav(L"remote teams new post " + rootId + L" -> not a folder: " + folder);
+            // The step waits on. What it read (the typed path) is kept in its watch, so a restart does not read it again.
+            data.readToMs = (std::max)(data.readToMs, readToMs);
+            _keepWizardData(stepId, data);
+            if (probe == FolderProbeAnswer::NotFolder)
+            {
+                _postToRoot(rootId, shown + L" is not a folder on the PC. React with another number, or reply with an existing folder's full path.", {});
+                LogNav(L"remote teams new post " + rootId + L" -> not a folder: " + folder);
+            }
+            else
+            {
+                _postToRoot(rootId, Msg::NewThreadFolderNoAnswerText(shown), {});
+                LogNav(L"remote teams new post " + rootId + L" -> the folder did not answer: " + folder);
+            }
             return;
         }
-        if (probe == FolderProbeAnswer::NoAnswer)
-        {
-            _postToRoot(rootId, Msg::NewThreadFolderNoAnswerText(shown), {});
-            LogNav(L"remote teams new post " + rootId + L" -> the folder did not answer: " + folder);
-            return;
-        }
-        _launchFromWizard(rootId, stepId, data, folder, readToMs);
+        _wizardTook(rootId, stepId, data, folder, folder, readToMs);
+        data.folder = folder;
+        LogNav(L"remote teams new post " + rootId + L" -> folder picked");
+        _wizardEnterModel(rootId, std::move(data));
     }
 
-    void TeamsService::_launchFromWizard(const std::wstring& rootId, const std::wstring& stepId, const WizardData& data, const std::wstring& folder, int64_t readToMs)
+    void TeamsService::_pickWizardModel(const std::wstring& rootId, const std::wstring& stepId, WizardData data, const std::wstring& target, const std::wstring& label, int64_t readToMs)
+    {
+        // Kept as a default, the settings' model is the RULE "whatever the settings name": its label must not carry the
+        // name of the model the settings name today (kWizardSettingsModelDefaultLabel).
+        _wizardTook(rootId, stepId, data, target, target.empty() ? std::wstring{ kWizardSettingsModelDefaultLabel } : label, readToMs);
+        data.modelTarget = target;
+        data.modelLabel = label;
+        LogNav(L"remote teams new post " + rootId + L" -> model picked (" + (target.empty() ? std::wstring{ L"the settings' model" } : target) + L")");
+        _wizardEnterWindow(rootId, std::move(data));
+    }
+
+    void TeamsService::_pickWizardWindow(const std::wstring& rootId, const std::wstring& stepId, WizardData data, const WizardWindowChoice& choice, int64_t readToMs)
+    {
+        // Kept as a default: the step's first line keeps the RULE (worked out anew for each post), any other line the window.
+        _wizardTook(rootId, stepId, data, choice.rule ? std::wstring{} : choice.windowId, WizardWindowDefaultLabel(choice), readToMs);
+        LogNav(L"remote teams new post " + rootId + L" -> window picked");
+        _launchFromWizard(rootId, data, &choice);
+    }
+
+    void TeamsService::_launchFromWizard(const std::wstring& rootId, const WizardData& data, const WizardWindowChoice* window)
     {
         {
             // §15.6: the last gate before a window is asked to open a session whose first prompt is words written in Teams.
-            // A step that was asked while the mode still allowed them ends here: its watch goes, and the post hears why.
+            // A post whose steps were asked while the mode still allowed them ends here, and hears why.
             bool wordsAllowed = false;
             {
                 std::lock_guard lk{ _mtx };
                 wordsAllowed = _config.inbound == InboundMode::All;
                 if (!wordsAllowed)
                 {
-                    _state.watched.erase(std::remove_if(_state.watched.begin(), _state.watched.end(), [&stepId](const Watched& x) { return x.messageId == stepId; }),
-                                         _state.watched.end());
-                    _stateDirty = true;
                     _wizardRepliesMs.erase(rootId);
                 }
             }
@@ -9014,20 +9732,23 @@ namespace Agentmaster::Teams
                 return;
             }
         }
+        if (const std::wstring why = _startBlockedWhy(); !why.empty())
+        {
+            // §15.12: the PC can start no session now (PowerShell 7 went away while the steps were asked): its own reason.
+            _postToRoot(rootId, L"\x26A0 " + TeamsHtmlFromTelegramHtml(Msg::TgEscapeHtml(why)) + L"<br><i>Write a new post when that is fixed.</i>", {});
+            LogNav(L"remote teams new post " + rootId + L" -> not opened: the PC can start no session now");
+            return;
+        }
         const bool canLaunch = static_cast<bool>(_hooks.launchAnswered);
         LaunchAsk launch;
         launch.rootId = rootId;
         launch.sessionId = NewSessionId();
         launch.prompt = data.prompt;
         launch.webUrl = data.webUrl;
-        launch.folder = folder;
-        launch.readToMs = readToMs;
+        launch.folder = data.folder;
+        launch.readToMs = data.readToMs;
         {
             std::lock_guard lk{ _mtx };
-            // The step's watch ends: a second pick finds nothing (the post stays in _wizardRoots: it never starts again).
-            _state.watched.erase(std::remove_if(_state.watched.begin(), _state.watched.end(), [&stepId](const Watched& x) { return x.messageId == stepId; }),
-                                 _state.watched.end());
-            _stateDirty = true;
             _wizardRoots.insert(rootId);
             _wizardRepliesMs.erase(rootId);
             launch.runMs = _startedMs;
@@ -9042,13 +9763,29 @@ namespace Agentmaster::Teams
         {
             return; // _startWizard asked no step on such a host: not reached
         }
-        _postToRoot(rootId, L"<i>Opening a session in</i> <code>" + Msg::TgEscapeHtml(folder) + L"</code>\x2026", {});
+        // "Opening…": the folder, the model and the window, and each default in use with its end (§15.12).
+        std::vector<WizardDefaultNote> notes;
+        notes.reserve(data.used.size());
+        for (const WizardDefaultUse& use : data.used)
+        {
+            notes.push_back(WizardDefaultNote{ use.step, DateClockWord(use.untilMs), use.setNow });
+        }
+        _postToRoot(rootId, WizardOpeningHtml(data.folder, data.modelLabel, window ? window->name : std::wstring{}, notes), {});
         RemoteLaunchRequest req;
         req.kind = RemoteLaunchRequest::Kind::NewSession;
-        req.dir = folder;
+        req.dir = data.folder;
         req.title = Msg::NewThreadNameForMessage(data.prompt); // the tab's title: the post's first line, as Telegram names a thread
         req.newSessionId = launch.sessionId;
-        LogNav(L"remote teams new session " + ShortId(launch.sessionId) + L" dir=" + folder + L" -> asking a window");
+        req.model = data.modelTarget; // "" = the settings' model
+        if (window)
+        {
+            // The picked window only (a window that closed since the census takes no request: said below), and the new tab
+            // right after the folder's newest tab there.
+            req.windowId = window->windowId;
+            req.afterSessionId = window->afterSessionId;
+        }
+        LogNav(L"remote teams new session " + ShortId(launch.sessionId) + L" dir=" + data.folder + (data.modelTarget.empty() ? std::wstring{} : L" model=" + data.modelTarget) +
+               (window ? L" window=" + window->name : std::wstring{}) + L" -> asking a window");
         const std::weak_ptr<TeamsService> self = weak_from_this();
         bool asked = false;
         try
@@ -9073,7 +9810,10 @@ namespace Agentmaster::Teams
                 std::lock_guard lk{ _mtx };
                 _launching.erase(launch.sessionId);
             }
-            _postToRoot(rootId, L"No window could open the session: open Agentmaster at the PC, then write a new post.", {});
+            _postToRoot(rootId,
+                        window ? L"That window could not open the session (it may have closed): write a new post to try again." :
+                                 L"No window could open the session: open Agentmaster at the PC, then write a new post.",
+                        {});
             LogNav(L"remote teams new session " + ShortId(launch.sessionId) + L" -> no window took it");
         }
     }

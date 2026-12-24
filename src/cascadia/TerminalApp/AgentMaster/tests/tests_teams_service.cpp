@@ -121,6 +121,39 @@
 //      meanwhile takes its place, and one that follows a notice within moments comes without a second alert; the
 //      card's Enter asks the window for the RAW key by its own word, the answer says what the key met, a second press
 //      within 3 s goes nowhere, a window that wrote nothing gives the press back, and a parked tab takes none.
+//
+// What milestone M14 pins here (a new session's three steps and their defaults, the legend's commands, Search picks by
+// emoji — §15.12, the owner's D-C16). The test plays the PC's windows (the census, the answered launch, the PC's refusal
+// to start a session); a folder is a scratch folder that exists, typed by its path:
+//  38. a new post gets its FOLDER step; a typed folder that exists is taken and the MODEL step lists the settings' model,
+//      the menu's models and its preset; the model's number is consumed and the WINDOW step lists the default first
+//      (the window of the folder's newest tab) and then every window; the window's pick asks that window for a new
+//      session in that folder, with that model, right after that tab; the post becomes the session's thread and its
+//      words the first prompt; the typed folder is no prompt; a pick with no period sets no default; a tap on a step
+//      that ended launches nothing;
+//  39. a period ("7d", "1d", "3m") written before a pick keeps the pick as that step's default for that long and gets
+//      the done emoji; a period and the number emoji that follows it, read by ONE poll, still make the default; the
+//      window step's first line is kept as the RULE; the opening reply names each default the post made; the NEXT post
+//      is asked nothing — one poll takes the three defaults and asks a window — and its opening reply names each
+//      default it took; the defaults are part of the saved state;
+//  40. a default that names something gone ENDS and its step is asked: a folder that is not there, a preset the launch
+//      menu lost, a window that closed; a window the owner named takes the step while it is open; a PC that can start
+//      no session says why under the post, once, with no step — and again when that begins between the steps and the
+//      launch; a request no window takes, and a launch the window refused, are said under the post (which then is no
+//      thread); `teamsInbound` switched to "actions" before the launch holds the post's words at the last gate;
+//  41. `/model` with no id is told what to send, a bare word is not taken for a model, and the step's watch keeps how
+//      far the owner's replies were read — so after a RESTART the step still waits and reads none of them again;
+//      `/model <id>` takes a model the step did not list; a window's own name picks it; with one window, and with no
+//      window that answered, the window step is not asked; a deleted post's step ends;
+//  42. the owner's commands under the LEGEND, read from the page the lease read gives: one that is 11 minutes old is
+//      not run; `/defaults` lists the running defaults, once; `/defaults stop folder` ends one, a second stop says
+//      that none was set, `/defaults stop all` ends the rest; the usage, `/status`, `/help`, another command; words
+//      that are no command are left alone; with `teamsInbound` "actions" a command does nothing and is told so;
+//  43. a search answer that lists sessions is watched: the owner's number emoji names an open session, asks a window
+//      to resume a closed one, is told for a number the answer did not list, and is consumed each time while the
+//      answer stays watched; with "actions" the emoji still picks and a typed number does not; a newer answer is the
+//      watched one; after `/clear`, and after a restart, an emoji on the watched answer is told "not the newest one"
+//      and its watch ends.
 
 #include "m5_tests.h"
 
@@ -2757,6 +2790,803 @@ namespace
         Peer::Drain(*rig.service);
         CHECK(window->size() == asksBefore + 3 && rig.channel->RepliesHolding(rig.root, L"is not running") == 1, "teams enter: a parked tab takes no key, and no window is asked");
     }
+
+    // ===== M14: a new session's three steps and their defaults, the legend's commands, Search picks by emoji (TEAMS_CHANNEL.md §15.12) =====
+
+    /// <summary>The second session of the steps' tests: it works in the folder the owner picks, in the named window.</summary>
+    const std::wstring kOther = L"22222222-aaaa-bbbb-cccc-000000000002";
+    /// <summary>A session that no tab hosts: the Search tests resume it.</summary>
+    const std::wstring kClosed = L"33333333-aaaa-bbbb-cccc-000000000003";
+
+    /// <summary>
+    /// The windows of the PC for the steps' tests (the harness has none): what the census answers, every launch request
+    /// that reached a window, and how a window answers one. The service's hooks hold it by a shared pointer, so it
+    /// outlives the rig.
+    /// </summary>
+    struct WindowsStandIn
+    {
+        /// <summary>The fleet a window's new tab is made in (the rig's registry; set once the rig exists).</summary>
+        std::shared_ptr<SessionRegistry> registry;
+        /// <summary>The windows' strips, as the census answers them.</summary>
+        std::vector<WindowCensus> census;
+        /// <summary>How often the census was asked.</summary>
+        int censusAsked{ 0 };
+        /// <summary>Every launch request that reached the windows, in order (also the ones no window took).</summary>
+        std::vector<RemoteLaunchRequest> asked;
+        /// <summary>A window takes a request (false = the engine found no window for it: no answer follows).</summary>
+        bool takes{ true };
+        /// <summary>How the window that took a request answers it.</summary>
+        RemoteLaunchResult result{ RemoteLaunchResult::Opened };
+        /// <summary>The PC's words for a refusal (RemoteLaunchOutcome::detail).</summary>
+        std::wstring detail;
+        /// <summary>Why the PC can start no session now ("" = it can): what ServiceHooks::startBlocked answers.</summary>
+        std::wstring blockedWhy;
+    };
+
+    /// <summary>The window-hosted seams a steps' test gives its service: the census, the answered launch, the PC's refusal.</summary>
+    /// <param name="windows">The stand-in (held by the hooks).</param>
+    /// <returns>The hooks.</returns>
+    /// <exception cref="std::bad_alloc">If a hook cannot be stored.</exception>
+    Msg::ServiceHooks WindowHooks(const std::shared_ptr<WindowsStandIn>& windows)
+    {
+        Msg::ServiceHooks hooks;
+        hooks.launchAnswered = [windows](const RemoteLaunchRequest& req, RemoteLaunchReply reply) {
+            windows->asked.push_back(req);
+            if (!windows->takes)
+            {
+                return false; // no window took the request: no answer follows
+            }
+            RemoteLaunchOutcome outcome;
+            outcome.result = windows->result;
+            outcome.windowId = req.windowId;
+            if (windows->result == RemoteLaunchResult::Opened)
+            {
+                // The window's new tab: a live session under the id the request names (a new session's own id, or the
+                // session that is resumed), in the request's folder — in the registry before the answer, as in the app.
+                SessionInfo s = MakeSession(req.newSessionId.empty() ? req.sessionId : req.newSessionId, SessionState::Idle);
+                s.live = true;
+                s.started = true;
+                s.workingDir = req.dir;
+                if (!req.title.empty())
+                {
+                    s.title = req.title;
+                }
+                windows->registry->Upsert(s);
+                outcome.sessionId = s.id;
+            }
+            else
+            {
+                outcome.detail = windows->detail;
+            }
+            reply(outcome); // exactly once, here before the ask returns (RemoteLaunch.h allows it)
+            return true;
+        };
+        hooks.windowCensus = [windows](uint32_t) {
+            ++windows->censusAsked;
+            return windows->census;
+        };
+        hooks.startBlocked = [windows]() { return windows->blockedWhy; };
+        return hooks;
+    }
+
+    /// <summary>
+    /// A rig whose PC has windows (the stand-in): a new post's steps run to a launch. The window step asks the census on
+    /// the caller's thread (a test has no thread to wait for).
+    /// </summary>
+    /// <param name="windows">The stand-in.</param>
+    /// <returns>The rig.</returns>
+    /// <exception cref="std::bad_alloc">If a part cannot be allocated.</exception>
+    Rig StepsRig(const std::shared_ptr<WindowsStandIn>& windows)
+    {
+        Rig rig{ 0, WindowHooks(windows) };
+        windows->registry = rig.registry;
+        Peer::SetCensusOnCaller(*rig.service, true);
+        return rig;
+    }
+
+    /// <summary>One window of the stand-in's census.</summary>
+    /// <param name="windowId">The window's record id.</param>
+    /// <param name="name">The name the owner gave it ("" = unnamed).</param>
+    /// <param name="lastActive">The window the owner used last.</param>
+    /// <param name="tabs">Its tabs in strip order: {the session a tab hosts, the tab's title}.</param>
+    /// <returns>The window.</returns>
+    /// <exception cref="std::bad_alloc">If the window cannot be allocated.</exception>
+    WindowCensus CensusWindow(const std::wstring& windowId, const std::wstring& name, bool lastActive, const std::vector<std::pair<std::wstring, std::wstring>>& tabs)
+    {
+        WindowCensus w;
+        w.windowId = windowId;
+        w.name = name;
+        w.lastActive = lastActive;
+        uint32_t index = 0;
+        for (const auto& tab : tabs)
+        {
+            WindowTabInfo t;
+            t.index = index++;
+            t.sessionId = tab.first;
+            t.title = tab.second;
+            w.tabs.push_back(std::move(t));
+        }
+        return w;
+    }
+
+    /// <summary>The launch menu the model step reads in these tests: two models, and a preset when asked.</summary>
+    /// <param name="withPreset">The menu lists the preset "@local".</param>
+    /// <returns>The menu.</returns>
+    /// <exception cref="std::bad_alloc">If the menu cannot be allocated.</exception>
+    Msg::LaunchMenuInfo StepsMenu(bool withPreset)
+    {
+        Msg::LaunchMenuInfo info;
+        info.entries = { { L"Opus 5.5", L"claude-opus-5-5" }, { L"Sonnet 5.5", L"claude-sonnet-5-5" } };
+        if (withPreset)
+        {
+            info.entries.emplace_back(L"Local", L"@local");
+        }
+        return info;
+    }
+
+    /// <summary>
+    /// The PC of the steps' tests: a second session that works in a folder, two windows — "window 1" with the rig's
+    /// session, and "Research" with that second session, so the folder's newest tab is in Research — the launch menu
+    /// with its preset, and "claude-opus-5-5" as the settings' model.
+    /// </summary>
+    /// <param name="rig">The rig (made by StepsRig).</param>
+    /// <param name="windows">The stand-in.</param>
+    /// <param name="folder">The folder the second session works in (the one the owner picks).</param>
+    /// <exception cref="std::bad_alloc">If a part cannot be allocated.</exception>
+    void SetUpTwoWindows(Rig& rig, WindowsStandIn& windows, const std::wstring& folder)
+    {
+        SessionInfo other = MakeSession(kOther, SessionState::Idle);
+        other.live = true;
+        other.started = true;
+        other.workingDir = folder;
+        other.title = L"importer";
+        rig.registry->Upsert(other);
+        windows.census = { CensusWindow(L"{w1}", L"", true, { { kSession, L"the first tab" } }), CensusWindow(L"{w2}", L"Research", false, { { kOther, L"importer" } }) };
+        rig.service->SetLaunchMenuSource([](const std::wstring&) { return StepsMenu(true); });
+        Peer::SetLaunchSettings(*rig.service, L"", L"claude-opus-5-5");
+    }
+
+    /// <summary>A message's HTML as it was sent ("" when the channel has no such message).</summary>
+    /// <param name="rig">The rig.</param>
+    /// <param name="messageId">The message.</param>
+    /// <returns>The HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the copy cannot be allocated.</exception>
+    std::wstring HtmlOf(const Rig& rig, const std::wstring& messageId)
+    {
+        const auto post = rig.channel->Get(messageId);
+        return post ? post->html : std::wstring{};
+    }
+
+    /// <summary>The owner types a reply under a post, in the Teams client; then one poll, and every write it queued.</summary>
+    /// <param name="rig">The rig.</param>
+    /// <param name="post">The post.</param>
+    /// <param name="words">The reply's words (plain: they are put in a paragraph).</param>
+    /// <returns>The reply's id.</returns>
+    /// <exception cref="std::bad_alloc">If the reply cannot be stored.</exception>
+    std::wstring TypeUnder(Rig& rig, const std::wstring& post, const std::wstring& words)
+    {
+        const std::wstring reply = rig.channel->UserReplies(post, kOwner, L"<p>" + words + L"</p>");
+        rig.PollAndSend();
+        return reply;
+    }
+
+    /// <summary>
+    /// The owner sets a number emoji on the reply under a post that holds some words (a step); then one poll, and every
+    /// write it queued.
+    /// </summary>
+    /// <param name="rig">The rig.</param>
+    /// <param name="post">The post.</param>
+    /// <param name="words">Words of the reply (a step's question).</param>
+    /// <param name="number">The number, 1 to 10.</param>
+    /// <returns>The reply's id ("" when no reply holds the words: no emoji was set).</returns>
+    /// <exception cref="std::bad_alloc">If the reaction cannot be stored.</exception>
+    std::wstring TapOn(Rig& rig, const std::wstring& post, std::wstring_view words, int number)
+    {
+        const std::wstring step = rig.ReplyHolding(post, words);
+        if (!step.empty())
+        {
+            rig.channel->UserReacts(step, kOwner, T::KeycapEmoji(number));
+        }
+        rig.PollAndSend();
+        return step;
+    }
+
+    /// <summary>The steps of a new session that wait under one post (their watches), as the state has them.</summary>
+    /// <param name="service">The service.</param>
+    /// <param name="post">The post.</param>
+    /// <returns>The watches' data, in the state's order.</returns>
+    /// <exception cref="std::bad_alloc">If the list cannot be allocated.</exception>
+    std::vector<T::WizardData> StepsWaiting(T::TeamsService& service, const std::wstring& post)
+    {
+        std::vector<T::WizardData> steps;
+        const T::ChannelState state = Peer::State(service);
+        for (const T::Watched& w : state.watched)
+        {
+            if (w.kind == T::MessageKind::Step && w.rootId == post && !T::IsSearchAnswerPayload(w.payload))
+            {
+                steps.push_back(T::ParseWizardPayload(w.payload));
+            }
+        }
+        return steps;
+    }
+
+    /// <summary>The search answers the service watches for the owner's number emoji.</summary>
+    /// <param name="service">The service.</param>
+    /// <returns>The answers' ids, in the state's order.</returns>
+    /// <exception cref="std::bad_alloc">If the list cannot be allocated.</exception>
+    std::vector<std::wstring> WatchedSearchAnswers(T::TeamsService& service)
+    {
+        std::vector<std::wstring> answers;
+        const T::ChannelState state = Peer::State(service);
+        for (const T::Watched& w : state.watched)
+        {
+            if (w.kind == T::MessageKind::Step && T::IsSearchAnswerPayload(w.payload))
+            {
+                answers.push_back(w.messageId);
+            }
+        }
+        return answers;
+    }
+
+    /// <summary>The texts of the prompts from Teams in one session's queue, in the queue's order.</summary>
+    /// <param name="registry">The fleet.</param>
+    /// <param name="sessionId">The session.</param>
+    /// <returns>The texts (empty for a session the fleet does not know).</returns>
+    /// <exception cref="std::bad_alloc">If the list cannot be allocated.</exception>
+    std::vector<std::wstring> TeamsPromptsOf(const std::shared_ptr<SessionRegistry>& registry, const std::wstring& sessionId)
+    {
+        std::vector<std::wstring> texts;
+        if (const auto s = registry->Get(sessionId))
+        {
+            for (const QueuedPrompt& q : s->queue)
+            {
+                if (q.remoteSource.rfind(L"teams:", 0) == 0)
+                {
+                    texts.push_back(q.text);
+                }
+            }
+        }
+        return texts;
+    }
+
+    /// <summary>38. A new post is opened in THREE steps: the folder, the model, the window (TEAMS_CHANNEL.md §15.12, D-C16).</summary>
+    void TestNewSessionThreeSteps()
+    {
+        const std::wstring::size_type npos = std::wstring::npos;
+        const std::wstring folder = ScratchFolder(L"m14_steps");
+        {
+            const auto windows = std::make_shared<WindowsStandIn>();
+            Rig rig = StepsRig(windows);
+            SetUpTwoWindows(rig, *windows, folder);
+
+            // The post: its folder step, and nothing asked of a window yet.
+            const std::wstring post = rig.channel->UserPosts(kOwner, L"<p>build the importer</p>");
+            rig.PollAndSend();
+            const std::wstring folderStep = rig.ReplyHolding(post, L"Which folder?");
+            CHECK(!folderStep.empty() && HtmlOf(rig, folderStep).find(L"reply 1d, 7d, 14d, 1m or 3m first") != npos && StepsWaiting(*rig.service, post).size() == 1 &&
+                      windows->asked.empty() && windows->censusAsked == 0,
+                  "teams steps: a new post gets its folder step, which says how a pick is kept as the default");
+
+            // The folder, typed (the harness has no folder that is sure to be listed): the model step follows.
+            TypeUnder(rig, post, folder);
+            const std::wstring modelStep = rig.ReplyHolding(post, L"Which model?");
+            const std::wstring modelHtml = HtmlOf(rig, modelStep);
+            CHECK(!modelStep.empty() && modelHtml.find(T::KeycapEmoji(1) + L" Default (claude-opus-5-5)") != npos && modelHtml.find(T::KeycapEmoji(3) + L" Sonnet 5.5") != npos &&
+                      modelHtml.find(T::KeycapEmoji(4) + L" preset Local") != npos,
+                  "teams steps: a typed folder that exists is taken, and the model step lists the settings' model, the menu's models and its preset");
+            const std::vector<T::WizardData> atModel = StepsWaiting(*rig.service, post);
+            CHECK(atModel.size() == 1 && atModel[0].step == T::WizardStep::Model && atModel[0].folder == folder && atModel[0].models.size() == 4 && atModel[0].prompt == L"build the importer",
+                  "teams steps: one step waits at a time, and its watch carries what the post took so far");
+
+            // The model, by its number: the emoji is consumed, the windows are asked, the window step follows.
+            TapOn(rig, post, L"Which model?", 3);
+            const std::wstring windowStep = rig.ReplyHolding(post, L"Which window?");
+            const std::wstring windowHtml = HtmlOf(rig, windowStep);
+            CHECK(!rig.OwnerEmojiOn(modelStep, T::KeycapEmoji(3)) && windows->censusAsked == 1 && !windowStep.empty(), "teams steps: the model's number is consumed, and the windows are asked once");
+            CHECK(windowHtml.find(T::KeycapEmoji(1) + L" The default: Research (window 2)") != npos && windowHtml.find(L"the newest tab in") != npos &&
+                      windowHtml.find(T::KeycapEmoji(2) + L" window 1") != npos && windowHtml.find(T::KeycapEmoji(3) + L" Research (window 2)") != npos &&
+                      windowHtml.find(L"Sonnet 5.5") != npos,
+                  "teams steps: the window step names the model taken and lists the default first (the window of the folder's newest tab), then every window");
+            CHECK(windows->asked.empty(), "teams steps: nothing is launched before the last step");
+
+            // The window: the launch is asked of that window, right after the folder's newest tab, with the model.
+            TapOn(rig, post, L"Which window?", 1);
+            CHECK(windows->asked.size() == 1, "teams steps: the window's pick asks a window for the session, once");
+            if (windows->asked.size() == 1)
+            {
+                const RemoteLaunchRequest req = windows->asked[0]; // a copy: a later request would move the list
+                CHECK(req.kind == RemoteLaunchRequest::Kind::NewSession && req.dir == folder && req.model == L"claude-sonnet-5-5" && req.windowId == L"{w2}" &&
+                          req.afterSessionId == kOther && !req.newSessionId.empty(),
+                      "teams steps: the request names the folder, the model, the window and the tab the new one opens after");
+                const std::wstring opening = HtmlOf(rig, rig.ReplyHolding(post, L"Opening a session in"));
+                // "your default": the words of a default's line (the folder's own path may hold any word).
+                CHECK(opening.find(L"Sonnet 5.5 \u00B7 Research (window 2)") != npos && opening.find(L"your default") == npos && opening.find(L"/defaults") == npos,
+                      "teams steps: the opening reply names the model and the window, and no default (none is in use)");
+                Peer::SettleLaunchAnswers(*rig.service, T::TeamsNowMs());
+                Peer::Drain(*rig.service);
+                const T::ChannelState bound = Peer::State(*rig.service);
+                const auto thread = bound.threads.find(req.newSessionId);
+                CHECK(thread != bound.threads.end() && thread->second.rootId == post && thread->second.firstPrompt == L"build the importer",
+                      "teams steps: the post becomes the new session's thread, with its words kept as the first prompt");
+                const std::vector<std::wstring> prompts = TeamsPromptsOf(rig.registry, req.newSessionId);
+                CHECK(prompts.size() == 1 && prompts[0] == L"build the importer", "teams steps: and its words are the session's first prompt");
+                CHECK(bound.newSessionDefaults.folder.untilMs == 0 && bound.newSessionDefaults.model.untilMs == 0 && bound.newSessionDefaults.window.untilMs == 0,
+                      "teams steps: a pick with no period before it sets no default");
+                // The thread's own read takes none of the step's replies for a prompt, and a late tap does nothing.
+                rig.PollAndSend();
+                TapOn(rig, post, L"Which window?", 2);
+                CHECK(TeamsPromptsOf(rig.registry, req.newSessionId).size() == 1 && windows->asked.size() == 1 && StepsWaiting(*rig.service, post).empty(),
+                      "teams steps: the typed folder is no prompt of the new session, and a second tap on a step that ended launches nothing");
+            }
+        }
+        RemoveScratchFolder(folder);
+    }
+
+    /// <summary>39. A period before a pick keeps the pick as its step's default, and a default takes its step (TEAMS_CHANNEL.md §15.12, D-C16).</summary>
+    void TestNewSessionDefaults()
+    {
+        const std::wstring::size_type npos = std::wstring::npos;
+        const int64_t day = 24LL * 3'600'000;
+        const std::wstring folder = ScratchFolder(L"m14_defaults");
+        {
+            const auto windows = std::make_shared<WindowsStandIn>();
+            Rig rig = StepsRig(windows);
+            SetUpTwoWindows(rig, *windows, folder);
+
+            // The folder step: "7d", then the folder (two replies that one poll reads, oldest first).
+            const std::wstring post = rig.channel->UserPosts(kOwner, L"<p>build the importer</p>");
+            rig.PollAndSend();
+            const int64_t before = T::TeamsNowMs();
+            const std::wstring week = rig.channel->UserReplies(post, kOwner, L"<p>7d</p>");
+            TypeUnder(rig, post, folder);
+            const int64_t after = T::TeamsNowMs();
+            const T::NewSessionDefault folderDefault = Peer::State(*rig.service).newSessionDefaults.folder;
+            CHECK(folderDefault.value == folder && folderDefault.untilMs >= before + 7 * day && folderDefault.untilMs <= after + 7 * day,
+                  "teams defaults: a period written before the pick keeps the pick as that step's default for that long");
+            CHECK(rig.OwnerEmojiOn(week, T::kEmojiDone) && rig.channel->RepliesHolding(post, L"Which model?") == 1,
+                  "teams defaults: the period is acknowledged by the done emoji on the owner's reply, with no post of its own");
+
+            // The model step: "1d" and the number emoji, both before the next poll. The emoji is found first and applied
+            // after the replies were read, so the period still counts.
+            rig.channel->UserReplies(post, kOwner, L"<p>1d</p>");
+            TapOn(rig, post, L"Which model?", 2);
+            const T::NewSessionDefault modelDefault = Peer::State(*rig.service).newSessionDefaults.model;
+            CHECK(modelDefault.value == L"claude-opus-5-5" && modelDefault.label == L"Opus 5.5" && modelDefault.untilMs >= before + day && modelDefault.untilMs <= T::TeamsNowMs() + day,
+                  "teams defaults: a period and the emoji that follows it, read by one poll, still make the default");
+
+            // The window step: "3m", then the first line — the RULE is kept, not the window it names today.
+            rig.channel->UserReplies(post, kOwner, L"<p>3m</p>");
+            TapOn(rig, post, L"Which window?", 1);
+            const T::NewSessionDefault windowDefault = Peer::State(*rig.service).newSessionDefaults.window;
+            CHECK(windowDefault.value.empty() && windowDefault.untilMs >= before + 90 * day && windowDefault.label == L"the window of the folder's newest open tab",
+                  "teams defaults: the window step's first line is kept as the rule (the window of the folder's newest tab), for the longest period");
+            const std::wstring opening = HtmlOf(rig, rig.ReplyHolding(post, L"Opening a session in"));
+            CHECK(opening.find(L"Folder: kept as your default until ") != npos && opening.find(L"Model: kept as your default until ") != npos &&
+                      opening.find(L"Window: kept as your default until ") != npos && opening.find(L"/defaults") != npos,
+                  "teams defaults: the opening reply names each default this post made, and where they are shown and ended");
+            CHECK(windows->asked.size() == 1, "teams defaults: (the first post's session is asked for)");
+            Peer::SettleLaunchAnswers(*rig.service, T::TeamsNowMs());
+            Peer::Drain(*rig.service);
+
+            // The next post: no step is asked. One poll takes the three defaults and asks a window.
+            const std::wstring next = rig.channel->UserPosts(kOwner, L"<p>ship the exporter</p>");
+            rig.PollAndSend();
+            CHECK(rig.channel->RepliesHolding(next, L"Which") == 0 && rig.channel->Replies(next).size() == 1 && StepsWaiting(*rig.service, next).empty(),
+                  "teams defaults: while the three defaults run, a new post is asked nothing");
+            const std::wstring nextOpening = HtmlOf(rig, rig.ReplyHolding(next, L"Opening a session in"));
+            CHECK(nextOpening.find(L"Folder: your default, until ") != npos && nextOpening.find(L"Model: your default, until ") != npos &&
+                      nextOpening.find(L"Window: your default, until ") != npos && nextOpening.find(L"Opus 5.5 \u00B7 Research (window 2)") != npos,
+                  "teams defaults: its opening reply names each default it took, with its end");
+            CHECK(windows->asked.size() == 2, "teams defaults: and a window is asked for its session");
+            if (windows->asked.size() == 2)
+            {
+                const RemoteLaunchRequest req = windows->asked[1]; // a copy: a later request would move the list
+                CHECK(req.dir == folder && req.model == L"claude-opus-5-5" && req.windowId == L"{w2}" && req.afterSessionId == kOther,
+                      "teams defaults: the request carries the default folder, the default model, and the window the rule names for this post");
+                Peer::SettleLaunchAnswers(*rig.service, T::TeamsNowMs());
+                Peer::Drain(*rig.service);
+                const std::vector<std::wstring> prompts = TeamsPromptsOf(rig.registry, req.newSessionId);
+                CHECK(prompts.size() == 1 && prompts[0] == L"ship the exporter" && Peer::State(*rig.service).threads.count(req.newSessionId) == 1,
+                      "teams defaults: the post is the session's thread, and its words the first prompt");
+            }
+            // The defaults are in the state as it is saved: a restart keeps them.
+            const auto saved = T::ChannelStateFromJson(T::ChannelStateToJson(Peer::State(*rig.service)));
+            CHECK(saved && saved->newSessionDefaults.folder.value == folder && saved->newSessionDefaults.model.value == L"claude-opus-5-5" && saved->newSessionDefaults.window.untilMs != 0,
+                  "teams defaults: the defaults are part of the saved state");
+        }
+        RemoveScratchFolder(folder);
+    }
+
+    /// <summary>40. A default that names something gone ENDS, and the PC's refusals are said under the post (TEAMS_CHANNEL.md §15.12).</summary>
+    void TestNewSessionDefaultsEndAndRefusals()
+    {
+        const int64_t day = 24LL * 3'600'000;
+        const std::wstring folder = ScratchFolder(L"m14_gone");
+        {
+            const auto windows = std::make_shared<WindowsStandIn>();
+            Rig rig = StepsRig(windows);
+            SetUpTwoWindows(rig, *windows, folder);
+            const int64_t now = T::TeamsNowMs();
+            const std::wstring gone = folder + L"\\no-such-folder";
+
+            // Three defaults, each naming something that is not there: a folder that is gone, a preset the menu lost,
+            // a window that closed.
+            Peer::EditState(*rig.service, [&](T::ChannelState& st) {
+                T::SetNewSessionDefault(st.newSessionDefaults, T::WizardStep::Folder, gone, gone, now, 7 * day);
+                T::SetNewSessionDefault(st.newSessionDefaults, T::WizardStep::Model, L"@local", L"preset Local", now, 7 * day);
+                T::SetNewSessionDefault(st.newSessionDefaults, T::WizardStep::Window, L"{closed}", L"Old window", now, 7 * day);
+            });
+            rig.service->SetLaunchMenuSource([](const std::wstring&) { return StepsMenu(false); });
+            const std::wstring post = rig.channel->UserPosts(kOwner, L"<p>build the importer</p>");
+            rig.PollAndSend();
+            CHECK(rig.channel->RepliesHolding(post, L"is not there any more: its default ended") == 1 && rig.channel->RepliesHolding(post, L"Which folder?") == 1 &&
+                      Peer::State(*rig.service).newSessionDefaults.folder.untilMs == 0,
+                  "teams defaults: a default folder that is gone ends, is said, and the folder step is asked");
+            TypeUnder(rig, post, folder);
+            CHECK(rig.channel->RepliesHolding(post, L"is no longer in the launch menu: its default ended") == 1 && rig.channel->RepliesHolding(post, L"Which model?") == 1 &&
+                      Peer::State(*rig.service).newSessionDefaults.model.untilMs == 0,
+                  "teams defaults: a default preset that the launch menu lost ends, is said, and the model step is asked");
+            TapOn(rig, post, L"Which model?", 1);
+            CHECK(rig.channel->RepliesHolding(post, L"is not open any more: its default ended") == 1 && rig.channel->RepliesHolding(post, L"Which window?") == 1 &&
+                      Peer::State(*rig.service).newSessionDefaults.window.untilMs == 0 && windows->asked.empty(),
+                  "teams defaults: a default window that closed ends, is said, and the window step is asked");
+
+            // A window the owner NAMED is that window while it is open (the new tab goes to the strip's end there: that
+            // window has no tab of the folder), and the settings' model is kept as a RULE. Both take their steps.
+            Peer::EditState(*rig.service, [&](T::ChannelState& st) {
+                T::SetNewSessionDefault(st.newSessionDefaults, T::WizardStep::Window, L"{w1}", L"window 1", now, 7 * day);
+                T::SetNewSessionDefault(st.newSessionDefaults, T::WizardStep::Model, L"", std::wstring{ T::kWizardSettingsModelDefaultLabel }, now, 7 * day);
+            });
+            const std::wstring named = rig.channel->UserPosts(kOwner, L"<p>ship the exporter</p>");
+            rig.PollAndSend();
+            TypeUnder(rig, named, folder);
+            CHECK(windows->asked.size() == 1 && rig.channel->RepliesHolding(named, L"Which model?") == 0 && rig.channel->RepliesHolding(named, L"Which window?") == 0,
+                  "teams defaults: a default window that is open, and the settings' model as a default, take their steps");
+            if (windows->asked.size() == 1)
+            {
+                CHECK(windows->asked[0].windowId == L"{w1}" && windows->asked[0].afterSessionId.empty() && windows->asked[0].model.empty(),
+                      "teams defaults: the request names that window; the settings' model is no model id");
+                CHECK(HtmlOf(rig, rig.ReplyHolding(named, L"Opening a session in")).find(L"Default (claude-opus-5-5) \u00B7 window 1") != std::wstring::npos,
+                      "teams defaults: the opening reply names the model that the settings name today");
+            }
+            Peer::SettleLaunchAnswers(*rig.service, T::TeamsNowMs());
+            Peer::Drain(*rig.service);
+
+            // The PC can start no session: said under the post with the PC's own reason, once, and no step is asked.
+            windows->blockedWhy = L"PowerShell 7 is not installed on this PC.";
+            const std::wstring blocked = rig.channel->UserPosts(kOwner, L"<p>rename the module</p>");
+            rig.PollAndSend();
+            rig.PollAndSend();
+            CHECK(rig.channel->RepliesHolding(blocked, L"PowerShell 7 is not installed on this PC.") == 1 && rig.channel->Replies(blocked).size() == 1 &&
+                      rig.channel->RepliesHolding(blocked, L"Write a new post when that is fixed") == 1 && Peer::State(*rig.service).doneRoots.count(blocked) == 1,
+                  "teams steps: a PC that can start no session says why under the post, once, and asks no step");
+
+            // The same refusal when it comes between the steps and the launch (the model and the window are taken by
+            // their defaults, so the typed folder is the last pick before the launch).
+            windows->blockedWhy.clear();
+            const std::wstring late = rig.channel->UserPosts(kOwner, L"<p>tidy the tests</p>");
+            rig.PollAndSend();
+            windows->blockedWhy = L"PowerShell 7 is not installed on this PC.";
+            TypeUnder(rig, late, folder);
+            CHECK(rig.channel->RepliesHolding(late, L"PowerShell 7 is not installed on this PC.") == 1 && windows->asked.size() == 1,
+                  "teams steps: a PC that stopped starting sessions while the steps were asked refuses at the launch");
+            windows->blockedWhy.clear();
+
+            // No window takes the request (the picked window closed since the census).
+            windows->takes = false;
+            const std::wstring untaken = rig.channel->UserPosts(kOwner, L"<p>update the docs</p>");
+            rig.PollAndSend();
+            TypeUnder(rig, untaken, folder);
+            CHECK(windows->asked.size() == 2 && rig.channel->RepliesHolding(untaken, L"That window could not open the session") == 1,
+                  "teams steps: a request that no window takes is said under the post");
+            windows->takes = true;
+
+            // The window answers that the launch failed: its words go under the post, and the post is no thread.
+            windows->result = RemoteLaunchResult::Failed;
+            windows->detail = L"the tab could not be made";
+            const std::wstring failed = rig.channel->UserPosts(kOwner, L"<p>profile the start</p>");
+            rig.PollAndSend();
+            TypeUnder(rig, failed, folder);
+            Peer::SettleLaunchAnswers(*rig.service, T::TeamsNowMs());
+            Peer::Drain(*rig.service);
+            CHECK(windows->asked.size() == 3 && rig.channel->RepliesHolding(failed, L"The new session did not start.") == 1, "teams steps: a launch that the window refused is said under the post");
+            if (windows->asked.size() == 3)
+            {
+                CHECK(Peer::State(*rig.service).threads.count(windows->asked[2].newSessionId) == 0, "teams steps: and the post is no session's thread");
+            }
+            windows->result = RemoteLaunchResult::Opened;
+
+            // Words from Teams switched off between the steps and the launch: the last gate holds the post's words.
+            // (The model's default is ended first, so the model step is asked and its emoji is the last pick.)
+            Peer::EditState(*rig.service, [](T::ChannelState& st) { T::StopNewSessionDefault(st.newSessionDefaults, T::WizardStep::Model); });
+            const std::wstring gated = rig.channel->UserPosts(kOwner, L"<p>write the changelog</p>");
+            rig.PollAndSend();
+            TypeUnder(rig, gated, folder);
+            Peer::SetChannelRules(*rig.service, false, T::InboundMode::Actions);
+            TapOn(rig, gated, L"Which model?", 1);
+            CHECK(windows->asked.size() == 3 && rig.channel->RepliesHolding(gated, L"Sessions are not opened from Teams") == 1,
+                  "teams steps: with words from Teams switched off before the launch, no window is asked, and the post hears why");
+        }
+        RemoveScratchFolder(folder);
+    }
+
+    /// <summary>41. A typed model, a window's name, a restart in the middle, one window, no window (TEAMS_CHANNEL.md §15.12).</summary>
+    void TestNewSessionTypedPicks()
+    {
+        const std::wstring::size_type npos = std::wstring::npos;
+        const std::wstring folder = ScratchFolder(L"m14_typed");
+        {
+            const auto windows = std::make_shared<WindowsStandIn>();
+            Rig rig = StepsRig(windows);
+            SetUpTwoWindows(rig, *windows, folder);
+            const std::wstring post = rig.channel->UserPosts(kOwner, L"<p>build the importer</p>");
+            rig.PollAndSend();
+            TypeUnder(rig, post, folder);
+
+            // The model step: "/model" with no id is told why; a bare word is not taken for a model.
+            const std::wstring bare = TypeUnder(rig, post, L"/model");
+            CHECK(rig.channel->RepliesHolding(post, L"Send a model id") == 1 && rig.channel->RepliesHolding(post, L"Which window?") == 0,
+                  "teams steps: /model with no id says what to send, and the step waits");
+            const size_t repliesBefore = rig.channel->Replies(post).size();
+            TypeUnder(rig, post, L"sonnet");
+            CHECK(rig.channel->Replies(post).size() == repliesBefore + 1 && rig.channel->RepliesHolding(post, L"Which window?") == 0,
+                  "teams steps: a bare word under the model step is not taken for a model (only /model <id> is)");
+            const std::vector<T::WizardData> waiting = StepsWaiting(*rig.service, post);
+            const auto bareReply = rig.channel->Get(bare);
+            CHECK(waiting.size() == 1 && bareReply && waiting[0].readToMs > bareReply->createdMs, "teams steps: the step's watch keeps how far the owner's replies were read");
+
+            // A restart in the middle: the step is known from its watch, and no reply is read a second time.
+            rig.Restart();
+            rig.PollAndSend();
+            CHECK(rig.channel->RepliesHolding(post, L"Send a model id") == 1 && StepsWaiting(*rig.service, post).size() == 1,
+                  "teams steps: after a restart the step still waits, and the replies it read are not read again");
+            TypeUnder(rig, post, L"/model claude-haiku-5-5");
+            const std::wstring windowStep = rig.ReplyHolding(post, L"Which window?");
+            CHECK(!windowStep.empty() && HtmlOf(rig, windowStep).find(L"claude-haiku-5-5") != npos, "teams steps: /model <id> takes a model that the step did not list");
+
+            // The window, by its own name (in any case).
+            TypeUnder(rig, post, L"research");
+            CHECK(windows->asked.size() == 1, "teams steps: a window's name typed under the window step picks it");
+            if (windows->asked.size() == 1)
+            {
+                CHECK(windows->asked[0].model == L"claude-haiku-5-5" && windows->asked[0].windowId == L"{w2}" && windows->asked[0].afterSessionId == kOther && windows->asked[0].dir == folder,
+                      "teams steps: the request carries the typed model and the named window");
+            }
+            Peer::SettleLaunchAnswers(*rig.service, T::TeamsNowMs());
+            Peer::Drain(*rig.service);
+
+            // A preset is typed by its "@name": one the launch menu does not list is told, one it lists is taken — as
+            // the MENU spells it. And with one window nothing is asked: the tab is asked for there.
+            windows->census = { CensusWindow(L"{w1}", L"", true, { { kSession, L"the first tab" } }) };
+            const std::wstring single = rig.channel->UserPosts(kOwner, L"<p>ship the exporter</p>");
+            rig.PollAndSend();
+            TypeUnder(rig, single, folder);
+            TypeUnder(rig, single, L"/model @nope");
+            CHECK(rig.channel->RepliesHolding(single, L"No preset @nope is in the launch menu") == 1 && windows->asked.size() == 1 && StepsWaiting(*rig.service, single).size() == 1,
+                  "teams steps: a typed preset that the launch menu does not list is told, and the step waits");
+            TypeUnder(rig, single, L"/model @LOCAL");
+            CHECK(windows->asked.size() == 2 && rig.channel->RepliesHolding(single, L"Which window?") == 0, "teams steps: with one window the window step is not asked");
+            if (windows->asked.size() == 2)
+            {
+                CHECK(windows->asked[1].windowId == L"{w1}" && windows->asked[1].model == L"@local",
+                      "teams steps: the session is asked for in that window, with the preset as the launch menu spells it");
+                CHECK(HtmlOf(rig, rig.ReplyHolding(single, L"Opening a session in")).find(L"preset Local") != npos, "teams steps: and the opening reply names the preset by the menu's name");
+            }
+            Peer::SettleLaunchAnswers(*rig.service, T::TeamsNowMs());
+            Peer::Drain(*rig.service);
+
+            // No window answered the census: the PC's own choice of window, as before the window step.
+            windows->census.clear();
+            const std::wstring none = rig.channel->UserPosts(kOwner, L"<p>rename the module</p>");
+            rig.PollAndSend();
+            TypeUnder(rig, none, folder);
+            TapOn(rig, none, L"Which model?", 2);
+            CHECK(windows->asked.size() == 3 && rig.channel->RepliesHolding(none, L"Which window?") == 0, "teams steps: with no window that answered the window step is not asked either");
+            if (windows->asked.size() == 3)
+            {
+                CHECK(windows->asked[2].windowId.empty() && windows->asked[2].afterSessionId.empty() && windows->asked[2].model == L"claude-opus-5-5",
+                      "teams steps: the request names no window (the PC's own choice), and the model picked");
+            }
+            Peer::SettleLaunchAnswers(*rig.service, T::TeamsNowMs());
+            Peer::Drain(*rig.service);
+
+            // A post the owner deletes while its step waits: the step ends with it.
+            const std::wstring deleted = rig.channel->UserPosts(kOwner, L"<p>an idea I dropped</p>");
+            rig.PollAndSend();
+            CHECK(StepsWaiting(*rig.service, deleted).size() == 1, "teams steps: (the post's folder step waits)");
+            rig.channel->UserDeletes(deleted);
+            rig.PollAndSend();
+            CHECK(StepsWaiting(*rig.service, deleted).empty() && windows->asked.size() == 3, "teams steps: a deleted post's step ends, and nothing is opened for it");
+        }
+        RemoveScratchFolder(folder);
+    }
+
+    /// <summary>42. The owner's commands under the LEGEND: /defaults, /defaults stop, /status, /help (TEAMS_CHANNEL.md §15.12).</summary>
+    void TestLegendCommands()
+    {
+        const int64_t day = 24LL * 3'600'000;
+        Rig rig;
+        const std::wstring legend = rig.channel->UserPosts(kOwner, L"\u2699\uFE0F <b>the legend</b>");
+        const int64_t now = T::TeamsNowMs();
+        Peer::EditState(*rig.service, [&](T::ChannelState& st) {
+            st.legendId = legend;
+            T::SetNewSessionDefault(st.newSessionDefaults, T::WizardStep::Folder, L"C:\\src\\app", L"C:\\src\\app", now, 7 * day);
+            T::SetNewSessionDefault(st.newSessionDefaults, T::WizardStep::Model, L"claude-opus-5-5", L"Opus 5.5", now, day);
+        });
+
+        // A command that was written 11 minutes ago, by Graph's clock, is not run now. It is read once.
+        rig.channel->UserReplies(legend, kOwner, L"<p>/defaults stop all</p>", rig.channel->Clock() - 11 * 60'000);
+        rig.PollAndSend();
+        const T::ChannelState afterOld = Peer::State(*rig.service);
+        CHECK(afterOld.newSessionDefaults.folder.untilMs != 0 && afterOld.newSessionDefaults.model.untilMs != 0 && afterOld.legendReadToMs > 0 &&
+                  rig.channel->RepliesHolding(legend, L"Ended.") == 0,
+              "teams legend: a command that is 11 minutes old ends no default; it is read once");
+
+        // /defaults: the running defaults, answered once.
+        rig.channel->UserReplies(legend, kOwner, L"<p>/defaults</p>");
+        rig.PollAndSend();
+        CHECK(rig.channel->RepliesHolding(legend, L"Folder: C:\\src\\app until ") == 1 && rig.channel->RepliesHolding(legend, L"Model: Opus 5.5 until ") == 1,
+              "teams legend: /defaults under the legend lists the running defaults and their ends");
+        rig.PollAndSend();
+        CHECK(rig.channel->RepliesHolding(legend, L"Folder: C:\\src\\app until ") == 1, "teams legend: a command is answered once");
+
+        // /defaults stop: one step, the same step again, then all.
+        rig.channel->UserReplies(legend, kOwner, L"<p>/defaults stop folder</p>");
+        rig.PollAndSend();
+        const T::ChannelState afterStop = Peer::State(*rig.service);
+        CHECK(afterStop.newSessionDefaults.folder.untilMs == 0 && afterStop.newSessionDefaults.model.untilMs != 0 && rig.channel->RepliesHolding(legend, L"Ended.") == 1,
+              "teams legend: /defaults stop folder ends that default and leaves the others");
+        rig.channel->UserReplies(legend, kOwner, L"<p>/defaults stop folder</p>");
+        rig.PollAndSend();
+        CHECK(rig.channel->RepliesHolding(legend, L"No such default was set.") == 1, "teams legend: a second stop says that none was set");
+        rig.channel->UserReplies(legend, kOwner, L"<p>/Defaults Stop All</p>");
+        rig.PollAndSend();
+        CHECK(Peer::State(*rig.service).newSessionDefaults.model.untilMs == 0 && rig.channel->RepliesHolding(legend, L"Ended.") == 2 &&
+                  rig.channel->RepliesHolding(legend, L"None runs") == 1,
+              "teams legend: /defaults stop all ends the rest, and the report then says that every step is asked");
+
+        // The usage, the status, the help, another command.
+        rig.channel->UserReplies(legend, kOwner, L"<p>/defaults please</p>");
+        rig.PollAndSend();
+        rig.channel->UserReplies(legend, kOwner, L"<p>/status</p>");
+        rig.PollAndSend();
+        rig.channel->UserReplies(legend, kOwner, L"<p>/help</p>");
+        rig.PollAndSend();
+        rig.channel->UserReplies(legend, kOwner, L"<p>/retitle the importer</p>");
+        rig.PollAndSend();
+        CHECK(rig.channel->RepliesHolding(legend, L"Usage: /defaults") == 1 && rig.channel->RepliesHolding(legend, L"\U0001F4CA") == 1 &&
+                  rig.channel->RepliesHolding(legend, L"/retitle does nothing under the legend") == 1,
+              "teams legend: /defaults with other words gets the usage, /status the connector's status, another command its own answer");
+        CHECK(rig.channel->RepliesHolding(legend, L"Under the legend") == 2, "teams legend: /help lists the commands, and so does the answer to another command");
+
+        // Words that are no command are the owner's own note.
+        const size_t repliesBefore = rig.channel->Replies(legend).size();
+        rig.channel->UserReplies(legend, kOwner, L"<p>a note to myself</p>");
+        rig.PollAndSend();
+        CHECK(rig.channel->Replies(legend).size() == repliesBefore + 1, "teams legend: words under the legend that are no command are left alone");
+
+        // With words from Teams switched off, a command is answered with one line and does nothing.
+        Peer::EditState(*rig.service, [&](T::ChannelState& st) { T::SetNewSessionDefault(st.newSessionDefaults, T::WizardStep::Window, L"", L"the rule", now, day); });
+        Peer::SetChannelRules(*rig.service, false, T::InboundMode::Actions);
+        rig.channel->UserReplies(legend, kOwner, L"<p>/defaults stop all</p>");
+        rig.PollAndSend();
+        CHECK(Peer::State(*rig.service).newSessionDefaults.window.untilMs != 0 && rig.channel->RepliesHolding(legend, L"Commands from Teams are switched off") == 1,
+              "teams legend: with words from Teams switched off a command does nothing, and is told so");
+        CHECK(rig.PromptsFromTeams().empty(), "teams legend: nothing written under the legend reached a session");
+    }
+
+    /// <summary>43. A number emoji on the newest search answer picks that session (TEAMS_CHANNEL.md §15.12).</summary>
+    void TestSearchPicksByEmoji()
+    {
+        const std::wstring::size_type npos = std::wstring::npos;
+        const auto windows = std::make_shared<WindowsStandIn>();
+        Rig rig = StepsRig(windows);
+        // Words typed in the Search thread are read only when they were written in this run, by Graph's clock. The
+        // stand-in's clock moves a second at every write, far faster than the PC's, so the run is said to be an hour old.
+        Peer::SetStartedMs(*rig.service, T::TeamsNowMs() - 3'600'000);
+        const std::wstring search = rig.channel->UserPosts(kOwner, L"\u2699\uFE0F <b>Search</b>");
+        Peer::EditState(*rig.service, [&search](T::ChannelState& st) { st.searchId = search; });
+        rig.PollAndSend();
+
+        // An answer that lists an open session and a closed one: it is watched for the owner's number emoji.
+        Msg::SearchRow openRow;
+        openRow.sessionId = kSession;
+        openRow.title = L"the session";
+        openRow.dir = L"K:\\x";
+        openRow.prompts = 3;
+        Msg::SearchRow closedRow;
+        closedRow.sessionId = kClosed;
+        closedRow.title = L"closed one";
+        closedRow.dir = L"C:\\src\\closed";
+        Msg::SearchBridgeEvent first;
+        first.kind = Msg::SearchBridgeEvent::Kind::Answer;
+        first.text = L"Two fit.";
+        first.rows = { openRow, closedRow };
+        Peer::SearchEvent(*rig.service, first);
+        Peer::Drain(*rig.service);
+        const std::wstring answer1 = rig.ReplyHolding(search, L"Two fit.");
+        CHECK(!answer1.empty() && WatchedSearchAnswers(*rig.service) == std::vector<std::wstring>{ answer1 } && Peer::SearchRows(*rig.service) == 2 &&
+                  HtmlOf(rig, answer1).find(L"react with its number") != npos,
+              "teams search: an answer that lists sessions is watched for the owner's number emoji, and says so");
+
+        // 1: the open session is named. The emoji is consumed and the answer stays watched.
+        rig.channel->UserReacts(answer1, kOwner, T::KeycapEmoji(1));
+        rig.PollAndSend();
+        CHECK(rig.channel->RepliesHolding(search, L"is open in a tab") == 1 && !rig.OwnerEmojiOn(answer1, T::KeycapEmoji(1)) &&
+                  WatchedSearchAnswers(*rig.service) == std::vector<std::wstring>{ answer1 },
+              "teams search: a number emoji picks that session; the emoji is consumed and the answer takes further picks");
+
+        // 2: the closed session is resumed into a tab.
+        rig.channel->UserReacts(answer1, kOwner, T::KeycapEmoji(2));
+        rig.PollAndSend();
+        CHECK(windows->asked.size() == 1 && rig.channel->RepliesHolding(search, L"Resuming") == 1, "teams search: a closed session's number asks a window to resume it");
+        if (windows->asked.size() == 1)
+        {
+            CHECK(windows->asked[0].kind == RemoteLaunchRequest::Kind::Resume && windows->asked[0].sessionId == kClosed && windows->asked[0].dir == L"C:\\src\\closed",
+                  "teams search: the request is a resume of that session in its folder");
+        }
+        Peer::SettleLaunchAnswers(*rig.service, T::TeamsNowMs());
+        Peer::Drain(*rig.service);
+        CHECK(rig.channel->RepliesHolding(search, L"Resumed") == 1, "teams search: and the Search thread hears that it opened");
+
+        // A number the answer did not list is told; a feeling is left alone.
+        rig.channel->UserReacts(answer1, kOwner, T::KeycapEmoji(3));
+        rig.PollAndSend();
+        CHECK(rig.channel->RepliesHolding(search, L"No session 3 in the last answer") == 1, "teams search: a number the answer did not list is told");
+        const size_t repliesBefore = rig.channel->Replies(search).size();
+        rig.channel->UserReacts(answer1, kOwner, L"\U0001F44D");
+        rig.PollAndSend();
+        CHECK(rig.channel->Replies(search).size() == repliesBefore && rig.OwnerEmojiOn(answer1, L"\U0001F44D"), "teams search: an emoji that is no number is left on the answer");
+
+        // With emoji actions only, an emoji still picks; a typed number is words, and is refused.
+        Peer::SetChannelRules(*rig.service, false, T::InboundMode::Actions);
+        rig.channel->UserReacts(answer1, kOwner, T::KeycapEmoji(1));
+        rig.channel->UserReplies(search, kOwner, L"<p>2</p>");
+        rig.PollAndSend();
+        CHECK(rig.channel->RepliesHolding(search, L"is open in a tab") == 2 && rig.channel->RepliesHolding(search, L"Requests from Teams are switched off") == 1 &&
+                  windows->asked.size() == 1,
+              "teams search: with emoji actions only, the emoji still picks and the typed number does not");
+        Peer::SetChannelRules(*rig.service, false, T::InboundMode::All);
+
+        // A newer answer: it is the watched one, and an emoji on the answer before it picks nothing.
+        Msg::SearchBridgeEvent second;
+        second.kind = Msg::SearchBridgeEvent::Kind::Answer;
+        second.text = L"One fits.";
+        second.rows = { openRow };
+        Peer::SearchEvent(*rig.service, second);
+        Peer::Drain(*rig.service);
+        const std::wstring answer2 = rig.ReplyHolding(search, L"One fits.");
+        CHECK(!answer2.empty() && WatchedSearchAnswers(*rig.service) == std::vector<std::wstring>{ answer2 } && Peer::SearchRows(*rig.service) == 1,
+              "teams search: a newer answer is the watched one (the older answer's rows are gone)");
+        const size_t beforeOld = rig.channel->Replies(search).size();
+        rig.channel->UserReacts(answer1, kOwner, T::KeycapEmoji(2));
+        rig.PollAndSend();
+        CHECK(rig.channel->Replies(search).size() == beforeOld && rig.OwnerEmojiOn(answer1, T::KeycapEmoji(2)) && windows->asked.size() == 1,
+              "teams search: an emoji on an answer that a newer one replaced picks nothing");
+
+        // /clear: no answer's rows are known. An emoji on the watched answer is told so, once, and its watch ends.
+        rig.channel->UserReplies(search, kOwner, L"<p>/clear</p>");
+        rig.PollAndSend();
+        CHECK(rig.channel->RepliesHolding(search, L"The search conversation starts over") == 1 && Peer::SearchRows(*rig.service) == 0, "teams search: /clear forgets the last answer's rows");
+        rig.channel->UserReacts(answer2, kOwner, T::KeycapEmoji(1));
+        rig.PollAndSend();
+        CHECK(rig.channel->RepliesHolding(search, L"not the newest one") == 1 && !rig.OwnerEmojiOn(answer2, T::KeycapEmoji(1)) && WatchedSearchAnswers(*rig.service).empty() &&
+                  rig.channel->RepliesHolding(search, L"is open in a tab") == 2,
+              "teams search: an emoji on an answer whose rows are gone is told so, and picks nothing");
+
+        // After a restart the rows of an earlier run's answer are gone too.
+        Msg::SearchBridgeEvent third = second;
+        third.text = L"Still one.";
+        Peer::SearchEvent(*rig.service, third);
+        Peer::Drain(*rig.service);
+        const std::wstring answer3 = rig.ReplyHolding(search, L"Still one.");
+        CHECK(!answer3.empty() && WatchedSearchAnswers(*rig.service) == std::vector<std::wstring>{ answer3 }, "teams search: (the third answer is watched)");
+        rig.Restart();
+        rig.channel->UserReacts(answer3, kOwner, T::KeycapEmoji(1));
+        rig.PollAndSend();
+        CHECK(rig.channel->RepliesHolding(search, L"not the newest one") == 2 && WatchedSearchAnswers(*rig.service).empty() && rig.channel->RepliesHolding(search, L"is open in a tab") == 2,
+              "teams search: after a restart an emoji on an earlier run's answer is told so, and its watch ends");
+    }
 }
 
 void TestTeamsService()
@@ -2800,4 +3630,10 @@ void TestTeamsService()
     TestQuestionFirstAnswerWins();
     TestQuestionAndTheTranscript();
     TestApprovalNoticeAndRawEnter();
+    TestNewSessionThreeSteps();
+    TestNewSessionDefaults();
+    TestNewSessionDefaultsEndAndRefusals();
+    TestNewSessionTypedPicks();
+    TestLegendCommands();
+    TestSearchPicksByEmoji();
 }
