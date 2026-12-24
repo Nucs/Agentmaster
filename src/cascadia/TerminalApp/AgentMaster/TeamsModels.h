@@ -62,6 +62,7 @@
 #include "MessagingCardEdits.h" // DecideCardEdit, CardContextWorthAnEdit: which card edits are worth a call (section 17; the Telegram bot's own rules, called, not copied)
 #include "MessagingModels.h" // StateGlyph, StateLabel, TopicDisplayName, TgTitleColorSquare, TgEscapeHtml, CardButtonFacts
 #include "MessagingNewThreadWizard.h" // the model step's list, the window step's plan, a typed model id (section 21; the Telegram wizard's own rules, called, not copied)
+#include "MessagingQueueTickets.h" // DecideQueuedEdit: an edit of a waiting reply is read like a typed reply (section 18; the Telegram bot's own rule, called, not copied)
 #include "SessionModels.h"
 #include "Sha256.h" // Sha256Hex: an install's id in the channel (section 25)
 
@@ -748,6 +749,12 @@ namespace Agentmaster::Teams
     inline constexpr std::wstring_view kEmojiNo = L"❌"; // ❌ a question's cancel, a queued prompt's unqueue, a backlog's drop
     inline constexpr std::wstring_view kEmojiNew = L"➕"; // ➕ the legend: start a new session
     inline constexpr std::wstring_view kEmojiKeycapTen = L"\U0001F51F"; // 🔟 the tenth option (1️⃣–9️⃣ are built by KeycapEmoji)
+    // TEAMS_CHANNEL.md 15.9, 15.12 (M15). Agentmaster never SETS these: it reads the owner's and removes them in the form it read.
+    inline constexpr std::wstring_view kEmojiSendNow = L"\u26A1"; // the owner's waiting reply: send it now (/steer's path)
+    inline constexpr std::wstring_view kEmojiMoveFirst = L"\u23EB"; // the owner's waiting reply: move it first in the queue
+    inline constexpr std::wstring_view kEmojiStart = L"\u25B6\uFE0F"; // a conversation hold's notice: start the tab anyway
+    inline constexpr std::wstring_view kEmojiRestartNow = L"\U0001F501"; // a card with an automatic restart planned: run it now
+    inline constexpr std::wstring_view kEmojiStopRestart = L"\u270B"; // a card with an automatic restart planned: stop it
 
     // Agentmaster's own STATUS reactions on the owner's prompts (§6.1). None of them is an action on any kind of message, so
     // a status reaction that reads as the owner's (Agentmaster writes as the owner) can never run an action.
@@ -930,7 +937,7 @@ namespace Agentmaster::Teams
         Question,
         /// <summary>A confirm request ("Restart …? React ✅ within 60 s"): takes ✅ and ❌.</summary>
         Confirm,
-        /// <summary>The owner's prompt while it waits in the queue: takes ❌ (unqueue).</summary>
+        /// <summary>The owner's prompt while it waits in the queue: takes ❌ (unqueue), ⚡ (send it now) and ⏫ (move it first).</summary>
         QueuedPrompt,
         /// <summary>The legend post: takes ➕ (a new session).</summary>
         Legend,
@@ -943,6 +950,11 @@ namespace Agentmaster::Teams
         /// fork). Persisted as "fork".
         /// </summary>
         ForkChoice,
+        /// <summary>
+        /// The notice that a session's tab waits at the conversation hold's gate (OBSERVER.md 22; TEAMS_CHANNEL.md 15.12):
+        /// takes ▶️ (start the tab anyway). Persisted as "hold". Added LAST before Other: no code keeps a kind by its number.
+        /// </summary>
+        Hold,
         /// <summary>Anything else: takes nothing.</summary>
         Other
     };
@@ -977,7 +989,17 @@ namespace Agentmaster::Teams
         /// <summary>❌: no, cancel, drop, unqueue.</summary>
         No,
         /// <summary>➕: start a new session.</summary>
-        NewSession
+        NewSession,
+        /// <summary>⚡ on the owner's waiting reply: send its prompt now (TEAMS_CHANNEL.md 15.9).</summary>
+        SendNow,
+        /// <summary>⏫ on the owner's waiting reply: move its prompt first in the queue.</summary>
+        MoveFirst,
+        /// <summary>▶️ on a conversation hold's notice: start the tab anyway (TEAMS_CHANNEL.md 15.12).</summary>
+        Start,
+        /// <summary>🔁 on a card: run the planned automatic restart now.</summary>
+        RestartNow,
+        /// <summary>✋ on a card: stop the automatic restart of the session's error.</summary>
+        StopRestart
     };
 
     /// <summary>The action of one reaction, with the option number of a pick.</summary>
@@ -1042,6 +1064,14 @@ namespace Agentmaster::Teams
             {
                 r.action = Action::Restart;
             }
+            else if (is(kEmojiRestartNow))
+            {
+                r.action = Action::RestartNow;
+            }
+            else if (is(kEmojiStopRestart))
+            {
+                r.action = Action::StopRestart;
+            }
             break;
         case MessageKind::Question:
         case MessageKind::Step:
@@ -1074,6 +1104,20 @@ namespace Agentmaster::Teams
             if (is(kEmojiNo))
             {
                 r.action = Action::No;
+            }
+            else if (is(kEmojiSendNow))
+            {
+                r.action = Action::SendNow;
+            }
+            else if (is(kEmojiMoveFirst))
+            {
+                r.action = Action::MoveFirst;
+            }
+            break;
+        case MessageKind::Hold:
+            if (is(kEmojiStart))
+            {
+                r.action = Action::Start;
             }
             break;
         case MessageKind::Legend:
@@ -1146,6 +1190,16 @@ namespace Agentmaster::Teams
             return L"no";
         case Action::NewSession:
             return L"newsession";
+        case Action::SendNow:
+            return L"sendnow";
+        case Action::MoveFirst:
+            return L"movefirst";
+        case Action::Start:
+            return L"start";
+        case Action::RestartNow:
+            return L"restartnow";
+        case Action::StopRestart:
+            return L"stoprestart";
         case Action::None:
         default:
             return L"none";
@@ -1182,10 +1236,15 @@ namespace Agentmaster::Teams
             { L"", kEmojiPark, L"park the tab (asks first during a turn)" },
             { L"", kEmojiWake, L"wake a parked tab" },
             { L"", kEmojiRestart, L"restart (always asks first)" },
+            { L"", kEmojiRestartNow, L"while the card shows a planned automatic restart: run it now" },
+            { L"", kEmojiStopRestart, L"while the card shows a planned automatic restart: stop it (the error is yours)" },
             { L"a question", L"1\uFE0F\u20E3 … \U0001F51F", L"pick that option (several for a multi-pick)" },
             { L"", L"✅ / ❌", L"send the answers / cancel the question; a reply with words is your own answer" },
             { L"a confirm request", kEmojiYes, L"yes, within 60 s" },
-            { L"your queued prompt", kEmojiNo, L"take it out of the queue" },
+            { L"your queued prompt", kEmojiNo, L"take it out of the queue (so does deleting the reply; an edit changes its words)" },
+            { L"", kEmojiSendNow, L"send it now, into a running turn too" },
+            { L"", kEmojiMoveFirst, L"move it first in the queue" },
+            { L"a notice that a tab waits", kEmojiStart, L"start that tab anyway" },
             { L"this post", kEmojiNew, L"start a new session" },
             { L"a step under your new post", L"1\uFE0F\u20E3 … \U0001F51F", L"pick that folder, model or window (reply 1d, 7d, 14d, 1m or 3m first to keep the pick as that step's default)" },
             { L"a search answer", L"1\uFE0F\u20E3 … \U0001F51F", L"open that session" },
@@ -2476,6 +2535,11 @@ namespace Agentmaster::Teams
         int64_t createdMs{ 0 };
         /// <summary>When it last changed, a reaction included (Unix ms).</summary>
         int64_t modifiedMs{ 0 };
+        /// <summary>
+        /// When its author last EDITED its words (Graph's lastEditedDateTime, Unix ms; 0 = never edited). A reaction does not
+        /// move it, so it tells an edit from every other change (TEAMS_CHANNEL.md 15.9: a waiting reply that was edited).
+        /// </summary>
+        int64_t editedMs{ 0 };
         /// <summary>It was deleted (deletedDateTime set).</summary>
         bool deleted{ false };
         /// <summary>Its reactions.</summary>
@@ -2496,6 +2560,7 @@ namespace Agentmaster::Teams
         x.webUrl = m.StrAt(L"webUrl");
         x.createdMs = ParseGraphTimeMs(m.StrAt(L"createdDateTime"));
         x.modifiedMs = ParseGraphTimeMs(m.StrAt(L"lastModifiedDateTime"));
+        x.editedMs = ParseGraphTimeMs(m.StrAt(L"lastEditedDateTime")); // null for a message that was never edited: 0
         if (const json::Value* del = m.Find(L"deletedDateTime"))
         {
             x.deleted = del->type == json::Value::Type::Str && !del->str.empty();
@@ -3252,6 +3317,8 @@ namespace Agentmaster::Teams
             return L"step";
         case MessageKind::ForkChoice:
             return L"fork";
+        case MessageKind::Hold:
+            return L"hold";
         case MessageKind::Other:
         default:
             return L"other";
@@ -3264,7 +3331,7 @@ namespace Agentmaster::Teams
     inline MessageKind MessageKindFromWord(std::wstring_view w) noexcept
     {
         for (const MessageKind k : { MessageKind::SessionCard, MessageKind::Question, MessageKind::Confirm, MessageKind::QueuedPrompt,
-                                     MessageKind::Legend, MessageKind::Backlog, MessageKind::Step, MessageKind::ForkChoice })
+                                     MessageKind::Legend, MessageKind::Backlog, MessageKind::Step, MessageKind::ForkChoice, MessageKind::Hold })
         {
             if (w == MessageKindWord(k))
             {
@@ -6053,6 +6120,8 @@ namespace Agentmaster::Teams
                L"<code>/interrupt</code>: one Esc (stops the running turn)<br>"
                L"<code>/deactivate</code>: park the tab<br>"
                L"<code>/status</code>: Claude Code's status, account and plan usage<br>"
+               L"<code>/queue</code>: what waits in the queue (on a waiting reply of yours: \u274C takes it out, \u26A1 sends it now, \u23EB moves it first; "
+               L"an edit changes its words, deleting it takes it out)<br>"
                L"<code>/screen</code>: the terminal's screen as a picture<br>"
                L"<code>/allscreen [level] [diffs] [last]</code>: the whole conversation as pictures (drawn from the transcript)<br>"
                L"<code>/forksession [model]</code>: fork the session into a new tab (it may ask interrupted or uninterrupted first)<br>"
@@ -6061,6 +6130,215 @@ namespace Agentmaster::Teams
                L"The card's emoji do the same (the legend post lists them).<br>"
                L"<b>In the channel</b>: a NEW post opens a session in a folder you pick; its words are the first prompt.";
     }
+
+    // ----- A reply that waits in the queue (TEAMS_CHANNEL.md §15.9; M15) -----
+    //
+    // The owner's reply is a prompt that waits until its session is ready. While it waits, the owner can change their
+    // mind in the Teams client: edit the reply (the prompt takes the new words), delete it (the prompt leaves the queue),
+    // or set an emoji on it (❌ take it out, ⚡ send it now, ⏫ move it first). The reply is looked at when its thread is
+    // read, and once more right before the prompt is sent (the scheduler's check).
+
+    /// <summary>What a look at the owner's reply changes for the prompt that still waits (DecideWaitingReply).</summary>
+    enum class WaitingReplyVerdict
+    {
+        /// <summary>Nothing: the reply stands as it was queued.</summary>
+        Keep,
+        /// <summary>The owner edited it: the prompt takes the new words (WaitingReplyDecision::text).</summary>
+        Replace,
+        /// <summary>The owner edited it into something that cannot wait in a queue (a command): the prompt keeps its words, and the owner hears why.</summary>
+        Refuse,
+        /// <summary>The owner deleted it: the prompt leaves the queue.</summary>
+        Remove
+    };
+
+    /// <summary>A look at a waiting reply, as DecideWaitingReply read it.</summary>
+    struct WaitingReplyDecision
+    {
+        /// <summary>What changes.</summary>
+        WaitingReplyVerdict verdict{ WaitingReplyVerdict::Keep };
+        /// <summary>Replace: the words as they go to the session (an edit into "/cc /x" gives "/x").</summary>
+        std::wstring text;
+        /// <summary>Refuse: why, as Teams HTML.</summary>
+        std::wstring refusalHtml;
+    };
+
+    /// <summary>
+    /// Reads the owner's reply again while its prompt waits. A deleted reply takes the prompt out. A reply that Graph marks
+    /// as EDITED (lastEditedDateTime) is read like a typed reply — the Telegram bot's own rule (Msg::DecideQueuedEdit): new
+    /// words replace the prompt's; an edit into a command that would be refused when typed, or into one of Agentmaster's
+    /// own commands, is refused and the prompt keeps its words. A reply that was never edited is kept whatever its body
+    /// reads as now: only the edit mark makes a change of words an edit.
+    /// </summary>
+    /// <param name="promptText">The prompt's words as they wait in the queue.</param>
+    /// <param name="reply">The owner's reply as Graph has it now.</param>
+    /// <returns>The decision.</returns>
+    /// <exception cref="std::bad_alloc">If the words or the reason cannot be allocated.</exception>
+    inline WaitingReplyDecision DecideWaitingReply(std::wstring_view promptText, const InboundMessage& reply)
+    {
+        WaitingReplyDecision d;
+        if (reply.deleted)
+        {
+            d.verdict = WaitingReplyVerdict::Remove;
+            return d;
+        }
+        const std::wstring text = detail::Trim(reply.text);
+        if (reply.editedMs <= 0 || text.empty())
+        {
+            return d; // never edited; or edited into a picture alone, which has no words to send: the prompt stands
+        }
+        const Msg::QueuedEditDecision edit = Msg::DecideQueuedEdit(Msg::ParseRemoteCommand(text));
+        if (edit.outcome == Msg::QueuedEditOutcome::RefuseEmpty)
+        {
+            return d;
+        }
+        if (edit.outcome != Msg::QueuedEditOutcome::Replace)
+        {
+            d.verdict = WaitingReplyVerdict::Refuse;
+            d.refusalHtml = TeamsHtmlFromTelegramHtml(Msg::QueuedEditRefusalHtml(edit));
+            return d;
+        }
+        const std::wstring words = edit.text.empty() ? text : edit.text;
+        if (words == promptText)
+        {
+            return d; // the words that wait already (this edit was taken at an earlier look)
+        }
+        d.verdict = WaitingReplyVerdict::Replace;
+        d.text = words;
+        return d;
+    }
+
+    /// <summary>Gives a waiting prompt new words (the owner edited its reply). Only a prompt that still waits is changed.</summary>
+    /// <param name="queue">The session's queue (changed in place).</param>
+    /// <param name="promptId">The prompt.</param>
+    /// <param name="text">The new words.</param>
+    /// <returns>True when the prompt waited and has the words now.</returns>
+    /// <exception cref="std::bad_alloc">If the words cannot be stored.</exception>
+    inline bool ReplaceWaitingPromptText(std::vector<QueuedPrompt>& queue, std::wstring_view promptId, const std::wstring& text)
+    {
+        for (QueuedPrompt& q : queue)
+        {
+            if (q.id == promptId && q.status == PromptStatus::Pending)
+            {
+                q.text = text;
+                q.label = Msg::TgFirstLine(text, 56); // the label _queueTeamsPrompt gives a prompt
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>Takes a waiting prompt out of a queue and hands back its words (⚡ sends them now; a deleted reply drops them).</summary>
+    /// <param name="queue">The session's queue (changed in place).</param>
+    /// <param name="promptId">The prompt.</param>
+    /// <returns>The prompt's words; nothing when it no longer waits (it was sent, or is gone).</returns>
+    /// <exception cref="std::bad_alloc">If the words cannot be copied.</exception>
+    inline std::optional<std::wstring> TakeWaitingPrompt(std::vector<QueuedPrompt>& queue, std::wstring_view promptId)
+    {
+        const auto it = std::find_if(queue.begin(), queue.end(), [promptId](const QueuedPrompt& q) { return q.id == promptId && q.status == PromptStatus::Pending; });
+        if (it == queue.end())
+        {
+            return std::nullopt;
+        }
+        std::wstring text = it->text;
+        queue.erase(it);
+        return text;
+    }
+
+    /// <summary>
+    /// Moves a waiting prompt to the first waiting place of its queue (⏫): where a steer that waits is put
+    /// (Msg::SteerInsertIndex), before every other prompt that waits, the runner's own included.
+    /// </summary>
+    /// <param name="queue">The session's queue (changed in place).</param>
+    /// <param name="promptId">The prompt.</param>
+    /// <returns>True when the prompt waited (it is first now, also when it was first already).</returns>
+    /// <exception cref="std::bad_alloc">If the prompt cannot be moved.</exception>
+    inline bool MoveWaitingPromptFirst(std::vector<QueuedPrompt>& queue, std::wstring_view promptId)
+    {
+        const auto it = std::find_if(queue.begin(), queue.end(), [promptId](const QueuedPrompt& q) { return q.id == promptId && q.status == PromptStatus::Pending; });
+        if (it == queue.end())
+        {
+            return false;
+        }
+        QueuedPrompt moved = std::move(*it);
+        queue.erase(it);
+        queue.insert(queue.begin() + static_cast<std::ptrdiff_t>(Msg::SteerInsertIndex(queue)), std::move(moved));
+        return true;
+    }
+
+    /// <summary>The most prompts `/queue` lists (a queue of hundreds of planned prompts would pass a post's size).</summary>
+    inline constexpr size_t kQueueListMax = 20;
+
+    /// <summary>
+    /// The answer to `/queue` (§15.9): the prompts that wait, in the order they go, each with its first line and where it
+    /// came from (a reply in Teams, a message in Telegram, the runner's own plan), then what the owner can do with a
+    /// waiting reply of their own.
+    /// </summary>
+    /// <param name="s">The session (a FULL record: the queue is read).</param>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the answer cannot be allocated.</exception>
+    inline std::wstring QueueListHtml(const SessionInfo& s)
+    {
+        std::wstring lines;
+        size_t waiting = 0;
+        for (const QueuedPrompt& q : s.queue)
+        {
+            if (q.status != PromptStatus::Pending && q.status != PromptStatus::Held)
+            {
+                continue;
+            }
+            ++waiting;
+            if (waiting > kQueueListMax)
+            {
+                continue;
+            }
+            const wchar_t* from = q.remoteSource.rfind(L"teams:", 0) == 0 ? L"from Teams" : (q.remoteSource.rfind(L"telegram:", 0) == 0 ? L"from Telegram" : L"the runner's own");
+            lines += L"<br><b>" + std::to_wstring(waiting) + L".</b> " + Msg::TgEscapeHtml(Msg::TgFirstLine(q.text, 100)) + L" \x00B7 <i>" + from + L"</i>";
+        }
+        if (waiting == 0)
+        {
+            return L"\U0001F4CB <i>Nothing waits in this session's queue.</i>";
+        }
+        std::wstring h = L"\U0001F4CB <b>Queue</b>: " + std::to_wstring(waiting) + (waiting == 1 ? L" prompt waits" : L" prompts wait") + lines;
+        if (waiting > kQueueListMax)
+        {
+            h += L"<br><i>\x2026 and " + std::to_wstring(waiting - kQueueListMax) + L" more.</i>";
+        }
+        h += L"<br><i>On a waiting reply of yours: " + std::wstring{ kEmojiNo } + L" takes it out, " + std::wstring{ kEmojiSendNow } + L" sends it now, " +
+             std::wstring{ kEmojiMoveFirst } + L" moves it first; an edit changes its words, and deleting it takes it out.</i>";
+        return h;
+    }
+
+    /// <summary>The answer when an edit of a waiting reply gave its prompt new words.</summary>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the answer cannot be allocated.</exception>
+    inline std::wstring WaitingReplyEditedHtml()
+    {
+        return L"<i>Edited: the queued prompt has your new words.</i>";
+    }
+
+    /// <summary>The answer when a waiting reply was deleted and its prompt left the queue.</summary>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the answer cannot be allocated.</exception>
+    inline std::wstring WaitingReplyDeletedHtml()
+    {
+        return L"<i>A waiting reply was deleted: its prompt is out of the queue.</i>";
+    }
+
+    /// <summary>The answer to ⏫ on a waiting reply.</summary>
+    /// <param name="moved">The prompt waited and is first now.</param>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the answer cannot be allocated.</exception>
+    inline std::wstring MovedFirstHtml(bool moved)
+    {
+        return moved ? std::wstring{ L"\x23EB <i>Moved first: it goes next.</i>" } : std::wstring{ L"<i>It was sent already (or is no longer queued).</i>" };
+    }
+
+    /// <summary>The start of QueuedPrompt::remoteSource for a prompt that came from Teams ("teams:&lt;reply or root id&gt;"): what the scheduler's check is installed under.</summary>
+    inline constexpr std::wstring_view kTeamsSourcePrefix = L"teams:";
+    /// <summary>How long the scheduler's check before a send may wait for Graph (ms): the scheduler's one worker serves every session.</summary>
+    inline constexpr uint32_t kPreSendCheckTimeoutMs = 5000;
+    /// <summary>How long a reply that the check found as it was queued counts as checked (ms): a send that was declined and is tried again costs no second read.</summary>
+    inline constexpr int64_t kPreSendCheckReuseMs = 15'000;
 
     /// <summary>How long a post Agentmaster sent is remembered by its fingerprint (PostFingerprint).</summary>
     inline constexpr int64_t kOwnPostFingerprintMs = 10LL * 60 * 1000;

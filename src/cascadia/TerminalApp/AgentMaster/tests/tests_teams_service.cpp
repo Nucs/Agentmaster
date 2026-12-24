@@ -154,6 +154,16 @@
 //      answer stays watched; with "actions" the emoji still picks and a typed number does not; a newer answer is the
 //      watched one; after `/clear`, and after a restart, an emoji on the watched answer is told "not the newest one"
 //      and its watch ends.
+//
+// What milestone M15 pins here, part 1 (a reply that waits in the queue — §15.9):
+//  44. the owner's reply waits and is watched; an EDIT gives its prompt the new words, once, and makes no second
+//      prompt; an edit into a command is refused once and the prompt keeps its words; the double arrow moves a later
+//      reply first and leaves it watched; a DELETED reply takes its prompt out; `/queue` lists what waits; the check
+//      before the send reads the reply ONCE (a second check right after it reads nothing), lets a prompt go when the
+//      read failed, takes an edit and a delete that no poll has read yet (the plan is decided again), and is not asked
+//      about a prompt of another connector; the bolt takes the words out of their waiting prompt and sends them by
+//      /steer's path; with `teamsInbound` "actions" the bolt is refused and loses nothing, and an edit gives no new
+//      words; the cross still takes a waiting prompt out.
 
 #include "m5_tests.h"
 
@@ -3587,6 +3597,148 @@ namespace
         CHECK(rig.channel->RepliesHolding(search, L"not the newest one") == 2 && WatchedSearchAnswers(*rig.service).empty() && rig.channel->RepliesHolding(search, L"is open in a tab") == 2,
               "teams search: after a restart an emoji on an earlier run's answer is told so, and its watch ends");
     }
+
+    // ===== M15: a reply that waits in the queue (TEAMS_CHANNEL.md §15.9) =====
+
+    /// <summary>The rig session's queued prompt with some words, as the registry has it.</summary>
+    /// <param name="rig">The rig.</param>
+    /// <param name="words">The prompt's whole text.</param>
+    /// <returns>A copy of the prompt; nothing when the queue holds none with these words.</returns>
+    /// <exception cref="std::bad_alloc">If the copy cannot be allocated.</exception>
+    std::optional<QueuedPrompt> PromptWith(const Rig& rig, const std::wstring& words)
+    {
+        if (const auto s = rig.registry->Get(kSession))
+        {
+            for (const QueuedPrompt& q : s->queue)
+            {
+                if (q.text == words)
+                {
+                    return q;
+                }
+            }
+        }
+        return std::nullopt;
+    }
+
+    /// <summary>Is the owner's reply watched as a prompt that waits (its emoji, an edit and a delete act on it)?</summary>
+    /// <param name="service">The service.</param>
+    /// <param name="replyId">The reply.</param>
+    /// <returns>True while it is watched.</returns>
+    /// <exception cref="std::bad_alloc">If the state's copy cannot be allocated.</exception>
+    bool WaitingReplyWatched(T::TeamsService& service, const std::wstring& replyId)
+    {
+        const T::ChannelState state = Peer::State(service);
+        return std::any_of(state.watched.begin(), state.watched.end(), [&replyId](const T::Watched& w) { return w.kind == T::MessageKind::QueuedPrompt && w.messageId == replyId; });
+    }
+
+    /// <summary>44. A reply that waits in the queue: an edit, a delete, the emoji, /queue, and the check before the send (TEAMS_CHANNEL.md §15.9).</summary>
+    void TestWaitingReply()
+    {
+        Rig rig;
+        // The owner's reply waits (the harness has no scheduler: nothing sends it), and is watched.
+        const std::wstring first = rig.OwnerReplies(L"fix the build");
+        rig.PollAndSend();
+        CHECK(rig.PromptsFromTeams() == std::vector<std::wstring>{ L"fix the build" } && WaitingReplyWatched(*rig.service, first), "teams queue: (the owner's reply waits, and is watched)");
+
+        // An EDIT gives the prompt its new words, and is told once.
+        rig.channel->UserEdits(first, L"<p>fix the build and the tests</p>");
+        rig.PollAndSend();
+        CHECK(rig.PromptsFromTeams() == std::vector<std::wstring>{ L"fix the build and the tests" } && rig.channel->RepliesHolding(rig.root, L"Edited: the queued prompt has your new words") == 1,
+              "teams queue: an edited reply gives its waiting prompt the new words, and the thread says so");
+        rig.PollAndSend();
+        CHECK(rig.PromptsFromTeams().size() == 1 && rig.channel->RepliesHolding(rig.root, L"Edited: the queued prompt has your new words") == 1, "teams queue: an edit is taken once, and makes no second prompt");
+
+        // An edit into a command is refused once; the prompt keeps its words.
+        rig.channel->UserEdits(first, L"<p>/steer now</p>");
+        rig.PollAndSend();
+        rig.PollAndSend();
+        CHECK(rig.PromptsFromTeams() == std::vector<std::wstring>{ L"fix the build and the tests" } && rig.channel->RepliesHolding(rig.root, L"An edit cannot turn a queued message into") == 1,
+              "teams queue: an edit into a command is refused once, and the prompt keeps its words");
+
+        // The double arrow moves a later reply first, and keeps it watched.
+        const std::wstring second = rig.OwnerReplies(L"then deploy");
+        rig.PollAndSend();
+        CHECK(rig.PromptsFromTeams() == (std::vector<std::wstring>{ L"fix the build and the tests", L"then deploy" }), "teams queue: (a second reply waits behind the first)");
+        rig.channel->UserReacts(second, kOwner, T::kEmojiMoveFirst);
+        rig.PollAndSend();
+        CHECK(rig.PromptsFromTeams() == (std::vector<std::wstring>{ L"then deploy", L"fix the build and the tests" }) && !rig.OwnerEmojiOn(second, T::kEmojiMoveFirst) &&
+                  WaitingReplyWatched(*rig.service, second) && rig.channel->RepliesHolding(rig.root, L"Moved first") == 1,
+              "teams queue: the double arrow moves that prompt first, is consumed, and leaves the reply watched");
+
+        // A DELETED reply takes its prompt out.
+        rig.channel->UserDeletes(first);
+        rig.PollAndSend();
+        CHECK(rig.PromptsFromTeams() == std::vector<std::wstring>{ L"then deploy" } && !WaitingReplyWatched(*rig.service, first) &&
+                  rig.channel->RepliesHolding(rig.root, L"A waiting reply was deleted") == 1,
+              "teams queue: a deleted reply takes its prompt out of the queue, and the thread says so");
+
+        // /queue lists what waits.
+        rig.OwnerReplies(L"/queue");
+        rig.PollAndSend();
+        CHECK(rig.channel->RepliesHolding(rig.root, L"Queue: 1 prompt waits") == 1 && rig.channel->RepliesHolding(rig.root, L"1. then deploy") == 1 && rig.PromptsFromTeams().size() == 1,
+              "teams queue: /queue lists the waiting prompts, and is no prompt itself");
+
+        // The check before the send: ONE read of the reply; a reply found as it was queued is not read again at once.
+        const std::wstring secondPath = L"/replies/" + second;
+        const auto deploy = PromptWith(rig, L"then deploy");
+        const size_t readsBefore = rig.channel->Calls(L"GET", secondPath);
+        CHECK(deploy && Peer::PreSendCheck(*rig.service, kSession, *deploy) && rig.channel->Calls(L"GET", secondPath) == readsBefore + 1,
+              "teams queue: the check before a send reads the reply once, and a reply as it was queued goes");
+        CHECK(deploy && Peer::PreSendCheck(*rig.service, kSession, *deploy) && rig.channel->Calls(L"GET", secondPath) == readsBefore + 1,
+              "teams queue: a second check right after it costs no second read");
+        // A read that fails tells nothing: the prompt goes as planned.
+        const std::wstring third = rig.OwnerReplies(L"run the tests");
+        rig.PollAndSend();
+        const auto tests = PromptWith(rig, L"run the tests");
+        rig.channel->FailNext(1, 500);
+        CHECK(tests && Peer::PreSendCheck(*rig.service, kSession, *tests) && PromptWith(rig, L"run the tests").has_value(), "teams queue: a check that could not read keeps the prompt and lets it go");
+        // An edit that no poll has read yet is taken by the check: the plan is decided again, with the new words.
+        rig.channel->UserEdits(third, L"<p>run all the tests</p>");
+        CHECK(tests && !Peer::PreSendCheck(*rig.service, kSession, *tests) && PromptWith(rig, L"run all the tests").has_value() && !PromptWith(rig, L"run the tests").has_value(),
+              "teams queue: the check takes an edit that no poll has read yet, and asks for the plan again");
+        // A delete that no poll has read yet: the prompt is out before it could be sent.
+        rig.channel->UserDeletes(third);
+        const auto allTests = PromptWith(rig, L"run all the tests");
+        CHECK(allTests && !Peer::PreSendCheck(*rig.service, kSession, *allTests) && !PromptWith(rig, L"run all the tests").has_value() && !WaitingReplyWatched(*rig.service, third),
+              "teams queue: the check takes out the prompt of a reply that was deleted since its last read");
+        // A prompt of another connector, and the runner's own, are not this connector's to check.
+        QueuedPrompt foreign;
+        foreign.id = L"p-telegram";
+        foreign.text = L"from the phone";
+        foreign.remoteSource = L"telegram:5";
+        const size_t readsNow = rig.channel->Calls(L"GET", L"");
+        CHECK(Peer::PreSendCheck(*rig.service, kSession, foreign) && Peer::PreSendCheck(*rig.service, kSession, QueuedPrompt{}) && rig.channel->Calls(L"GET", L"") == readsNow,
+              "teams queue: a prompt that did not come from Teams is not checked here, and costs no read");
+        Peer::Drain(*rig.service);
+
+        // The bolt sends the waiting words NOW by /steer's path: the old prompt is gone, the words are first, the watch ended.
+        const std::wstring fourth = rig.OwnerReplies(L"ship it");
+        rig.PollAndSend();
+        const auto shipBefore = PromptWith(rig, L"ship it");
+        rig.channel->UserReacts(fourth, kOwner, T::kEmojiSendNow);
+        rig.PollAndSend();
+        const auto shipAfter = PromptWith(rig, L"ship it");
+        const std::vector<std::wstring> afterBolt = rig.PromptsFromTeams();
+        CHECK(shipBefore && shipAfter && shipAfter->id != shipBefore->id && !afterBolt.empty() && afterBolt.front() == L"ship it" && afterBolt.size() == 2 &&
+                  !rig.OwnerEmojiOn(fourth, T::kEmojiSendNow) && !WaitingReplyWatched(*rig.service, fourth),
+              "teams queue: the bolt takes the words out of their waiting prompt and sends them by /steer's path (first, in a host that types nothing)");
+
+        // With words from Teams switched off, the bolt sends nothing and loses nothing; an edit gives no new words.
+        Peer::SetChannelRules(*rig.service, false, T::InboundMode::Actions);
+        rig.channel->UserReacts(second, kOwner, T::kEmojiSendNow);
+        rig.channel->UserEdits(second, L"<p>then deploy everywhere</p>");
+        rig.PollAndSend();
+        CHECK(PromptWith(rig, L"then deploy").has_value() && !PromptWith(rig, L"then deploy everywhere").has_value() && WaitingReplyWatched(*rig.service, second) &&
+                  rig.channel->RepliesHolding(rig.root, L"Prompts from Teams are switched off") == 1,
+              "teams queue: with words from Teams switched off the bolt is refused and the prompt stays; an edit gives it no new words");
+        Peer::SetChannelRules(*rig.service, false, T::InboundMode::All);
+
+        // The cross still takes a waiting prompt out.
+        rig.channel->UserReacts(second, kOwner, T::kEmojiNo);
+        rig.PollAndSend();
+        CHECK(!PromptWith(rig, L"then deploy").has_value() && !PromptWith(rig, L"then deploy everywhere").has_value() && !WaitingReplyWatched(*rig.service, second),
+              "teams queue: the cross takes the waiting prompt out, as before");
+    }
 }
 
 void TestTeamsService()
@@ -3636,4 +3788,5 @@ void TestTeamsService()
     TestNewSessionTypedPicks();
     TestLegendCommands();
     TestSearchPicksByEmoji();
+    TestWaitingReply();
 }

@@ -1093,6 +1093,23 @@ namespace Agentmaster
         //   throws — std::bad_alloc when the copy cannot be allocated (the previous check then stays installed).
         void SetRemotePreSendCheck(RemotePreSendCheck check);
 
+        // Agentmaster (TEAMS_CHANNEL.md §15.9): the same check, per CONNECTOR. A remote prompt names the connector that queued it by
+        // the start of its remoteSource ("telegram:<message id>", "teams:<reply id>"), and each connector can only answer for its own
+        // prompts: the Telegram bot asks Telegram whether the message still exists, the Teams connector reads the owner's reply
+        // again (deleted, or edited into other words). So a check is installed per source prefix, and a prompt is shown only to the
+        // check whose prefix its source starts with; a prompt of a source nobody installed a check for is sent as planned. The
+        // one-argument form above is the Telegram bot's, and installs under kTelegramSourcePrefix. ⚠ A connector that stops clears
+        // its OWN prefix only: clearing another connector's check would let that connector's deleted messages be sent.
+        //   sourcePrefix — the start of QueuedPrompt::remoteSource the check answers for, its colon included ("teams:"). An empty
+        //                  prefix is refused (it would match every remote prompt, the other connectors' too): nothing is installed.
+        //   check        — the check; an empty function (or none) clears that prefix's check.
+        //   throws       — std::bad_alloc when the copy or the table's entry cannot be allocated (the table then stays as it was).
+        void SetRemotePreSendCheck(std::wstring sourcePrefix, RemotePreSendCheck check);
+
+        // The source prefix of the Telegram bot's prompts (MessagingSteer.h BuildSteerPrompt, Messaging.Inbound.cpp): what the
+        // one-argument SetRemotePreSendCheck installs under.
+        static constexpr std::wstring_view kTelegramSourcePrefix = L"telegram:";
+
     private:
         void _worker() noexcept;
         void _process(const std::wstring& id);
@@ -1166,8 +1183,10 @@ namespace Agentmaster
         std::atomic<bool> _autoAdvance{ true };
         // The STATE SETTLE window handed to DecideAdvance (SetStateSettleMs; DELIVERY.md §16).
         std::atomic<int64_t> _stateSettleMs{ kStateSettleMs };
-        // MESSAGING.md §21.57.6: the remote prompt's check before the send (SetRemotePreSendCheck). Guarded by _mtx; held as a
-        // shared pointer so the worker can copy it under the lock and call it outside, while the service may clear it at any time.
-        std::shared_ptr<const RemotePreSendCheck> _remotePreSendCheck;
+        // MESSAGING.md §21.57.6, TEAMS_CHANNEL.md §15.9: the remote prompts' checks before the send, by source prefix
+        // (SetRemotePreSendCheck). Guarded by _mtx; each held as a shared pointer so the worker can copy the table under the lock
+        // and call a check outside it, while its connector may clear it at any time. A handful of entries at most (one per
+        // connector), so a vector: the worker copies it once per send.
+        std::vector<std::pair<std::wstring, std::shared_ptr<const RemotePreSendCheck>>> _remotePreSendChecks;
     };
 }

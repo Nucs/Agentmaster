@@ -149,7 +149,13 @@ file while its lines come:
   - **Teams** (TEAMS_CHANNEL.md §7.5, §8): `remote teams queue <sid8> chars=N`, `remote teams /steer … -> sent | queued
     first`, `remote teams esc | /enter | deactivate | screen | restart | wake <sid8> -> asked the hosting window`,
     `remote teams emoji <sid8> -> <action>`, `remote teams <kind> <sid8> -> <action>` (a watched reply's emoji),
-    `remote teams unqueue <sid8> -> removed | not waiting`. A new session from a new post (§9.1): `remote teams new post
+    `remote teams unqueue <sid8> -> removed | not waiting`. A reply that waits (§15.9): `remote teams queued <sid8> -> its
+    reply was edited: the prompt has the new words (chars=N) | its reply was edited into a command: refused, the prompt
+    keeps its words | its reply was deleted: out of the queue | its reply was deleted (the prompt no longer waits)`,
+    `remote teams movefirst <sid8> -> first in the queue | not waiting`, `remote teams sendnow <sid8> -> its words go by
+    /steer's path | not waiting`, `remote teams /queue <sid8> -> listed`; and in autorunner.log the scheduler's `[pre-send]
+    <sid> a remote prompt's message was deleted or edited in its connector (telegram | teams): the queue changed, the plan
+    decided again`. A new session from a new post (§9.1): `remote teams new post
     <post id> -> folder step (N folders) | model step (N choices) | window step (N windows)` for a step that is asked;
     `-> folder | model | window taken by its default`, `-> the default folder is gone: its default ended | the default
     folder did not answer | the default model is gone from the menu: its default ended | the default window is closed:
