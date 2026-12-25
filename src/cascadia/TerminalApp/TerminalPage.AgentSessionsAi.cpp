@@ -1655,8 +1655,9 @@ namespace winrt::TerminalApp::implementation
             const bool sessionsOnScreen = sessionsPageShown.value_or(_sessionsPageVisible.load(std::memory_order_relaxed));
             if (_sidePanelAiBtn)
             {
-                // Seen while the panel is built and expanded (a collapsed panel hides its header) and not covered.
-                const bool shown = _sidePanelBuilt && !_sidePanelCollapsed && !sessionsOnScreen;
+                // Seen while the panel is built and expanded (a collapsed panel hides its header), its filter box is shown (the
+                // toggle sits in it, and the Search button can hide it: SIDE_PANEL.md §2w) and nothing covers it.
+                const bool shown = _sidePanelBuilt && !_sidePanelCollapsed && !_sidePanelSearchHidden && !sessionsOnScreen;
                 const auto look = ::Agentmaster::DecideAiToggleSignal(_sidePanelAiMode, shown, _aiSignalBusy, _aiSignalUnseen);
                 _sidePanelAiSignal.Show(look); // change-gated, never throws
                 AgentSetItemStatus(_sidePanelAiBtn, ::Agentmaster::AiToggleSignalStatus(look));

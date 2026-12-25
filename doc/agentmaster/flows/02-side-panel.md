@@ -24,7 +24,10 @@ on screen — the tab stays, the keyboard goes into the card and back (SP-19). 2
 above it, the tab row ▾ menu's item copied — the Sessions browser over the window (SP-20). 2026-11-26 (NOT BUILT): a STATS
 ROW under the filter box, always in card mode — a circle per state with its count, a click toggling that state's filter —
 over the chips; the header's Sess reads **Closed** (SP-21). 2026-12-01 (NOT BUILT): the selected card's 1 px ring is one
-soft white (#DCDCDC) on every state, no longer its state color (SP-02).
+soft white (#DCDCDC) on every state, no longer its state color (SP-02). 2026-12-25 (NOT BUILT): every button of the header is a
+picture, and there are three more: a magnifier that hides the filter box and the rows under it, so only the cards remain, while
+the filters keep filtering (SP-23), and ‹ › by the terminal; Closed steps through a third view, only closed sessions (SP-24); a
+strip in the ⋯ menu shows or hides each button in every window, and ‹ › go back, or to the tab beside (SP-25).
 
 ## Lifecycle model
 
@@ -422,7 +425,8 @@ in Settings ▸ Sessions ▸ AI SEARCH (2 hours by default).
 ### SP-10 · The header's ⋯ menu
 
 > **Since** after 0.8.x (2026-11-03: dev 0.0.1.42, production 0.8.0.9; the mirrored line and the dock item's place
-> 2026-11-04, NOT BUILT) · **P1** · **Needs** F-S2 · **Spec** SIDE_PANEL.md §2i
+> 2026-11-04, NOT BUILT; the pictures, the strip of buttons and what ‹ › go to 2026-12-25, NOT BUILT) · **P1** · **Needs** F-S2 ·
+> **Spec** SIDE_PANEL.md §2i, §2w
 
 **Promise.** The header line is **+**, **Sum** and **⋯**, mirrored with the dock so ⋯ is always at the window's edge:
 `⋯ Sum +` from the left edge docked left, `+ Sum ⋯` against the right edge docked right. The ⋯ menu hangs from ⋯'s outer
@@ -432,12 +436,14 @@ of its text and the current state in its text or its check; each item does exact
 
 **Phases**
 1. **The line.** *Expect:* docked left (the default) `⋯ Sum +` from the window's left edge, whole on a narrow panel; ⋯ is
-   named "More options" (`am.side.more`); its tip opens after 3 s.
+   named "More options" (`am.side.more`); its tip opens after 3 s. On a 2026-12-25 build (NOT BUILT) the line is eight pictures:
+   `⋯ · Sum · Closed · Search · funnel · +`, and `‹ ›` at the terminal's end (SP-25).
 2. **The menu.** *Do:* click ⋯. *Expect:* below the button, its left edge on ⋯'s, inside the panel: `Scroll to the
    selected tab` (checked: ⌖ is on by default) · `Card scope: LOCAL ›` · `Card order: MOST RECENT ›` (the default; the
-   order settings.json's `boardSort` stores, when it stores one) · a separator · `Dock
-   on the right` · `Collapse the side panel` · (2026-11-20, NOT BUILT) a separator · (2026-11-24, NOT BUILT) `Sessions…`
-   (SP-20) · `Settings` (SP-19). *Do:* Esc.
+   order settings.json's `boardSort` stores, when it stores one) · a separator · (2026-12-25, NOT BUILT) the strip `Buttons on
+   this line, in every window` · `‹ › go to: the tab you were at ›` · a separator (SP-25) · `Dock
+   on the right` · `Collapse the side panel` · (2026-11-20, NOT BUILT) a separator · (2026-12-04, NOT BUILT) `Keep awake` ·
+   (2026-11-24, NOT BUILT) `Sessions…` (SP-20) · `Settings` (SP-19). *Do:* Esc.
    *Expect:* the menu closes and nothing changed (no keystroke reached the terminal).
 3. **Card scope.** *Do:* ⋯ ▸ Card scope ▸ GLOBAL. *Expect:* the count line `… across all windows`; the next open reads
    `Card scope: GLOBAL` with GLOBAL checked. LOCAL again restores the count line.
@@ -447,8 +453,8 @@ of its text and the current state in its text or its check; each item does exact
 5. **Scroll to the selected tab.** *Do:* pick it twice. *Expect:* settings.json `sidePanelScrollToSelectedTab` off, then
    on; the next open shows the check that matches (every open window follows — SP-03).
 6. **Dock.** *Do:* ⋯ ▸ Dock on the right. *Expect:* the panel moves right and the line reads `+ Sum ⋯` against the
-   window's right edge; the next open hangs from ⋯'s right edge, reads `Dock on the left`, and the collapse symbol is
-   `»`. *Do:* Dock on the left. *Expect:* back, the line `⋯ Sum +` again.
+   window's right edge (on a 2026-12-25 build the six tools mirrored, `‹ ›` at the line's left end); the next open hangs from ⋯'s
+   right edge, reads `Dock on the left`, and the collapse symbol is `»`. *Do:* Dock on the left. *Expect:* back, the line `⋯ Sum +` again.
 7. **Collapse.** *Do:* ⋯ ▸ Collapse the side panel. *Expect:* the 20 px strip (on a 2026-11-20 build, the leather card);
    its chevron (the card) restores the panel.
 
@@ -949,7 +955,7 @@ toggle reads **Closed**.
 **Phases**
 1. **No filter.** *Expect:* `stats_count()` reads "2 sessions"; `stats_circles()` holds one circle per state of the two
    sessions (e.g. `running` 1, `waiting` 1), status '' each; no chip (`filter_chips()` empty); the header's `am.side.sess`
-   shows "Closed".
+   shows "Closed" (on a 2026-12-25 build a pile of closed cards; its name is "Closed sessions" on every build).
 2. **Click a circle.** *Do:* click `stats_circle("running")`. *Expect:* only the Running card is listed; `stats_count()` "1 of
    2"; `running` ItemStatus "checked", `waiting` "not listed" with its count kept; the chips line shows the state chip
    (`am.side.chip.state`, "Running"); the funnel's ItemStatus "1 filter on"; `[nav] sidepanel filter stats state -> 1 filter
@@ -967,7 +973,8 @@ toggle reads **Closed**.
   button, and leaves the row under a state pick.)
 - **E3 AI mode** → AI on: the row hides (the AI view's count line); AI off: the stats line is back.
 - **E4 A double-click on a circle** toggles once (the row's double-click guard).
-- **E5 The narrowest panel** → the header line `⋯ Sum Closed ⏷ +` is whole at the panel's 192 DIP floor.
+- **E5 The narrowest panel** → the header line `⋯ Sum Closed ⏷ +` is whole at the panel's 192 DIP floor (on a 2026-12-25 build the
+  floor follows the line, 237 DIPs with its eight buttons: SP-25 E1).
 - **E6 No hooks.log `[exc]` line** for any of it.
 
 ---
@@ -1006,6 +1013,120 @@ sessions at all: the filter narrows what is there and never moves the toggle. Th
   lists that many.
 - **E3 A paused row** → a click on Closed tabs resumes it, like any pick.
 - **E4 No hooks.log `[exc]` line** for any of it.
+
+---
+
+### SP-23 · The Search button leaves only the cards, and the filters keep filtering
+
+> **Since** 2026-12-25 (NOT BUILT) · **P1** · **Needs** F-S2 · **Spec** SIDE_PANEL.md §2w *The Search button*
+
+**Promise.** A magnifier beside the funnel takes away the filter box, the stats line and the chips, so only the cards remain
+under the header's buttons; the next click brings them back. The list does not change: the typed text and the picked filters keep
+narrowing it, and a blue dot on the magnifier says so. The funnel works while the box is hidden. Each window remembers it, and a
+new window starts like the last change.
+
+**Phases**
+1. **Type.** *Do:* type `t1` in the filter box. *Expect:* t1's card alone; the chips line shows the text; the magnifier
+   (`am.side.search`, "Search box") is lit, ItemStatus `shown`.
+2. **Hide.** *Do:* click the magnifier. *Expect:* the box, the counts and the chips go, and t1's card, still alone, starts right
+   under the buttons; the magnifier is no longer lit and wears the blue dot, ItemStatus `hidden; still filtering`; the keyboard is
+   in the terminal; `[nav] sidepanel search box -> hidden` in hooks.log, without the text.
+3. **Saved.** *Expect:* settings.json `sidePanelSearchHidden` is true (the default for new windows), and so is this window's
+   record after its autosave.
+4. **Show.** *Do:* click it again. *Expect:* the box with `t1` in it and the caret there, the chips line, t1's card alone. *Do:*
+   empty the box. *Expect:* both cards.
+5. **Nothing to say.** *Do:* hide it again. *Expect:* both cards, no dot, ItemStatus `hidden`.
+6. **The funnel under a hidden box.** *Do:* funnel ▸ By State ▸ the state of one card. *Expect:* that card alone, the funnel lit,
+   the dot; the box stays hidden.
+7. **Restart.** *Do:* with the box hidden and that filter picked, close and reopen the window. *Expect:* no box, the same card, the
+   dot. (A typed text is never kept.)
+
+**Edge cases**
+- **E1 The AI view is on, with an unsent request** → hiding the box closes the view: the session cards, not filtered by the
+  request. Showing it brings the view back with the request in the box, no caret in it, and no claude.exe started. Meanwhile
+  `windows/<id>.json` still has `sidePanelAiMode` on.
+- **E2 A paused filter row** (Pause filter), then hidden → no dot: nothing narrows the list.
+- **E3 The magnifier taken off the line** (SP-25) while the box is hidden → the box stays hidden and no dot floats in its place;
+  the strip brings the button back.
+- **E4 The caret is in the box when it is hidden** → the terminal has the keyboard first: the next key goes to claude, never to a
+  box nobody sees.
+- **E5 No hooks.log `[exc]` line** for any of it.
+
+---
+
+### SP-24 · Closed steps through three views: open sessions, open and closed, only closed
+
+> **Since** 2026-12-25 (NOT BUILT) · **P1** · **Needs** F-S2, one of its sessions with a transcript (closed here) · **Spec**
+> SIDE_PANEL.md §2w *Closed's three views*, §2r
+
+**Promise.** Each click on Closed, the pile of cards beside Sum, steps the list on: the open sessions; the open and the closed
+ones; only the closed ones; the open ones again. The ✕ on the pile fills up with red as it does. Typed text and filters judge the
+closed sessions in both views that list them. Each window remembers its view, and a new window starts like the last change.
+
+**Phases**
+1. **Open sessions.** *Do:* close t2. *Expect:* t1's card alone; `am.side.sess` ("Closed sessions") not lit, its ✕ grey,
+   ItemStatus `off`.
+2. **Open and closed.** *Do:* click Closed. *Expect:* lit, the ✕'s left half red, ItemStatus `on`; t1's card, then "CLOSED · N"
+   and the dimmed closed cards, t2's among them.
+3. **Only closed.** *Do:* click it. *Expect:* the ✕ all red, ItemStatus `only`; no open card, the list starting with the divider;
+   the count "N sessions", of the circles the closed one alone, and the filter box's words "N sessions closed on this computer";
+   `[nav] sidepanel sess -> only (Only closed sessions)`; settings.json `sidePanelHistory` AND `sidePanelHistoryOnly` true.
+4. **Back.** *Do:* click it. *Expect:* `off`, the ✕ grey, t1's card alone.
+5. **In words.** *Do:* rest the pointer on Closed in each view. *Expect:* its hover panel's first line (`am.side.sess.view`) says
+   what the list holds and what the next click brings; the count and the scopes below it as before.
+6. **A filter that contradicts it.** *Do:* in "only closed", funnel ▸ By State ▸ Running. *Expect:* no card, and the list's last
+   line reads "No open tabs: Closed lists only closed ones" (`am.side.history.footer`). *Do:* Clear. *Expect:* the closed cards.
+7. **Restart.** *Expect:* the window reopens in the view it was left in; a new window opens in the last one picked anywhere.
+
+**Edge cases**
+- **E1 A scrolled list** → a step to or from "only closed" starts the list at its top; the step from open to open and closed moves
+  nothing on screen.
+- **E2 Card scope LOCAL and GLOBAL** → "only closed" lists the same sessions in either: closed sessions belong to no window.
+- **E3 A closed card's double-click in "only closed"** → the session opens in a new tab and its card leaves the list.
+- **E4 A build from before the third view** on the same profile → it lists open and closed sessions, never an empty list.
+- **E5 No hooks.log `[exc]` line** for any of it.
+
+---
+
+### SP-25 · The ⋯ menu shows or hides each header button, and ‹ › go back or to the tab beside
+
+> **Since** 2026-12-25 (NOT BUILT) · **P1** · **Needs** F-S2 (F-W2 for phase 6) · **Spec** SIDE_PANEL.md §2w *The buttons you
+> see*, TAB_TRAIL.md *What a click on ‹ › does*
+
+**Promise.** The header line is eight pictures: ⋯, Sum, Closed, Search, the funnel and + from the window's edge in, and ‹ › by the
+terminal. A strip in the ⋯ menu shows them side by side; a click takes one off the line or puts it back, in every window at once and
+for good, and the menu stays open. Hiding a button turns nothing off. ‹ › do what the tab row's do: a click goes to the tab you were
+at, or, set in the same menu, to the tab on the left or right.
+
+**Phases**
+1. **The line.** *Expect:* docked left, `⋯ · Sum · Closed · Search · funnel · +` from the window's edge and `‹ ›` at the terminal's
+   end, each a picture, none a tab stop; each names itself in its tip after 3 s (Closed opens its hover panel instead).
+2. **Two off.** *Do:* ⋯; in the strip under "Buttons on this line, in every window" click Sum, then Back. *Expect:* each cell goes
+   dark, the menu stays open; the two arrows and Sum leave the line and the tools after Sum move up; settings.json
+   `sidePanelHiddenButtons` is `trail sum`; the summary area stays under the cards. *Do:* Esc.
+3. **Back on.** *Do:* the same two cells again. *Expect:* the whole line, everything where it was; `sidePanelHiddenButtons` empty.
+4. **‹ goes back.** *Do:* show t2, then t1, each for more than a second; click ‹. *Expect:* t2.
+5. **The tab beside.** *Do:* ⋯ ▸ `‹ › go to: the tab you were at` ▸ The tab on the left or right. *Expect:* settings.json
+   `tabArrowsNeighbor` true. *Do:* click ‹. *Expect:* the tab to the left of the one on screen, whatever was visited. *Do:* select
+   the last tab. *Expect:* › is dimmed (ItemStatus `no tab there`, or `nothing` when its list is empty too). *Do:* set it back to
+   The tab you were at. *Expect:* `tabArrowsNeighbor` false.
+6. **Every window.** *Do:* with two windows open, hide the funnel in one. *Expect:* it leaves the other's line at once, and a new
+   window has none either.
+7. **The keyboard.** *Do:* ⋯, ↓ to the strip, → →, Space. *Expect:* a white edge on the first cell, then on Closed's, which goes
+   dark; the menu stays open; Esc closes it and nothing reached the terminal.
+
+**Edge cases**
+- **E1 The narrowest panel** → it stops at 237 DIPs with every button on the line, 193 without ‹ ›, never under 192; a button put back
+  on a narrow panel widens it at once, and no button is ever cut.
+- **E2 ⋯ itself** has no cell: with all six dark the line is ⋯ alone, and the strip brings the rest back.
+- **E3 Closed hidden while closed sessions are listed** → they stay; the strip's cell shows the view's own ✕.
+- **E4 Docked right** → the tools mirror, ‹ › stand at the panel's left end, Back still left of Forward.
+- **E5 A right-click, or a press held half a second, on ‹ or ›** → that direction's list under that arrow; its "Tab history…" opens
+  the whole list there.
+- **E6 On the Agent Manager page, set to the tab beside** → › goes to the first tab, ‹ to the last.
+- **E7 The cog's box** (Tabs & Overlay ▸ TAB STRIP ▸ "A click on the ‹ › arrows goes to", `am.settings.tabArrows`) and the ⋯ menu
+  show the same choice, and the tab row's ‹ › follow it too; Alt+[ goes back along the trail in both settings.
+- **E8 No hooks.log `[exc]` line** for any of it.
 
 ---
 

@@ -360,7 +360,8 @@ void TestSidePanelFilters();
 // gives the funnel's matcher (a By State pick, Unread and Pinned hide it; its star, draft, tags, activity, folders and branch
 // are judged; an open card's verdict unchanged); the order per card order behind the tiers, a strict weak ordering over a
 // seeded mix; the ranges' rule; the divider band's geometry (uniform offsets, spacers, an extent that never moves); the
-// words (tests_sidepanel.cpp)
+// words; and the button's three views (§2w: open, open and closed, only closed) — the step, the two stored booleans, the view a
+// window opens in, the words, and the line of a list that can hold nothing (tests_sidepanel.cpp)
 void TestSidePanelHistory();
 // SidePanelStats.h (SIDE_PANEL.md §2s): the side panel's STATS ROW under the filter box — the user's request of 2026-11-26 ("a
 // whole row dedicated to stats … each o is a circle colored like in the card's status, colored by the status and numbered how
@@ -369,6 +370,12 @@ void TestSidePanelHistory();
 // unpicked circle counting what a click adds), which circles show and their rings and dimming (applied, paused, chip off),
 // the closed circle, the count's words and tooltip, and every circle's tooltip, name and status (tests_sidepanel.cpp)
 void TestSidePanelStats();
+// SidePanelHeader.h (SIDE_PANEL.md §2w): the side panel's HEADER LINE — the user's requests of 2026-12-25 ("make the search bar on
+// the sidemenu can be hidden via a search icon", pictures on the buttons, "add the < > buttons to the sidemenu", "toggleable
+// visibility from menu … which persists across all windows"): the strip's items and their stored words (unknown words hide
+// nothing and survive every click), every button's column for all 64 sets of hidden buttons in both docks, the panel's narrowest
+// width, the strip's arrow keys, and the Search button's blue dot, status and tooltip (tests_sidepanel.cpp)
+void TestSidePanelHeader();
 // SidePanelStripReveal.h (SIDE_PANEL.md §2m, §2q): the collapsed card's AUTO-HIDE — the user's "The strip should autohide. If
 // mouse comes close by 40pixels the strips appears" (2026-11-12), kept for the 12 x 40 DIP leather card of 2026-11-20 with
 // their reach of 25 DIPs: the geometry (25 DIPs from the card = 37 from the docked edge, inclusive, any height, both docks,
@@ -409,9 +416,9 @@ void TestTabRowAutoHide();
 // picks: one trail across every window, a tab passed through in under a second is no stop, a closed session stays listed, the
 // trail survives a restart): which stops are the same, an ordinary visit (the browser's rule, the pass-through rule and its
 // memory, the cap), a close's successor, where Back / Forward go (the tab on screen, the Agent Manager page, closed and gone
-// stops), a session's new id and an adopted shell, removal and merged neighbors, a restored window's pending shells, the
-// lists' rows, the relative time, and tab-trail.json (the document, damaged entries, the cap, the round trip, the file in a
-// scratch profile) (tests_tabtrail.cpp)
+// stops), where the arrows go when they are set to the tab beside (the user's request of 2026-12-25), a session's new id and an
+// adopted shell, removal and merged neighbors, a restored window's pending shells, the lists' rows, the relative time, and
+// tab-trail.json (the document, damaged entries, the cap, the round trip, the file in a scratch profile) (tests_tabtrail.cpp)
 void TestTabTrail();
 // LauncherRules.h (TAB_STRIP.md "The + button: the launcher", SIDE_PANEL.md §2e, AGENT_MANAGER.md "The launch row"): the
 // launcher's persisted kind token both ways (damaged / future values read Claude), the GUID compare, the new-tab menu

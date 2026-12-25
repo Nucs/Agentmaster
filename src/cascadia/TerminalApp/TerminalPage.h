@@ -103,6 +103,11 @@ namespace Agentmaster
     // underlying type is fixed, so the type is complete; only TerminalPage.AgentSidePanel.cpp, which includes the header,
     // names its values. ⚠ The underlying type must stay the header's (uint8_t), or the two declarations disagree (C3433).
     enum class SidePanelFilterMenu : uint8_t;
+    // Agentmaster (SIDE_PANEL.md §2w): SidePanelHistory.h — which sessions the card list holds, as the header's Closed button
+    // steps through them (open · open and closed · only closed); and SidePanelHeader.h — one header button the ⋯ menu's strip
+    // shows or hides. Both OPAQUE, for the same reason and with the same warning as the two above.
+    enum class SidePanelClosedView : uint8_t;
+    enum class SidePanelHeaderItem : uint8_t;
 }
 
 namespace winrt::TerminalApp::implementation
@@ -717,9 +722,16 @@ namespace winrt::TerminalApp::implementation
         //   Press-and-hold on ‹ / › (a mouse has no Holding event): armed by the press, it opens that button's list after
         //     kTabTrailHoldMs; _tabTrailHoldDirection says which button (-1 ‹, +1 ›, 0 none), and _tabTrailHoldOpened tells the
         //     release's Click that the hold already acted (no step on top of the list).
+        //     _tabTrailHoldButton is the button that was pressed: the tab row and the side panel's header each have a ‹ › pair
+        //     (SIDE_PANEL.md §2w), and the list opens under the one the user holds. Weak: a handler must not own its button.
         Windows::UI::Xaml::DispatcherTimer _tabTrailHoldTimer{ nullptr };
         int _tabTrailHoldDirection{ 0 };
         bool _tabTrailHoldOpened{ false };
+        winrt::weak_ref<Windows::UI::Xaml::Controls::Button> _tabTrailHoldButton{ nullptr };
+        //   ‹ › set to move through the tab row (AppSettings::tabArrowsNeighbor, TAB_TRAIL.md "What a click on ‹ › does"): a tab
+        //     opened, closed or moved changes what lies beside the one on screen, with no change of the trail. One coalesced
+        //     tick then repaints the arrows (_TabArrowsQueueRefresh); this latch folds a burst of such changes into it.
+        bool _tabArrowsRefreshQueued{ false };
         //   The debounced save of tab-trail.json (one-shot, kTabTrailSaveDelayMs after the latest change this window made).
         Windows::UI::Xaml::DispatcherTimer _tabTrailSaveTimer{ nullptr };
         //   The stop this window shows (identity only: kind + key), or nothing while its Agent Manager page shows — set at every
@@ -1015,37 +1027,72 @@ namespace winrt::TerminalApp::implementation
         winrt::Windows::UI::Xaml::Controls::Grid _sidePanelBody{ nullptr }; // rows: cards area (star*split) / horizontal splitter / summary area (star*(1-split)); hidden while collapsed
         winrt::Windows::UI::Xaml::Controls::Border _sidePanelHSplitter{ nullptr }; // the draggable HORIZONTAL separator between the cards list and the summary area
         winrt::Windows::UI::Xaml::Controls::TextBox _sidePanelSearchBox{ nullptr }; // the header's SECOND line: the full-width filter box (ParseSessionQuery grammar over title/dir/branch/id) — slim (FontSize 11, a ~22px floor via a per-box TextControlThemeMinHeight override) so it sits cleanly under the buttons
-        // top-row "Sum" toggle (the middle one of the three buttons — between the "+" launcher and the ⋯ menu button in either dock): checked == the
+        // THE HEADER'S BUTTONS (SIDE_PANEL.md §2w): ⋯ · Sum · Closed · Search · Filter · New and, by the terminal, ‹ › — where
+        // each stands, which the user hid and how wide the line is are AgentMaster/SidePanelHeader.h's; every one wears a
+        // picture (AgentSidePanelIcons.h).
+        // top-row "Sum" toggle, the curled page (beside the ⋯ menu button in either dock): checked == the
         // selected session's summary area is SHOWN below the cards (the default); unchecked == hidden, the cards
         // fill the panel and each card shows the rich session tooltip beside the panel on hover (SIDE_PANEL.md
         // §2d). A REAL ToggleButton (the Sessions page's scope-toggle idiom) so the accent fill IS the state — kept pinned to
         // !_sidePanelSummaryHidden by _SidePanelUpdateSumButton (a click flips IsChecked itself before Click fires).
         winrt::Windows::UI::Xaml::Controls::Primitives::ToggleButton _sidePanelSumBtn{ nullptr };
-        // Agentmaster (SIDE_PANEL.md §2r): the header's "Sess" toggle, right of "Sum" (the line mirrors with the dock: "⋯ Sum Sess
-        // ⏷ +" docked left, "+ ⏷ Sess Sum ⋯" docked right). Checked == the CLOSED sessions are listed below the open cards. A
-        // real ToggleButton whose IsChecked the member pins (_SidePanelUpdateSessButton — a click flips IsChecked itself before
-        // Click fires); resting on it opens its hover panel (the history's count and the text's extra scopes).
+        // Agentmaster (SIDE_PANEL.md §2r, §2w): the header's CLOSED button, the pile of cards beside Sum (id am.side.sess, its
+        // first name). A TRISTATE: each click steps the list on — open sessions, open and closed, only closed — and the pile's
+        // ✕ fills up with red to say which (_SidePanelUpdateSessButton). A real ToggleButton whose IsChecked the members pin
+        // (lit while closed sessions are listed; a click flips IsChecked itself before Click fires); resting on it opens its
+        // hover panel (the history's count and the text's extra scopes).
         winrt::Windows::UI::Xaml::Controls::Primitives::ToggleButton _sidePanelSessBtn{ nullptr };
+        // The pile's ✕, as two brushes: its left arms and its right arms (AgentPaintClosedPile). The picture is never rebuilt.
+        winrt::Windows::UI::Xaml::Media::SolidColorBrush _sidePanelSessLeftArms{ nullptr };
+        winrt::Windows::UI::Xaml::Media::SolidColorBrush _sidePanelSessRightArms{ nullptr };
+        // Agentmaster (SIDE_PANEL.md §2w; the user's request of 2026-12-25, "make the search bar on the sidemenu can be hidden via
+        // a search icon. it also hides the filters and only cards remain"): the SEARCH button, the magnifier beside the funnel.
+        // Lit == the filter box, the stats line and the chips are shown; a click hides or shows them, and what they filter keeps
+        // filtering (_SidePanelToggleSearchBar). IsChecked is pinned to !_sidePanelSearchHidden like Sum's.
+        winrt::Windows::UI::Xaml::Controls::Primitives::ToggleButton _sidePanelSearchBtn{ nullptr };
+        // Its blue DOT: something in the hidden box still narrows the list (SidePanelSearchDotShown). A shape of its own over
+        // the button's top corner, in the button's grid cell and moved with it (_SidePanelApplyHeaderOrder) — never inside the
+        // button, whose rounded template would clip it.
+        winrt::Windows::UI::Xaml::FrameworkElement _sidePanelSearchDot{ nullptr };
+        // The white strokes of the magnifier and of the funnel: black while their button is lit (AgentSetHeaderInk), because a
+        // drawn picture does not take its button's foreground as text does.
+        winrt::Windows::UI::Xaml::Media::SolidColorBrush _sidePanelSearchInk{ nullptr };
+        winrt::Windows::UI::Xaml::Media::SolidColorBrush _sidePanelFilterInk{ nullptr };
+        std::wstring _sidePanelSearchTip; // the Search button's tooltip as last written (written again only when it changes: a list update runs often)
+        // Agentmaster (SIDE_PANEL.md §2w): ‹ › in the header, at its far end by the terminal — the tab row's own pair again
+        // (TAB_TRAIL.md): the same clicks, lists, holds and dimming, wired by the same _TabTrailWireButton and repainted by the
+        // same _TabTrailRefreshButtons. Each has a face gate of its own (its tooltip + state as last applied; empty == never).
+        winrt::Windows::UI::Xaml::Controls::Button _sidePanelBackBtn{ nullptr };
+        winrt::Windows::UI::Xaml::Controls::Button _sidePanelForwardBtn{ nullptr };
+        std::wstring _sidePanelBackFace;
+        std::wstring _sidePanelForwardFace;
+        // The strip of header buttons in the ⋯ menu (SIDE_PANEL.md §2w "The buttons you see"), while a menu holds one: weak, as
+        // the menu empties itself at its next open. A click in it — or another window's, through the settings broadcast —
+        // repaints it in place, because the menu stays open while the user picks.
+        winrt::weak_ref<winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem> _sidePanelButtonsStrip{ nullptr };
+        size_t _sidePanelButtonsStripCell{ SIZE_MAX }; // the strip's cell the keyboard is on (← →), SIZE_MAX == none: drawn with a brighter edge
         // Agentmaster (SIDE_PANEL.md §2r): the list's last line while history is on its way ("Loading 40 more… (120 of 1,284)"), or
         // while the filter asks for closed tabs the header's Closed toggle keeps out of the list (§2l "Closed tabs") — the
         // bottom spacer's child, bottom-aligned; the realize pass adds its height to the spacer while it shows, so it sits
         // under the last loaded card and never moves the content above it. Collapsed while there is nothing to say.
         winrt::Windows::UI::Xaml::Controls::TextBlock _sidePanelCardsFooter{ nullptr };
-        // top-row ⋯ button, the OUTERMOST of the three — at the window's edge, where the collapse chevron was (SIDE_PANEL.md
+        // top-row ⋯ button, the OUTERMOST of the line — at the window's edge, where the collapse chevron was (SIDE_PANEL.md
         // §2i): the rightmost docked right, the leftmost docked left (the line mirrors with the dock,
         // _SidePanelApplyHeaderOrder). Its MenuFlyout (held by the button's Flyout property) carries what the header's other
         // buttons did: Scroll to the selected tab (⌖, a check) · Card scope ▸ (LOCAL / GLOBAL) · Card order ▸ (the five
-        // board orders) · a separator · Dock on the left / right (⇄) · Collapse the side panel (« / ») — then, after a second
+        // board orders) · a separator · the strip that shows and hides the header's buttons, and what ‹ › go to (§2w) · a
+        // separator · Dock on the left / right (⇄) · Collapse the side panel (« / ») — then, after another
         // separator, Sessions… (the Sessions browser, a copy of the tab row ▾ menu's item, 2026-11-24: _ShowSessionsPage) and
         // Settings (the Agent Manager's cog over the tab on screen, 2026-11-20: _OpenAgentmasterSettingsInPlace). The menu
         // keeps no state: _SidePanelFillMoreMenu rebuilds its items from the live settings at every open; only its placement
         // (aligned on ⋯'s outer edge) is set ahead, by the dock apply. A member (not a local, like ⇄ was) so the one
         // AutomationId block names it with the panel's other controls.
         winrt::Windows::UI::Xaml::Controls::Button _sidePanelMoreBtn{ nullptr };
-        // The header grid (SIDE_PANEL.md §1): line 1 = the three buttons and a star spacer in four columns, line 2 = the
-        // filter box (with the AI toggle over its right end) spanning all four. Kept so every dock apply can mirror line 1
-        // (_SidePanelApplyHeaderOrder: the spacer's column, each button's column, the menu's placement); nothing else
-        // re-lays the header after the build.
+        // The header grid (SIDE_PANEL.md §1, §2w): line 1 = the eight buttons and a star spacer in nine columns, line 2 = the
+        // filter box (with the AI toggle over its right end) spanning all nine. Kept so every dock apply can mirror line 1
+        // (_SidePanelApplyHeaderOrder: the spacer's column, each button's column and whether it shows, the menu's placement)
+        // and so the Search button can take line 2 away (_SidePanelApplySearchBar); nothing else re-lays the header after the
+        // build.
         winrt::Windows::UI::Xaml::Controls::Grid _sidePanelHeader{ nullptr };
         winrt::Windows::UI::Xaml::Controls::Button _sidePanelStripBtn{ nullptr }; // the collapsed panel's LEATHER CARD (SIDE_PANEL.md §2q): the whole 12 x 40 DIP card is this button — its background the leather's body, its content the face (_sidePanelStripFace); am.side.expand
         // The vertical card list (inside its own ScrollViewer). VIRTUALIZED (SIDE_PANEL.md §2f): its children are
@@ -1194,10 +1241,23 @@ namespace winrt::TerminalApp::implementation
         // Same persistence contract as _sidePanelCollapsed: per window (WindowRecord::sidePanelSummaryHidden) and
         // the last change sets the new-window default (AppSettings::sidePanelSummaryHidden).
         bool _sidePanelSummaryHidden{ false };
-        // Agentmaster (SIDE_PANEL.md §2r): the "Sess" toggle — true == the closed sessions are listed below the open cards. Per
-        // window (WindowRecord::sidePanelHistory) with the last change as the new-window default (AppSettings::sidePanelHistory),
-        // the "Sum" contract.
+        // Agentmaster (SIDE_PANEL.md §2w): the SEARCH button — true == the filter box, the stats line and the chips are hidden and
+        // only the cards are left under the header's buttons. What they filter keeps filtering. Per window
+        // (WindowRecord::sidePanelSearchHidden) with the last change as the new-window default
+        // (AppSettings::sidePanelSearchHidden), the "Sum" contract.
+        bool _sidePanelSearchHidden{ false };
+        // The AI view was on when the box was hidden (SIDE_PANEL.md §2w): it lives in that box, so it is closed with it and
+        // comes back when the box does. True only while _sidePanelSearchHidden. While it is set the box's text is an unsent
+        // REQUEST, never a filter (_SidePanelSetAiMode), nothing empties it (_SidePanelClearFilterText), and the window record
+        // still says the AI view is on.
+        bool _sidePanelAiWaits{ false };
+        // Agentmaster (SIDE_PANEL.md §2r): closed sessions are listed. With _sidePanelHistoryOnly (§2w) the pair is what the
+        // Closed button steps through: neither == open sessions; this alone == the closed ones below the open cards; both ==
+        // ONLY the closed ones. Per window (WindowRecord::sidePanelHistory / sidePanelHistoryOnly) with the last change as the
+        // new-window default (AppSettings' two fields), the "Sum" contract. _sidePanelHistoryOnly is never true alone:
+        // _SidePanelStepClosedView, their one writer after the build, sets both from one SidePanelClosedView.
         bool _sidePanelHistoryOn{ false };
+        bool _sidePanelHistoryOnly{ false };
         // Agentmaster (SIDE_PANEL.md §2r): what the typed text ALSO matches while "Sess" is on — the hover panel's scope rows, a
         // mask of SidePanelHistory.h's kSidePanelHistoryScope* bits (0 = names, folders, branches, ids only). Per window with a
         // last-change default, like the toggle itself.
@@ -1249,9 +1309,10 @@ namespace winrt::TerminalApp::implementation
         // The card is built on the FIRST open (_SidePanelEnsureLaunchCard) and kept for the window's life; a window that never
         // opens it pays nothing. Closed by a press outside it, Esc, the "+" that opened it again, a launch, a tab switch, a
         // collapse and a dock flip. UI-thread-only, like every side panel member.
-        // The "+" header button (line 1: the innermost button, on the terminal's side of the funnel — the user's swap of
-        // 2026-11-10 — column 1 docked right, column 3 docked left: the line mirrors, _SidePanelApplyHeaderOrder). Its face
-        // is Segoe Fluent Icons' Add over an invisible "+" (SidePanelIconButtonFace), the funnel's face: one size for both.
+        // The "+" header button (line 1: the innermost of the tools, on the terminal's side of the funnel — the user's swap of
+        // 2026-11-10; the line mirrors with the dock, _SidePanelApplyHeaderOrder). Its face is the drawn green +
+        // (AgentSidePanelIcons.h, SIDE_PANEL.md §2w), one size with every other tool's; its accessible name is "Launch a
+        // session", never a "+".
         winrt::Windows::UI::Xaml::Controls::Button _sidePanelLaunchBtn{ nullptr };
         // The card's Popup, parented into Root() across its three rows (the tag editor's recipe), so its offsets are
         // Root-relative and it can sit anywhere in the window; null until the first click.
@@ -1324,9 +1385,10 @@ namespace winrt::TerminalApp::implementation
         // window's filters: the one record every surface reads and _SidePanelSetFilters alone writes. Persisted per window
         // only (WindowRecord::sidePanelFilters, seeded at the build, captured by _CaptureWindowRecord); never a global default.
         ::Agentmaster::SidePanelFilters _sidePanelFilters;
-        // The FUNNEL (header line 1: between "+" and "Sum" since the user's swap of 2026-11-10 — column 2 in both docks: the
-        // line mirrors around it, _SidePanelApplyHeaderOrder; the "+" button's face). A ToggleButton for its accent look alone: IsChecked is
-        // pinned to "a menu filter narrows the list" (_SidePanelUpdateFilterButton) — its own click's self-flip is undone.
+        // The FUNNEL (header line 1: between "+", the user's swap of 2026-11-10, and Search, their pick of 2026-12-25: "Beside the
+        // funnel"; _SidePanelApplyHeaderOrder). A ToggleButton for its accent look alone: IsChecked is pinned to "a menu filter
+        // narrows the list" (_SidePanelUpdateFilterButton) — its own click's self-flip is undone. It works the same while the
+        // Search button hides the filter box (§2w): what is picked in its panel applies.
         winrt::Windows::UI::Xaml::Controls::Primitives::ToggleButton _sidePanelFilterBtn{ nullptr };
         // The funnel's PANEL: a Root()-parented Popup holding a dark card (the "+" card's recipe), NOT a light-dismiss flyout
         // or a MenuFlyout — a menu closes at every click, and the user asked for one that stays open while they pick. The
@@ -5007,21 +5069,30 @@ namespace winrt::TerminalApp::implementation
         // (WindowRecord::sidePanel*) and every LAYOUT adjustment also RMWs the GLOBAL AppSettings
         // defaults so the last window to adjust seeds new windows — the card scope is the exception
         // (per-window only, no global default: a new window always starts LOCAL). The ⋯ menu's ⌖ item
-        // (GLOBAL, default ON) makes selecting a tab scroll the list to that tab's card. The header line is
-        // "+ Sum ⋯" docked right and its mirror "⋯ Sum +" docked left (⋯ at the window's edge): the ⋯ menu holds ⌖,
-        // the card scope, the card order, then the dock flip and the collapse (SIDE_PANEL.md §2i).
+        // (GLOBAL, default ON) makes selecting a tab scroll the list to that tab's card. The header line is six tools
+        // from the window's edge in — ⋯, Sum, Closed, Search, the funnel, + — and ‹ › by the terminal, each a picture the
+        // user can hide (SIDE_PANEL.md §2w): the ⋯ menu holds ⌖, the card scope, the card order, the strip that shows and
+        // hides those buttons, then the dock flip and the collapse (§2i).
         void _InitAgentSidePanel(); // build the panel UI into ContentArea (once, from _OnFirstLayout after the engine + window-record claim); seeds layout from the claimed record, else the AppSettings defaults
         void _SidePanelApplyDock(); // assign TabContent / splitter / panel host to the ContentArea columns per the GLOBAL AppSettings::sidePanelOnLeft, mirror the header's button line to match (_SidePanelApplyHeaderOrder), then re-apply widths (a dock flip rotates which column is the star)
-        // Lay the header's button line out for the dock in effect (SIDE_PANEL.md §2i): the mirror image of itself in the
-        // other dock, so ⋯ is always at the window's edge — docked right [ spacer * ][ + ][ Sum ][ ⋯ ], docked left
-        // [ ⋯ ][ Sum ][ + ][ spacer * ] — and the ⋯ menu opens aligned on ⋯'s outer edge (BottomEdgeAlignedRight /
-        // BottomEdgeAlignedLeft), spreading over the panel. Moves columns only (the star, each button's Grid.Column, the
-        // placement), never the Children order (appended + · Sum · ⋯; a reader of the line's order goes by screen position,
-        // not by the UI Automation tree); every write change-gated.
-        // Called by every _SidePanelApplyDock (the build's first apply runs before the panel is drawn).
-        //   returns - nothing; a no-op before the panel is built or when the header lacks its four columns.
+        // Lay the header's button line out for the dock in effect and the buttons the user hid (SIDE_PANEL.md §2i, §2w; the
+        // places are AgentMaster/SidePanelHeader.h's): the tools mirror with the dock, so ⋯ is always at the window's edge, and
+        // ‹ › stand by the terminal with the line's free room between — docked left [ ⋯ ][ Sum ][ Closed ][ Search ][ funnel ]
+        // [ + ][ spacer * ][ ‹ ][ › ], docked right [ ‹ ][ › ][ spacer * ][ + ][ funnel ][ Search ][ Closed ][ Sum ][ ⋯ ]. A hidden
+        // button is collapsed and the tools after it move up. The ⋯ menu opens aligned on ⋯'s outer edge
+        // (BottomEdgeAlignedRight / BottomEdgeAlignedLeft), spreading over the panel. Moves columns and visibilities only (the
+        // star, each button's Grid.Column, the placement), never the Children order (a reader of the line's order goes by
+        // screen position, not by the UI Automation tree); every write change-gated.
+        // Called by every _SidePanelApplyDock (the build's first apply runs before the panel is drawn) and by a click in the
+        // strip that hides a button.
+        //   returns - nothing; a no-op before the panel is built or when the header lacks its nine columns.
         //   throws  - nothing: a failed XAML write is logged (Rule #18) and leaves the line as the writes before it left it.
         void _SidePanelApplyHeaderOrder() noexcept;
+        // The narrowest the panel may be now (DIPs): what its cards need, or the header's line with the buttons this user keeps
+        // on it, whichever is wider (SidePanelHeaderMinWidth) — so no drag and no small window can push a button out of the
+        // panel. Read by the layout and by the width drag.
+        //   returns - the floor, at least 192. Never throws.
+        double _SidePanelMinWidthPx() const noexcept;
         void _SidePanelApplyLayout(); // re-derive the three column widths + the cards/summary row ratios from the live fractions + collapse state; safe pre-layout (a 0-width area defers to the next SizeChanged)
         void _SidePanelQueueLayout(); // coalesced _SidePanelApplyLayout on a clean dispatcher tick — the ONLY legal path from a layout-driven trigger (ContentArea.SizeChanged): a synchronous column-width write inside the layout pass risks XAML's E_LAYOUTCYCLE fail-fast (the tag-badge lesson)
         void _SidePanelRebuildCards(); // bring the card list up to date IN PLACE (SIDE_PANEL.md §2c): SnapshotLiveForCards -> scope -> search filter (ParseSessionQuery/MatchesQueryText) -> boardSort order (MakeSortKey/SortKeyLess) -> one model per ROW (stored in _sidePanelRowIds / _sidePanelRowModels) -> _SidePanelSyncRealizedCards (only the rows near the viewport get cards, §2f: update only the changed values of the realized cards that stay, create only the newly realized ones, the fewest removes/inserts/moves to the new order); also refreshes the count line and pays an owed ⌖ reveal. Never throws: a failure is logged (Rule #18), the list reset, and the next tick rebuilds it
@@ -5119,18 +5190,68 @@ namespace winrt::TerminalApp::implementation
         // Throws std::bad_alloc only (the std::function copies).
         void _SidePanelWireSummaryHandlers(implementation::AgentTabOverlay& overlay, const std::wstring& sid);
         void _SidePanelApplySettings(); // adopt GLOBAL settings changes (cog Save / cross-window broadcast): dock side live, an owed ⌖ reveal dropped when ⌖ turned off, wrap/truncate/previous + color-mode pushed into the summary overlay, then a forced rebuild (the new order); the ⋯ menu reads every setting at its next open
-        void _SidePanelPersistDefaults(bool width, bool split, bool collapsed, bool summaryHidden = false, bool aiMode = false, bool history = false, bool historyScopes = false); // the "last one to adjust sets the default" half: freshest-disk RMW of ONLY the flagged AppSettings sidePanel* fields (granular, so a width drag never exports this window's collapse or summary state), keeping _appSettings in step; `history` / `historyScopes` = the "Sess" toggle and its hover panel's scopes (SIDE_PANEL.md §2r)
+        void _SidePanelPersistDefaults(bool width, bool split, bool collapsed, bool summaryHidden = false, bool aiMode = false, bool history = false, bool historyScopes = false, bool searchHidden = false); // the "last one to adjust sets the default" half: freshest-disk RMW of ONLY the flagged AppSettings sidePanel* fields (granular, so a width drag never exports this window's collapse or summary state), keeping _appSettings in step; `history` = what the Closed button lists (both its fields), `historyScopes` = its hover panel's scopes (SIDE_PANEL.md §2r), `searchHidden` = the Search button (§2w)
         void _SidePanelToggleSummary(); // the "Sum" header toggle: show / hide the summary area (and its splitter); hidden switches every card to the RICH session tooltip beside the panel, shown back to the classic floating tip + the bound summary. Persists per window (record autosave) AND as the new-window default (RMW). Never throws: a failed card switch is logged per card (Rule #18)
         void _SidePanelUpdateSumButton(); // pin the "Sum" toggle's IsChecked to !_sidePanelSummaryHidden (after a click and at build) — the member is the truth, the ToggleButton's self-flip is not
 
-        // ===== SIDE_PANEL.md §2r — the "Sess" toggle: the closed sessions below the open cards =====
-        // The header's "Sess" click: flips _sidePanelHistoryOn, re-pins the button, persists like "Sum" (this window's record + the
-        // new-window default), then lists the history (a query on a worker; the list shows "Reading the closed sessions…" until
-        // it lands) or drops it (the list update leaves the closed rows out). Logs `[nav] sidepanel sess -> on|off`. No-op before
-        // the panel is built. Never throws: a failure is logged (Rule #18) and the list marked dirty.
-        void _SidePanelToggleHistory() noexcept;
-        // Pin the "Sess" toggle's IsChecked to _sidePanelHistoryOn (after a click and at build): the member is the truth, the
-        // ToggleButton's self-flip is not. A programmatic IsChecked raises no Click. Never throws (a refused write is logged).
+        // ===== SIDE_PANEL.md §2w — the Search button, and the buttons the user keeps on the line =====
+        // The Search button's click: hide the filter box, the stats line and the chips, or bring them back. What they filter
+        // keeps filtering either way. Hiding first gives the keyboard back to the terminal when the box (or a chip) holds it, and
+        // closes an AI view, which lives in the box — its conversation and the box's unsent request stay (_sidePanelAiWaits) —;
+        // showing brings that view back, else puts the caret in the box, ready to type. Persists like "Sum" (this window's
+        // record + the new-window default); logs `[nav] sidepanel search box -> shown|hidden`, never the words in it. Run on a
+        // clean tick, never inside the click: it takes away the very row the button's layout stands on. No-op before the panel
+        // is built. Never throws: a failure is logged (Rule #18) and the list marked dirty.
+        void _SidePanelToggleSearchBar() noexcept;
+        // Show or take away the header's second line and the row under it, to match _sidePanelSearchHidden: the box, its AI toggle
+        // and the toggle's signals, the gap between the two lines, and the stats + chips row (shown again by the list update that
+        // follows, never with a stale count). Every write change-gated. Called by the toggle and once by the build.
+        // Never throws (logged).
+        void _SidePanelApplySearchBar() noexcept;
+        // Repaint the Search button from the members: lit while the box shows, its strokes' color, its blue dot (the box is
+        // hidden and something still narrows the list), its tooltip and its item status. Called by the toggle, the build and
+        // every list update; change-gated. Never throws (logged).
+        void _SidePanelUpdateSearchButton() noexcept;
+        // A click in the ⋯ menu's strip: take one header button off the line, or put it back — in EVERY window, now and at the next
+        // start. A freshest-disk read-modify-write of AppSettings::sidePanelHiddenButtons alone, adopted here, the line re-laid
+        // (_SidePanelApplyDock), the strip repainted and the change broadcast; every other window follows through
+        // _SidePanelApplySettings. Changes nothing but the line: what a hidden button switched on stays on.
+        //   item - the button (‹ and › are one item).
+        // Never throws: a failed save or broadcast is logged (Rule #18), and this window's line shows the click either way.
+        void _SidePanelToggleHeaderItem(::Agentmaster::SidePanelHeaderItem item) noexcept;
+        // The strip itself (SIDE_PANEL.md §2w "The buttons you see"): one wide menu item holding a cell per header button — its
+        // picture over its short name —, lit while the button is on the line. A click in a cell acts at once and the menu stays
+        // open, like the Keep awake row's; ← and → move between the cells, Space and Enter switch one.
+        //   returns - the item, for _SidePanelFillMoreMenu to append (a plain submenu of check lines when XAML refuses the
+        //             row's template, so the choice never leaves the menu).
+        //   throws  - what building XAML elements throws; the menu's Opening handler contains it.
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItemBase _SidePanelMakeButtonsStrip();
+        // Repaint the open strip's cells from the settings and the keyboard's cell; a no-op while no menu holds one. Never
+        // throws (logged).
+        void _SidePanelPaintButtonsStrip() noexcept;
+        // Repaint one of the header's ‹ › (_TabTrailRefreshButtons decides, for both pairs): its tooltip — with the panel's 3 s
+        // wait —, enabled or not, dimmed when a click on it has nowhere to go, its item status. Change-gated on `face`.
+        //   direction - negative = ‹, positive = ›.
+        //   enabled   - a click or the right-click list has something to offer.
+        //   dimmed    - enabled for the list alone.
+        //   tip       - the tooltip.
+        //   status    - the item status ("" = a click goes somewhere).
+        //   face      - all of it as one string: equal to the last one = nothing to write.
+        // A no-op before the panel is built. Throws what a XAML write throws (the caller contains it).
+        void _SidePanelShowTrailButton(int direction, bool enabled, bool dimmed, const std::wstring& tip, const wchar_t* status, const std::wstring& face);
+
+        // ===== SIDE_PANEL.md §2r, §2w — the Closed button: the closed sessions below the open cards, or alone =====
+        // Which sessions the card list holds now (_sidePanelHistoryOn and _sidePanelHistoryOnly as one value). Never throws.
+        ::Agentmaster::SidePanelClosedView _SidePanelClosedView() const noexcept;
+        // The Closed button's click: step the list on — open sessions → open and closed → only closed → open —, re-pin the button
+        // and its picture, persist like "Sum" (this window's record + the new-window default), then list the history (a query on
+        // a worker; the list shows "Reading the closed sessions…" until it lands), only leave the open cards out (the answer is
+        // there already) or drop it. Logs `[nav] sidepanel sess -> off|on|only`. No-op before the panel is built. Never throws: a
+        // failure is logged (Rule #18) and the list marked dirty.
+        void _SidePanelStepClosedView() noexcept;
+        // Pin the Closed button to the members (after a click and at build): IsChecked, the ✕ on its pile, its item status. The
+        // members are the truth, the ToggleButton's self-flip is not. A programmatic IsChecked raises no Click. Never throws (a
+        // refused write is logged).
         void _SidePanelUpdateSessButton() noexcept;
         // Ask for a new history query: `debounce` (typing) waits ~200 ms for the next keystroke, otherwise one coalesced
         // Low-priority tick runs it. Collapsed, AI mode or Sess off: only marks it owed (the expand, the AI-off and the Sess-on
@@ -5346,7 +5467,9 @@ namespace winrt::TerminalApp::implementation
         // --- The header's ⋯ MENU (SIDE_PANEL.md §2i) ---
         // Fill the ⋯ button's MenuFlyout from the live state, at every open (the caller emptied it): Scroll to the selected
         // tab (⌖, checked while on) · Card scope ▸ (LOCAL / GLOBAL, the current one checked) · Card order ▸ (MOST ACTIVE ·
-        // MOST RECENT · NEWEST · OLDEST · A–Z, the current one checked) · a separator · Dock on the left / right (⇄) ·
+        // MOST RECENT · NEWEST · OLDEST · A–Z, the current one checked) · a separator · the strip of the header's buttons
+        // (_SidePanelMakeButtonsStrip, am.side.buttons; a pick keeps the menu open) · ‹ › go to ▸ (the tab you were at / the
+        // tab on the left or right, the current one checked) · a separator · Dock on the left / right (⇄) ·
         // Collapse the side panel (« / », pointing toward the docked edge) · a separator · Keep awake (the app-wide Keep Awake as a
         // segmented row, Off · Always · While running: _MakeKeepAwakeMenuItem, am.side.keepAwake; a pick keeps the menu open) ·
         // Sessions… (the Sessions browser:
@@ -5613,10 +5736,44 @@ namespace winrt::TerminalApp::implementation
         // the destructor can run on a pool thread (CLAUDE.md, "A fire_and_forget coroutine can drop the LAST page reference").
         // Never throws.
         void _TabTrailUnregisterWindow() noexcept;
-        // Take ‹ › from the tab row (TabRowControl's TabTrailBackButton / TabTrailForwardButton) and wire them: Click steps,
-        // ContextRequested (right-click, Shift+F10, the Menu key, a finger's hold) and a mouse press held kTabTrailHoldMs open
-        // the list of that direction. Their ids are am.strip.back / am.strip.forward. Never throws (logged).
+        // Take ‹ › from the tab row (TabRowControl's TabTrailBackButton / TabTrailForwardButton) and wire them
+        // (_TabTrailWireButton). Their ids are am.strip.back / am.strip.forward. Never throws (logged).
         void _TabTrailWireButtons() noexcept;
+        // Wire ONE ‹ or › — the tab row's, or the side panel header's (SIDE_PANEL.md §2w): Click steps (_TabArrowClicked),
+        // ContextRequested (right-click, Shift+F10, the Menu key, a finger's hold) and a mouse press held kTabTrailHoldMs open
+        // the list of that direction under it. The page is held weakly, the button never captured.
+        //   button       - the button; null does nothing.
+        //   direction    - negative = ‹, positive = ›.
+        //   automationId - its UI Automation id.
+        //   source       - which pair it belongs to, for the [nav] lines ("button", "side panel button"); a literal: the
+        //                  handlers keep the view for the button's life.
+        // Throws what a XAML registration throws (both callers contain it).
+        void _TabTrailWireButton(const Windows::UI::Xaml::Controls::Button& button, int direction, std::wstring_view automationId, std::wstring_view source);
+        // A click on ‹ or › (either pair): along the trail (_TabTrailStep), or to the tab right beside this one in the tab row
+        // while AppSettings::tabArrowsNeighbor is set (_TabArrowStepNeighbor) — TAB_TRAIL.md "What a click on ‹ › does".
+        //   direction - negative = ‹, positive = ›.
+        //   source    - the gesture, for the [nav] line.
+        // Never throws.
+        void _TabArrowClicked(int direction, std::wstring_view source) noexcept;
+        // Select the tab on the left (direction < 0) or on the right (> 0) of the one on screen, in this window's strip; from the
+        // Agent Manager page › goes to the first tab and ‹ to the last. No tab on that side: the boundary sound. The step is an
+        // ordinary tab switch, so the trail records it and Alt+[ comes back from it.
+        //   direction, source - as for _TabArrowClicked.
+        // Never throws (logged).
+        void _TabArrowStepNeighbor(int direction, std::wstring_view source) noexcept;
+        // THE ONE WRITER of AppSettings::tabArrowsNeighbor (the cog's choice box, the ⋯ menu's "‹ › go to"): a freshest-disk
+        // read-modify-write of that one field, adopted here, the arrows repainted, broadcast to every other window, and the
+        // cog's box re-synced. No-op when the value is already that.
+        //   neighbor - true = a click goes to the tab on the left / right; false = to the tab you were at.
+        //   source   - who asked, for the [nav] line.
+        // Never throws (a failed save or broadcast is logged; the others then adopt it at their next broadcast or launch).
+        void _SetTabArrowsNeighbor(bool neighbor, std::wstring_view source) noexcept;
+        // This window's tab row changed (a tab opened, closed or moved: _UpdateTabIndices), or another tab came on screen
+        // (_TabTrailNoteSelection, the ones the trail does not note included): repaint ‹ › on one coalesced low-priority tick,
+        // because what lies beside the tab on screen may be another tab now. A no-op unless the arrows are set to the
+        // neighbors — the trail's own changes repaint them otherwise —, so a restore of hundreds of tabs costs one flag test
+        // per tab. Never throws (logged).
+        void _TabArrowsQueueRefresh() noexcept;
         // Record what just came on screen in this window (_ApplyAgentTabSelection, a tab only: the Agent Manager page is no
         // stop). Only in the ACTIVE window — a background window's selection is not where the user looks; the activation
         // records it when the user comes to that window. A selection while the tab switcher previews is recorded at the
@@ -5670,9 +5827,11 @@ namespace winrt::TerminalApp::implementation
         // closed sessions dimmed. `anchor` places it (a button, the ▾ button, or the tab content's corner when null).
         // Never throws (logged).
         void _TabTrailOpenList(int direction, const winrt::Windows::UI::Xaml::FrameworkElement& anchor, std::wstring_view source) noexcept;
-        // Repaint ‹ › from the trail and what THIS window shows: enabled when there is somewhere to go or a row to list, dimmed
-        // when only closed stops lie that way, the tooltip naming where a click goes (with its key). Change-gated. Called by
-        // the hub for every window at every trail change, and when this window's page shows or hides. Never throws.
+        // Repaint ‹ › — the tab row's pair and the side panel's — from the trail and what THIS window shows: enabled when there is
+        // somewhere to go or a row to list, dimmed when a click has nowhere to go (only closed stops lie that way, or no tab
+        // stands on that side), the tooltip naming where a click goes (with its key). Change-gated per button. Called by the hub
+        // for every window at every trail change, when this window's page shows or hides, when the panel is built, and after a
+        // change of what a click does. Never throws.
         void _TabTrailRefreshButtons() noexcept;
         // The stop a tab is: a managed session's (its id) or a shell's (its first terminal's WT_SESSION, lowercased — the tab
         // is then remembered in _tabTrailShellTabs), with the title, folder and window it shows now when `withFacts` (false:

@@ -232,13 +232,16 @@ namespace Agentmaster
     // phrase, so ", closed ones included" reads right after either.
     //   filtered - as for SidePanelStatsCountWords.
     //   where    - the scope's words with their leading space (" in this window", " across all windows", plus ", closed ones
-    //              included" while the Closed toggle is on) — the caller's SidePanelScopeWords.
+    //              included" while the Closed toggle is on; " closed on this computer" in the "only closed" view, SIDE_PANEL.md
+    //              §2w) — the caller's.
+    //   scoped   - whether the card scope decides what is counted. False in the "only closed" view: the closed sessions are the
+    //              whole computer's in either scope, so naming the scope there would send the user to a switch that does nothing.
     //   returns  - the text.
     //   throws   - std::bad_alloc.
-    [[nodiscard]] inline std::wstring SidePanelStatsCountTip(bool filtered, std::wstring_view where)
+    [[nodiscard]] inline std::wstring SidePanelStatsCountTip(bool filtered, std::wstring_view where, bool scoped = true)
     {
         return (filtered ? std::wstring{ L"Cards listed of the sessions" } : std::wstring{ L"All the sessions" }) + std::wstring{ where } +
-               L" (Card scope in the \x22EF menu).";
+               (scoped ? L" (Card scope in the \x22EF menu)." : L".");
     }
 
     // A circle's tooltip: its state and count, then what a click on it does NOW — the same edit as the funnel's By State row

@@ -3002,6 +3002,14 @@ namespace winrt::TerminalApp::implementation
                 self->_SetTabRowAutoHide(on, L"cog");
             }
         });
+        // Agentmaster (TAB_TRAIL.md "What a click on ‹ › does"): the cog's choice of where a click on the arrows goes — the same
+        // INSTANT-APPLY shape: straight to the setting's one writer (the side panel's ⋯ menu is the other caller).
+        content->SetTabArrowsHandler([weakThis](bool neighbor) {
+            if (auto self = weakThis.get())
+            {
+                self->_SetTabArrowsNeighbor(neighbor, L"cog");
+            }
+        });
         // Settings cog: seed the dialog with the loaded settings, and persist + apply on Save.
         content->SetSettings(_appSettings);
         content->SetSettingsHandler([weakThis](::Agentmaster::AppSettings s) {
@@ -3078,8 +3086,14 @@ namespace winrt::TerminalApp::implementation
                     s.sidePanelCollapsed = disk.sidePanelCollapsed;
                     s.sidePanelSummaryHidden = disk.sidePanelSummaryHidden; // the header "Sum" toggle — written by its own RMW, never by this form
                     s.sidePanelAiMode = disk.sidePanelAiMode; // the filter box's "AI" toggle (SIDE_PANEL.md §2h) — its own RMW too
-                    s.sidePanelHistory = disk.sidePanelHistory; // the header's "Sess" toggle (SIDE_PANEL.md §2r) — its own RMW
-                    s.sidePanelHistoryScopes = disk.sidePanelHistoryScopes; // the Sess hover panel's scopes — their own RMW
+                    s.sidePanelHistory = disk.sidePanelHistory; // the header's Closed button (SIDE_PANEL.md §2r) — its own RMW
+                    s.sidePanelHistoryOnly = disk.sidePanelHistoryOnly; // ...its third view, "only closed" (§2w): always from the same place as the line above
+                    s.sidePanelHistoryScopes = disk.sidePanelHistoryScopes; // the Closed button's hover panel's scopes — their own RMW
+                    s.sidePanelSearchHidden = disk.sidePanelSearchHidden; // the header's Search button (§2w) — its own RMW
+                    // ...and the header's hidden buttons (§2w "The buttons you see"): written only by a click in the ⋯ menu's strip
+                    // (_SidePanelToggleHeaderItem), never this form — and never learned by the Manager content's copy that the
+                    // board-sort cycle carries here, so without this line the next sort click would bring the buttons back.
+                    s.sidePanelHiddenButtons = disk.sidePanelHiddenButtons;
                     // ...and the header's ⌖ scroll-to-tab toggle, written by its own RMW. It matters most
                     // HERE: the board-sort cycle reaches this sink too, carrying the Manager content's
                     // _appSettings, which never learns of THIS window's own flip (the toggle lives on the
@@ -3095,6 +3109,9 @@ namespace winrt::TerminalApp::implementation
                     // stale form copy (or the board-sort cycle's content copy, which never learns of this window's own flip)
                     // must not undo a flip made since the cog opened.
                     s.autoHideTabRow = disk.autoHideTabRow;
+                    // ...and where a click on ‹ › goes (TAB_TRAIL.md "What a click on ‹ › does"): its two writers, the cog's choice
+                    // box and the side panel's ⋯ menu, are INSTANT-APPLY RMWs (_SetTabArrowsNeighbor) too.
+                    s.tabArrowsNeighbor = disk.tabArrowsNeighbor;
                     s.powerShell7AskAtStart = disk.powerShell7AskAtStart; // POWERSHELL7.md: the question's own "Not now", never this form
 
                 }
@@ -3973,6 +3990,9 @@ namespace winrt::TerminalApp::implementation
         // RENDERING.md §4c: same for the hidden-tab policy (through the ONE combiner).
         const bool hiddenRenderingChanged = _appSettings.pauseHiddenTerminals != settings.pauseHiddenTerminals ||
                                             ::Agentmaster::HiddenTerminalReleaseDelayMs(_appSettings) != ::Agentmaster::HiddenTerminalReleaseDelayMs(settings);
+        // Where a click on ‹ › goes (TAB_TRAIL.md "What a click on ‹ › does"): the arrows' tips and dimming are worth a repaint
+        // only when it changed.
+        const bool tabArrowsChanged = _appSettings.tabArrowsNeighbor != settings.tabArrowsNeighbor;
         _appSettings = settings;
         // Agentmaster: the tab-strip close affordances (show-X / middle-click close) are GLOBAL, so a
         // change made in another window must re-apply to THIS window's tabs live (the source window
@@ -4001,6 +4021,10 @@ namespace winrt::TerminalApp::implementation
         // switch in another window floats (or brings back) THIS window's row too. Its cog's switch follows through the
         // content's ApplyExternalSettings below.
         _ApplyTabRowAutoHide();
+        if (tabArrowsChanged)
+        {
+            _TabTrailRefreshButtons(); // both pairs, the tab row's and the side panel's; noexcept
+        }
         // Per-tab overlay rest/hover opacities are GLOBAL (TAB_OVERLAY.md) — apply a change made in another
         // window to this window's overlays live too.
         _RefreshOverlayOpacities();

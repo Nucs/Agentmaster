@@ -177,6 +177,9 @@
          with a XAML island of its own (the side panel card with its live status icon), stacked on the main screen. -->
     <ClInclude Include="AgentNotificationCards.h" />
     <ClInclude Include="AgentLeatherCard.h" />
+    <!-- Agentmaster (SIDE_PANEL.md section 2w): the PICTURES on the side panel's header buttons, as XAML shapes on a 16 x 16
+         grid - the header line and the strip in its menu draw the same ones. -->
+    <ClInclude Include="AgentSidePanelIcons.h" />
     <ClInclude Include="AgentLaunchBar.h" />
     <ClInclude Include="AgentClipboard.h" />
     <ClInclude Include="AgentCopyActions.h" />
@@ -417,6 +420,10 @@
          numbers and their "yyyy-mm-dd" text in the window record, the per-window count's two events and the zone around the
          card (pure, header-only; TestSidePanelCardReach). -->
     <ClInclude Include="AgentMaster\SidePanelCardReach.h" />
+    <!-- Agentmaster (SIDE_PANEL.md section 2w): the side panel's HEADER LINE - its eight buttons, where each stands in both
+         docks, which of them the user hid (the words settings.json holds), how narrow the panel may get, and what the Search
+         button says about the filters it hides (pure, header-only; TestSidePanelHeader). Drawn by AgentSidePanelIcons.h. -->
+    <ClInclude Include="AgentMaster\SidePanelHeader.h" />
     <!-- Agentmaster (SIDE_PANEL.md section 2o): the side panel's floating RENAME CARD - what its commit hands the one rename seam:
          the trim every rename path applies, the box's copy of a title (its line breaks as the TextBox's lone CR), the
          line-break-blind comparison, and the verdict (blank or untouched renames nothing) (pure, header-only;

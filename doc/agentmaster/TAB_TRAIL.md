@@ -1,8 +1,8 @@
 # The tab trail: Back and Forward through the tabs you visited
 
-Written 2026-11-25. NOT BUILT. The next build must PURGE: `TerminalPage.h` gained data members, and
-`TerminalSettingsModel/AllShortcutActions.h` gained three actions, which changes the generated `ShortcutAction` enum and
-`ShortcutActionDispatch.idl`.
+Written 2026-11-25 (commit 368261007; in production 0.8.0.25 and dev 0.0.1.47). 2026-12-25: a second pair of ‹ › in the side
+panel's header, and a setting for what a click on ‹ › goes to (*What a click on ‹ › does*, below) — NOT BUILT yet; the next build
+must PURGE (`TerminalPage.h` and `SessionModels.h` gained data members).
 
 Agentmaster records the tabs you look at, in every window, as one trail. You can go Back and Forward along it, as in a
 browser. The trail survives a restart.
@@ -10,7 +10,9 @@ browser. The trail survives a restart.
 Code:
 - `AgentMaster/TabTrail.h`: the pure model. The engine harness tests it (`tests_tabtrail.cpp`, `TestTabTrail`).
 - `TerminalPage.AgentTabTrail.cpp`: the process-wide hub and each window's part of the trail.
-- `TabRowControl.xaml`: the `‹` `›` buttons.
+- `TabRowControl.xaml`: the tab row's `‹` `›` buttons. The side panel header's own pair is built by `_InitAgentSidePanel`
+  (`TerminalPage.AgentSidePanel.cpp`, SIDE_PANEL.md §2w). Both are wired by `_TabTrailWireButton` and repainted by
+  `_TabTrailRefreshButtons`.
 - `Persistence.{h,cpp}`: `tab-trail.json`.
 - `TerminalSettingsModel`: the actions `agentTabTrailBack`, `agentTabTrailForward` and `agentTabTrailList`.
 
@@ -33,13 +35,17 @@ How the picks were read:
 - The command palette entries appear anyway: every Windows Terminal action with a name is listed in the palette and in
   Settings ▸ Actions.
 - The mouse's thumb buttons (XButton1 / XButton2) do nothing.
+- The side panel's header was not picked then. A month later the user asked for it: "Also lets add the < > buttons to the
+  sidemenu" (2026-12-25). It has a pair of its own now, at the header's end by the terminal, which the user can hide
+  (SIDE_PANEL.md §2w).
 
 ## 2. What the user sees
 
 - **‹ ›** sit left of Home in the tab strip's header, the order a browser's toolbar uses.
   - With Home, they sit on the row's middle line, level with `+` and `▾`, however tall a two- or three-line tab title
     makes the row (TAB_STRIP.md "‹, › and Home, centred on the row").
-  - A click goes one stop back or forward.
+  - A click goes one stop back or forward. A setting makes it the tab on the left or right instead (*What a click on ‹ ›
+    does*, below).
   - A right-click, Shift+F10, the Menu key, a finger's hold, or a mouse press held for half a second opens that
     direction's list. It works like the browser's back-button menu.
   - A button is disabled when nothing lies that way.
@@ -47,6 +53,9 @@ How the picks were read:
   - The tooltip names where a click goes: "Back to “kvnode” (Alt+[)", plus "in window “Ops”" when the stop is in another
     window.
   - Ids: `am.strip.back` and `am.strip.forward`. Item status: `""` (a step exists), `closed sessions only`, or `nothing`.
+  - **The side panel's header has the same pair** (SIDE_PANEL.md §2w): the same clicks, lists, holds, tooltips and graying, its
+    lists opening under the button that was pressed. Ids: `am.side.back` and `am.side.forward`. Its tooltips wait the panel's
+    3 s, and "Tab history…" at the end of its lists opens the whole list there, not under the tab row's `▾`.
 - **Alt+[ / Alt+]** step Back and Forward wherever Ctrl+Tab works, including over a focused text box on the Agent Manager
   page (`_ManagerPaneNavPreviewKeyDown`).
   - They are always handled. With nowhere to go, the boundary sound plays (the sound Alt+↑ / Alt+↓ make at the first
@@ -85,6 +94,40 @@ How the picks were read:
 
   The dialog has buttons only and is tagged agentmaster-dark (CLAUDE.md: a text box in a ContentDialog gets no keys
   under XAML Islands). One dialog at a time per window.
+
+### What a click on ‹ › does
+
+2026-12-25, NOT BUILT yet. The user's request: *"have a configuration if left and right actually on click moves to previous tab
+you were at or moves literally the left tab or right tab. where the default is previous approach and not left right."*
+
+One setting for both pairs of arrows and every window, `AppSettings::tabArrowsNeighbor`:
+
+| The setting | ‹ goes to | › goes to | Nothing that way |
+|---|---|---|---|
+| **The tab you were at** (the default) | one stop back along the trail, in any window | one stop forward | the arrow is dimmed, or disabled when its list is empty too |
+| **The tab on the left or right** | the tab to the left of the one on screen, in this window's tab row | the tab to its right | the same |
+
+- **Only the CLICK changes.** Alt+[ / Alt+] and the lists of a right-click or a hold follow the trail in both settings, so the way
+  back is always there. The tooltip then names them with the list, not with the click: "The tab on the left: “kvnode”", and below
+  it "Right-click or hold for the tabs you were at; Alt+[ goes back through them."
+- **It stops at the ends** (`TabArrowNeighbor`, pure): the first tab has no tab on its left, and a jump across a strip of hundreds
+  of tabs is not what a click on an arrow asks for. From the Agent Manager page › goes to the first tab and ‹ to the last, as the
+  next-tab and previous-tab keys do from there. A click with no tab on that side plays the boundary sound; the item status is
+  `no tab there` when the arrow stays enabled for its list, `nothing` when it is disabled.
+- **The step is an ordinary tab switch** (`_SelectTab`): it leaves the Agent Manager page, a dormant tab starts, and the trail
+  records the visit, so Alt+[ comes back from it.
+- **Where it is set**, at once and in every window: the cog, Tabs & Overlay ▸ TAB STRIP, "A click on the ‹ › arrows goes to"
+  (`am.settings.tabArrows`), and the side panel's `⋯` menu, "‹ › go to: …" (`am.side.arrows`, SIDE_PANEL.md §2w). Both call one
+  writer, `_SetTabArrowsNeighbor`: a freshest-disk read-modify-write of that one field, then a broadcast. The cog's Save never
+  writes it.
+- **What repaints the arrows.** The trail's own changes do, in every window, as before. Set to the neighbors they also go stale
+  when a tab opens, closes or moves (`_UpdateTabIndices`) and at every tab switch (`_TabTrailNoteSelection`, a tab the trail does
+  not note included): each asks for one coalesced tick (`_TabArrowsQueueRefresh`). With the default setting that is one flag test,
+  so a restore of hundreds of tabs pays nothing.
+- In hooks.log: `[nav] tab-arrows left|right (button | side panel button) -> tab N of M`, or `-> no tab on that side`; the setting:
+  `[nav] tab arrows go to -> the tab beside|the tab you were at (cog | the side panel menu)`.
+- Tests: `TestTabArrowNeighbor` (`tests_tabtrail.cpp`), the key in `TestAppSettings`, and phases 4 and 5 of SP-25
+  (flows/02-side-panel.md). None was run.
 
 ## 3. The rules (TabTrail.h)
 
@@ -136,7 +179,7 @@ How the picks were read:
   - **facts**: the title, folder, window name, state dot and whether the tab is dormant.
   - **show**: select the tab, leave the Agent Manager page, reveal the tab in the strip, and bring the window to the front
     (`_FocusClaudeSessionTab`'s recipe).
-  - **changed**: repaint ‹ ›.
+  - **changed**: repaint ‹ ›, the tab row's pair and the side panel's.
   - **shellPlaces**: its shell tabs' places.
 - Each window keeps `_tabTrailOnScreen`, the stop it shows. It sets the value at every selection and every page show,
   and a re-key updates it. ‹ › and Back / Forward read this value instead of resolving the focused tab's session at every
@@ -177,6 +220,10 @@ How the picks were read:
   new window has shown it (that window records it on arrival). Until then the stop reads as gone, and the next save
   prunes it.
 - **Live checks owed on a build:**
+  - the side panel's ‹ ›: a click, a right-click and a hold each do what the tab row's do, the list opening under the arrow that
+    was pressed; both pairs gray together;
+  - set to the tab on the left or right (the cog, then the `⋯` menu; the other place shows it at once, another window too): ‹ and ›
+    walk the tab row, grey at its ends, follow a tab that is dragged, closed or opened beside this one, and Alt+[ comes back;
   - ‹ › in the header beside Home, at 100 % and 150 %;
   - the hold and the right-click lists (mouse, Shift+F10, touch);
   - Alt+[ / Alt+] on a terminal and on the Agent Manager page (a focused text box);
@@ -186,4 +233,5 @@ How the picks were read:
   - the reopen dialog (Open / Transcript / Cancel);
   - a quit and restart with sessions and shells (the trail comes back; shells resolve);
   - the Hebrew keyboard layout.
-- **e2e:** no flow is written yet. The ids above are the hooks for one.
+- **e2e:** no flow of the trail itself is written yet; the ids above are the hooks for one. SP-25 steps back once with the side
+  panel's ‹ and tests the left / right setting (written 2026-12-25, never run).

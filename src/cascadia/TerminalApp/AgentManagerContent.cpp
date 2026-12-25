@@ -1063,6 +1063,39 @@ namespace winrt::TerminalApp::implementation
         _seedingAutoHideTabRow = false;
     }
 
+    // Agentmaster (TAB_TRAIL.md "What a click on ‹ › does"): see AgentManagerContent.h.
+    //   handler - called with every USER pick of the cog's box (never for a seed or a sync): true = the tab on the left / right.
+    void AgentManagerContent::SetTabArrowsHandler(std::function<void(bool)> handler)
+    {
+        _tabArrowsHandler = std::move(handler);
+    }
+
+    // Agentmaster (TAB_TRAIL.md "What a click on ‹ › does"): see AgentManagerContent.h. The copy in _appSettings is written
+    // FIRST: the box's SelectionChanged acts only on a pick that differs from it, so the write below — whenever its event
+    // arrives — reads as what it is, a sync. (With two choices a user's pick always differs from the one shown.)
+    //   neighbor - the choice to show.
+    void AgentManagerContent::SyncTabArrowsChoice(const bool neighbor) noexcept
+    {
+        _appSettings.tabArrowsNeighbor = neighbor;
+        if (!_setTabArrows)
+        {
+            return; // the cog was never built: its first open seeds from disk
+        }
+        try
+        {
+            const int32_t index = neighbor ? 1 : 0;
+            if (_setTabArrows.SelectedIndex() != index)
+            {
+                _setTabArrows.SelectedIndex(index);
+            }
+        }
+        catch (...)
+        {
+            // The box shows a stale choice until the cog's next open re-seeds it from disk (Rule #18: logged).
+            ::Agentmaster::AgentLogCaughtException(L"SyncTabArrowsChoice");
+        }
+    }
+
     // Agentmaster (cross-window settings broadcast): a GLOBAL setting changed in ANOTHER window — adopt
     // the merged settings and re-apply what this window renders live. Runs on THIS window's UI thread
     // (the engine sink marshals here). We do NOT push these back through _settingsSink (that would loop
@@ -1079,6 +1112,8 @@ namespace winrt::TerminalApp::implementation
         // The auto-hiding tab row (TAB_STRIP.md "Auto-hiding the tab row") flipped in another window: an open cog here shows it
         // at once (its switch is instant-apply, so a stale switch would read as the setting's state).
         SyncTabRowAutoHideSwitch(settings.autoHideTabRow);
+        // ...and so does the choice of where a click on ‹ › goes (TAB_TRAIL.md "What a click on ‹ › does"), for the same reason.
+        SyncTabArrowsChoice(settings.tabArrowsNeighbor);
         _Refresh();
     }
 

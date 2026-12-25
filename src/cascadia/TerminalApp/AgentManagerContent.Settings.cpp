@@ -2385,6 +2385,45 @@ namespace winrt::TerminalApp::implementation
             }
         });
         panel.Children().Append(_setAutoHideTabRow);
+        // TAB STRIP: where a click on the ‹ › arrows goes (TAB_TRAIL.md "What a click on ‹ › does"; AppSettings::
+        // tabArrowsNeighbor, GLOBAL, default: the tab you were at). The user's request of 2026-12-25: "have a configuration if
+        // left and right actually on click moves to previous tab you were at or moves literally the left tab or right tab. where
+        // the default is previous approach and not left right." INSTANT-APPLY like the switch above: a pick goes straight to the
+        // page's one writer (_tabArrowsHandler -> TerminalPage::_SetTabArrowsNeighbor), which the side panel's ⋯ menu calls
+        // too, and this form's Save never writes the field (both Save preserve blocks keep it from disk).
+        _setTabArrows = ComboBox{};
+        _setTabArrows.Header(winrt::box_value(L"A click on the \x2039 \x203A arrows goes to"));
+        _setTabArrows.Items().Append(winrt::box_value(L"The tab you were at (default)")); // index 0 == tabArrowsNeighbor false
+        _setTabArrows.Items().Append(winrt::box_value(L"The tab on the left or right")); // index 1 == tabArrowsNeighbor true
+        AgentSetAutomationId(_setTabArrows, L"am.settings.tabArrows");
+        AgentSetTip(_setTabArrows, L"Where a click on \x2039 and \x203A goes: the pair at the left end of the tab row, and the pair in the side panel's header.\n\nThe tab you were at (the default): \x2039 goes back through the tabs you visited, in every window, and \x203A forward again, like a web browser's arrows.\n\nThe tab on the left or right: \x2039 selects the tab to the left of the one you are on, in this window's tab row, and \x203A the one to its right. At the end of the row the arrow is dimmed. From the Agent Manager page \x203A goes to the first tab and \x2039 to the last.\n\nEither way the keys (Alt+[ and Alt+], unless you changed them) and the list that a right-click on an arrow opens stay with the tabs you visited. The side panel's \x22EF menu has the same choice. Applies at once in every window \x2014 no Save needed.");
+        _setTabArrows.SelectionChanged([this](const IInspectable&, const SelectionChangedEventArgs&) {
+            // Guarded: this runs straight off a XAML event, where an escape would fail-fast the app over a settings write. A
+            // failed pick is logged and harmless: the box re-seeds from disk at the next cog open.
+            try
+            {
+                const int32_t index = _setTabArrows.SelectedIndex();
+                const bool neighbor = index == 1;
+                if (index < 0 || neighbor == _appSettings.tabArrowsNeighbor)
+                {
+                    return; // no choice yet, or a seed / a sync (SyncTabArrowsChoice wrote the copy first): not a user's pick
+                }
+                _appSettings.tabArrowsNeighbor = neighbor;
+                if (_tabArrowsHandler)
+                {
+                    _tabArrowsHandler(neighbor);
+                }
+                else
+                {
+                    ::Agentmaster::LogNav(L"tab arrows choice picked with no handler wired (nothing saved)");
+                }
+            }
+            catch (...)
+            {
+                ::Agentmaster::AgentLogCaughtException(L"cog: the arrows' choice box");
+            }
+        });
+        panel.Children().Append(_setTabArrows);
 
         // Agentmaster (tab sizing): the TAB SIZE section — how wide and tall every tab is and how its title
         // reads (AppSettings::tabWidthMode / tabMinWidth / tabMaxWidth / tabTitleFontSize /
@@ -4019,18 +4058,24 @@ namespace winrt::TerminalApp::implementation
         // The auto-hiding tab row's switch (TAB_STRIP.md "Auto-hiding the tab row"): seeded from DISK, not the in-memory copy —
         // it is INSTANT-APPLY, and the strip's ▾ menu (in this or another window) may have flipped it since this copy was
         // made. Behind the latch, cleared on every path (SyncTabRowAutoHideSwitch's contract); a failed read keeps the copy.
+        // The arrows' choice box under it (TAB_TRAIL.md "What a click on ‹ › does") is built with it and instant-apply too, its
+        // other writer the side panel's ⋯ menu: the same read seeds it.
         if (_setAutoHideTabRow)
         {
             bool diskOn = _appSettings.autoHideTabRow;
+            bool diskArrows = _appSettings.tabArrowsNeighbor;
             try
             {
-                diskOn = ::Agentmaster::LoadAppSettings().autoHideTabRow;
+                const auto disk = ::Agentmaster::LoadAppSettings();
+                diskOn = disk.autoHideTabRow;
+                diskArrows = disk.tabArrowsNeighbor;
             }
             catch (...)
             {
-                ::Agentmaster::AgentLogCaughtException(L"cog open: reading the tab row auto-hide setting");
+                ::Agentmaster::AgentLogCaughtException(L"cog open: reading the tab row's instant-apply settings");
             }
             SyncTabRowAutoHideSwitch(diskOn);
+            SyncTabArrowsChoice(diskArrows);
         }
         // TAB SIZE: seed the two combos + the four sliders from the saved values — clamped / normalized the
         // way the page applies them (TerminalPage::_ApplyTabSizingSettings), so the form never shows a value
@@ -5671,12 +5716,16 @@ namespace winrt::TerminalApp::implementation
             _appSettings.sidePanelCollapsed = disk.sidePanelCollapsed;
             _appSettings.sidePanelSummaryHidden = disk.sidePanelSummaryHidden; // the header "Sum" toggle's own RMW — this form never edits it
             _appSettings.sidePanelAiMode = disk.sidePanelAiMode; // the filter box's "AI" toggle's own RMW (SIDE_PANEL.md §2h) — this form never edits it
-            _appSettings.sidePanelHistory = disk.sidePanelHistory; // the header "Sess" toggle's own RMW (SIDE_PANEL.md §2r) — this form never edits it
-            _appSettings.sidePanelHistoryScopes = disk.sidePanelHistoryScopes; // the Sess hover panel's scopes — written by their own RMW, never this form
+            _appSettings.sidePanelHistory = disk.sidePanelHistory; // the header's Closed button's own RMW (SIDE_PANEL.md §2r) — this form never edits it
+            _appSettings.sidePanelHistoryOnly = disk.sidePanelHistoryOnly; // ...its third view, "only closed" (§2w): written with the line above, so always kept with it
+            _appSettings.sidePanelHistoryScopes = disk.sidePanelHistoryScopes; // the Closed button's hover panel's scopes — written by their own RMW, never this form
+            _appSettings.sidePanelSearchHidden = disk.sidePanelSearchHidden; // the header's Search button's own RMW (SIDE_PANEL.md §2w) — this form never edits it
+            _appSettings.sidePanelHiddenButtons = disk.sidePanelHiddenButtons; // the header's hidden buttons: a click in the ⋯ menu's strip is their own RMW (SIDE_PANEL.md §2w) — this form never edits them
             _appSettings.sidePanelScrollToSelectedTab = disk.sidePanelScrollToSelectedTab; // the header ⌖ toggle's own RMW — this form never edits it
             _appSettings.sidePanelFilterSections = disk.sidePanelFilterSections; // the funnel panel's expanded sections: a section header's own RMW (SIDE_PANEL.md §2l) — this form never edits it
             _appSettings.powerShell7AskAtStart = disk.powerShell7AskAtStart; // the PowerShell 7 question's own "Not now" (POWERSHELL7.md)
             _appSettings.autoHideTabRow = disk.autoHideTabRow; // the auto-hiding tab row: its switch here and the strip's ▾ menu item are instant-apply writers (TerminalPage::_SetTabRowAutoHide) — this form's Save never writes it
+            _appSettings.tabArrowsNeighbor = disk.tabArrowsNeighbor; // where a click on ‹ › goes: its box here and the side panel's ⋯ menu are instant-apply writers (TerminalPage::_SetTabArrowsNeighbor) — this form's Save never writes it
         }
         // MESSAGING.md: commit the bot token to Windows Credential Manager BEFORE the sink runs, so the engine
         // service's Apply (called by the page's settings handler) finds the new token. A typed token replaces the

@@ -299,6 +299,18 @@ namespace winrt::TerminalApp::implementation
         // must not show a stale state. Also updates this content's copy of the setting. No-op before the cog is built.
         // Never throws (a refused write is logged; the switch re-seeds from disk at the next cog open).
         void SyncTabRowAutoHideSwitch(bool on) noexcept;
+        // Agentmaster (TAB_TRAIL.md "What a click on ‹ › does"): the cog's "A click on the ‹ › arrows goes to" choice box is
+        // INSTANT-APPLY like the switch above — a user's pick calls `handler(neighbor)` at once
+        // (TerminalPage::_SetTabArrowsNeighbor: save, repaint, broadcast); the cog's Save never writes the field. An empty
+        // handler leaves the box inert (logged on a pick).
+        //   handler - gets true for the tab on the left / right, false for the tab you were at.
+        void SetTabArrowsHandler(std::function<void(bool)> handler);
+        // Agentmaster (TAB_TRAIL.md "What a click on ‹ › does"): show the choice in the cog's box without firing its handler —
+        // it changed elsewhere (the side panel's ⋯ menu in this window, or a broadcast from another), and an open cog must not
+        // show a stale state. Also updates this content's copy of the setting. No-op on the box before the cog is built. Never
+        // throws (a refused write is logged; the box re-seeds from disk at the next cog open).
+        //   neighbor - true = the tab on the left / right; false = the tab you were at.
+        void SyncTabArrowsChoice(bool neighbor) noexcept;
         // Agentmaster (cross-window settings broadcast): adopt GLOBAL settings that were changed in
         // ANOTHER window (the cog Save, or the Explorer-Tree / Triage-Board sort toggle) and re-apply the
         // bits THIS window renders live — refresh _appSettings (so future spawns use the latest globals)
@@ -2182,6 +2194,8 @@ namespace winrt::TerminalApp::implementation
         winrt::Windows::UI::Xaml::Controls::ToggleSwitch _setAutoHideTabRow{ nullptr }; // TAB STRIP: auto-hide the tab row (TAB_STRIP.md "Auto-hiding the tab row"; OFF by default; GLOBAL; INSTANT-APPLY through _tabRowAutoHideHandler — the strip's ▾ menu item is the other writer, never this form's Save)
         bool _seedingAutoHideTabRow{ false }; // latch: a programmatic IsOn (the cog-open seed, SyncTabRowAutoHideSwitch) must not re-fire the switch's instant-apply handler
         std::function<void(bool)> _tabRowAutoHideHandler; // the page's _SetTabRowAutoHide, set by SetTabRowAutoHideHandler
+        winrt::Windows::UI::Xaml::Controls::ComboBox _setTabArrows{ nullptr }; // TAB STRIP: where a click on ‹ › goes (AppSettings::tabArrowsNeighbor, TAB_TRAIL.md "What a click on ‹ › does"; item 0 = the tab you were at, the default; item 1 = the tab on the left / right; GLOBAL; INSTANT-APPLY through _tabArrowsHandler — the side panel's ⋯ menu is the other writer, never this form's Save). No latch: a pick equal to _appSettings' copy is a seed or a sync
+        std::function<void(bool)> _tabArrowsHandler; // the page's _SetTabArrowsNeighbor, set by SetTabArrowsHandler
         // TABS — the TAB SIZE section (AppSettings::tabWidthMode / tabMinWidth / tabMaxWidth /
         // tabTitleFontSize / tabTitleFontWeight / tabMinHeight). GLOBAL; the page applies them live on Save
         // (TerminalPage::_ApplyTabSizingSettings). The four sliders show their value in their Header

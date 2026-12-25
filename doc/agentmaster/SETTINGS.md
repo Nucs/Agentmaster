@@ -25,7 +25,7 @@ Shift+Tab cycle inside the card.
 | Commands | The /handover family ([COMMANDS.md](COMMANDS.md) §6). A **Reset** restores this tab's shipped defaults (form only: Save commits, Cancel discards). |
 | Notifications | Which state changes notify, the focused-tab skip, the sound. |
 | Messaging | The Telegram bot ([MESSAGING.md](MESSAGING.md) §21). |
-| Tabs & Overlay | Close affordances, tab size, the rename key and title naming, the favorite marker, tab colors, the status-flash color, overlay opacity, the collapsed side panel's card. |
+| Tabs & Overlay | Close affordances, the auto-hiding tab row, what a click on ‹ › goes to, tab size, the rename key and title naming, the favorite marker, tab colors, the status-flash color, overlay opacity, the collapsed side panel's card. |
 | Claude | Which native `claude.exe`, how long Claude keeps session history, the mods Agentmaster loads into its Claude tabs, which tools count as questions. |
 | About | Version and build, updates, the active profile folder, Debug Mode, uninstall. |
 
@@ -293,6 +293,11 @@ Shift+Tab cycle inside the card.
   and the strip's `▾` menu item are the two writers of the one field (`TerminalPage::_SetTabRowAutoHide`: a
   freshest-disk RMW, then a broadcast), so both stay in step and the cog's Save never writes it (both Save preserve blocks
   restore it from disk). Needs Windows Terminal's tabs in the title bar (`showTabsInTitlebar`, its default).
+- `tabArrowsNeighbor` (false): **A click on the ‹ › arrows goes to** — the tab you were at (the default: back and forward along
+  the tab trail) or the tab on the left or right in this window's tab row ([TAB_TRAIL.md](TAB_TRAIL.md) *What a click on ‹ ›
+  does*). Both pairs of arrows, the tab row's and the side panel's; Alt+[ / Alt+] and the arrows' lists follow the trail either
+  way. GLOBAL. **Instant-apply** like the switch above: the box here and the side panel's `⋯` menu are the two callers of the
+  field's one writer (`TerminalPage::_SetTabArrowsNeighbor`), and both Save preserve blocks restore it from disk.
 - `tabRenameCommitMode` (`ClickAwayOrShiftEnter`, or `Enter`): the rename box's commit key.
 - **Title naming** (how an untitled session's default title derives from its folder; applied by
   `DeriveSessionTitle` at the next launch, adopt or fork-from-disk of an untitled session; an existing or
@@ -450,10 +455,17 @@ Every color surface — tabs, board bands, Sessions chips, the pending dots — 
   header's click and broadcast, SIDE_PANEL.md §2l *The sections remember*), and the seeds for new
   windows `sidePanelWidthFraction` (0.22), `sidePanelSplitFraction` (0.5), `sidePanelCollapsed` (false),
   `sidePanelSummaryHidden` (false), `sidePanelAiMode` (false: the filter box's AI toggle, SIDE_PANEL.md §2h),
-  `sidePanelHistory` (false: the header's "Sess" toggle — the closed sessions below the open cards, SIDE_PANEL.md §2r) and
+  `sidePanelSearchHidden` (false: the header's Search button — true hides the filter box, the stats line and the chips, which
+  keep filtering, SIDE_PANEL.md §2w),
+  `sidePanelHistory` (false: the header's Closed button — the closed sessions below the open cards, SIDE_PANEL.md §2r) with
+  `sidePanelHistoryOnly` (false: its third view, only the closed ones; read only beside a true `sidePanelHistory`, §2w), and
   `sidePanelHistoryScopes` ("": its hover panel's scopes, stored as tokens — `paths prompts replies fuzzy`; empty = the
-  names, folders, branches and ids alone). Each window keeps its own Sess choice and scopes in its record; the last change
+  names, folders, branches and ids alone). Each window keeps its own choices in its record; the last change
   anywhere becomes these defaults.
+- The side panel's header buttons: `sidePanelHiddenButtons` ("": every button shown) — the buttons a click in the `⋯` menu's strip
+  took off the line, as words in the strip's order, `trail sum closed search filter new` (`trail` = ‹ and ›). ONE choice for every
+  window: written at the click (a freshest-disk RMW of this field) and broadcast. A word this build does not know hides nothing and
+  is kept (SIDE_PANEL.md §2w *The buttons you see*).
 - The tab color flyout: `tabColorPickerCustomOpen`, `tabColorPickerAdvancedOpen` (true).
 - The updater: `updateSkippedVersion`, `updatePostponedUntilUnixMs`.
 - The reopen question's "Remember my choice": `reopenWindowsAtStart` (also the cog's, Behavior above; the question writes it

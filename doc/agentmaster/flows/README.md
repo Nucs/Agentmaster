@@ -265,7 +265,11 @@ floating rename card under the card — Enter renames, Esc cancels, a click outs
 every window and the Telegram topic; it did nothing visible before (SP-18, SP-K4; SIDE_PANEL.md §2o; no test written yet) ·
 **Rename Automatically** stands right below every menu's Rename (a tab, a side-panel card, a board card, a tree row, a Sessions
 row): the AI writes the title from the conversation, and the title pulses on the tab and the cards until it is in (TCM-12;
-AI_TITLES.md §13; no test written yet).
+AI_TITLES.md §13; no test written yet) · the side panel's header is a line of pictures: a magnifier hides the filter box, the
+counts and the chips, so only the cards remain, while what they filter keeps filtering (SP-23); Closed steps on from open sessions
+to open and closed, then to only closed ones (SP-24); a strip in the ⋯ menu shows or hides each button in every window, and ‹ ›
+stand by the terminal, going to the tab you were at or, by a setting they share with the tab row's pair, to the tab on the left or
+right (SP-25; SIDE_PANEL.md §2w, TAB_TRAIL.md *What a click on ‹ › does*).
 
 **The regression base** — older behaviors the recent releases build on, covered because every new feature leans on
 them: the /handover family (HND-01, HND-03, HND-04, HND-05, HND-07, HND-08), the Sessions browser (SES-01, SES-02,
@@ -432,9 +436,12 @@ stalled the app's UI thread) — reruns `pqr6`–`pqr8`.
 | SP-05 | phases 1, 3, 4, 5, E3 (phase 5: `needs_fix`, a build with the launcher panel — TAB-12; its SP-K1 test of the card's old hover menu was replaced 2026-11-14) | `…::test_plus_launcher_card`, `…::test_plus_card_launch_has_no_hover_menu_and_takes_one_click` |
 | TAB-12 | phases 1–6 (`needs_fix`: a build with the launcher, 2026-11-14; written then, never run) | `test_launcher.py::test_strip_plus_opens_the_launcher_on_the_focused_tab`, `…::test_ctrl_shift_t_opens_the_launcher`, `…::test_kind_chip_opens_a_shell_and_is_remembered` |
 | SP-06 | phases 3–5 (through the ⋯ menu on a build that has it, the 0.8.x buttons otherwise) | `…::test_collapse_and_dock`, `…::test_panel_state_survives_a_restart` |
-| SP-10 | phases 1–7, E4 (`needs_fix`: a build with the ⋯ menu's 2026-11-04 shape — the mirrored line, the menu on ⋯'s outer edge, the dock below the separator — SP-F1; a 2026-11-03 build fails phases 1, 2 and 6; since 2026-11-20 phase 2's list ends with Settings, SP-F5, so a build before that fails phase 2; since 2026-11-24 Sessions… stands right above Settings, SP-F7, so a build before that fails phase 2 too) | `…::test_more_menu_holds_the_header_controls` |
+| SP-10 | phases 1–7, E4 (`needs_fix`: a build with the ⋯ menu's 2026-11-04 shape — the mirrored line, the menu on ⋯'s outer edge, the dock below the separator — SP-F1; a 2026-11-03 build fails phases 1, 2 and 6; since 2026-11-20 phase 2's list ends with Settings, SP-F5, so a build before that fails phase 2; since 2026-11-24 Sessions… stands right above Settings, SP-F7, so a build before that fails phase 2 too; since 2026-12-25 the line has eight buttons and the menu the strip, ‹ › go to and the Keep awake row, SP-F8, so a build before that fails phases 1 and 2) | `…::test_more_menu_holds_the_header_controls` |
 | SP-19 | phases 1–5 (`needs_fix`: a build with ⋯ ▸ Settings over the tab — SP-F5; written 2026-11-20, never run; phase 3's Tab cycling and phase 5's kept field edit are not automated) | `…::test_more_menu_settings_opens_over_the_tab` |
 | SP-20 | phases 1–3 (`needs_fix`: a build with ⋯ ▸ Sessions…, the tab row ▾ menu's item copied right above Settings — SP-F7; written 2026-11-24, never run; phase 1's 3 s tip and the hooks.log lines are not checked) | `…::test_more_menu_sessions_opens_the_browser` |
+| SP-23 | phases 1–5 (`needs_fix`: a build with the header in pictures — SP-F8; written 2026-12-25, never run; the window's own record in phase 3 is not read) | `…::test_search_button_hides_the_box_and_keeps_filtering` |
+| SP-24 | phases 1–4 (`needs_fix` SP-F8; written 2026-12-25, never run; the ✕'s colors are pixels only: the item status is read) | `…::test_closed_button_steps_through_three_views` |
+| SP-25 | phases 1–5 (`needs_fix` SP-F8; written 2026-12-25, never run; phase 1's tips are not checked) | `…::test_header_buttons_can_be_hidden_and_the_arrows_step` |
 | SP-11 | phases 1–5 (`needs_fix`: a build with Pin to Top — SP-F2; written 2026-11-06, never run) | `…::test_pin_to_top` |
 | SP-12 | phases 1–2 (`needs_fix`: a build where a card's Open New Session Here / Fork session open next to its tab — SP-F3; written 2026-11-07, never run) | `…::test_card_menu_opens_next_to_its_tab` |
 | SP-16 | phases 1–6 (`needs_fix`: a build with the collapsed LEATHER CARD — SP-F6, 2026-11-20; it replaced the self-hiding strip's SP-F4 test of 2026-11-12; never run; phase 5 only when the window leaves room at its left) | `…::test_collapsed_strip_hides_itself` |

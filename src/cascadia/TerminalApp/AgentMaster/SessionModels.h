@@ -3590,6 +3590,32 @@ namespace Agentmaster
         //     ("paths prompts"), never the number, so a reordered panel keeps a saved pick; an unknown token is skipped.
         bool sidePanelHistory{ false };
         uint32_t sidePanelHistoryScopes{ 0 };
+        // Agentmaster (SIDE_PANEL.md §2w; the user's request of 2026-12-25): two more new-window defaults with the same "last one
+        // wins" contract and the same out-of-cog writer (TerminalPage::_SidePanelPersistDefaults):
+        //   sidePanelHistoryOnly: with sidePanelHistory, the Closed button's THIRD view — the closed sessions ALONE, the open
+        //     cards left out. Default false. Read only while sidePanelHistory is true (SidePanelHistory.h's SidePanelClosedViewOf)
+        //     and always written beside it. A key of its own, never a new value of the old one: a build from before the third
+        //     view keeps reading sidePanelHistory as the boolean it is, so it lists open and closed sessions there.
+        //   sidePanelSearchHidden: the header's Search button — true == the filter box, the stats line and the chips are HIDDEN
+        //     and only the cards are left below the buttons. Default false (shown). The filters keep narrowing the list while
+        //     they are hidden (the user's pick "Keep filtering"); the button's blue dot says so.
+        bool sidePanelHistoryOnly{ false };
+        bool sidePanelSearchHidden{ false };
+        // Agentmaster (SIDE_PANEL.md §2w "The buttons you see"; the user's request of 2026-12-25, "toggleable visibility from
+        // menu … which persists across all windows"): which buttons of the side panel's header the user took off the line, as
+        // SidePanelHeader.h's words ("sum closed"; "" = every button, the default). ONE state for every window and every start,
+        // like sidePanelFilterSections: written only by a click in the ⋯ menu's strip (TerminalPage::_SidePanelToggleHeaderItem),
+        // a freshest-disk read-modify-write of this ONE field, then BROADCAST. Kept as the TEXT, not a mask: a word this build
+        // does not know (a newer build's button) stays in it through every click (SidePanelHiddenButtonsWith). Written OUTSIDE
+        // the cog form, so BOTH cog-Save preserve blocks restore it from disk. Hiding a button changes nothing but the line.
+        std::wstring sidePanelHiddenButtons;
+        // Agentmaster (TAB_TRAIL.md "What a click on ‹ › does"; the user's request of 2026-12-25): where a CLICK on the ‹ ›
+        // buttons goes — both pairs, the tab row's and the side panel's. false (the DEFAULT, the user's "the default is previous
+        // approach") == along the tab trail, to the tab you were at; true == to the tab on the left / on the right in this
+        // window's tab row. The keys (Alt+[ / Alt+]) and the right-click lists are the trail's either way. GLOBAL: written at
+        // once by the cog's choice box and the ⋯ menu's "‹ › go to" (one writer, TerminalPage::_SetTabArrowsNeighbor: a
+        // freshest-disk read-modify-write, then a broadcast), so BOTH cog-Save preserve blocks restore it from disk.
+        bool tabArrowsNeighbor{ false };
         // Agentmaster (SIDE PANEL): the header's ⌖ "scroll to the selected tab" toggle. ON (the DEFAULT)
         // == selecting a tab scrolls the panel's card list until THAT tab's card is on screen (a card that
         // is already fully visible stays put; one scroll per selection, never a re-scroll on every list
@@ -4736,6 +4762,16 @@ namespace Agentmaster
         //     bits' tokens ("paths prompts"; "" is a real choice: no scope), so an empty string and an absent key stay apart.
         int sidePanelHistory{ -1 };
         int sidePanelHistoryScopes{ -1 };
+        //   sidePanelHistoryOnly: the Closed button's third view (SIDE_PANEL.md §2w) — 1 == only the closed sessions are listed,
+        //     0 == not, -1 == absent. It means something only beside sidePanelHistory == 1, and a record that has that key
+        //     without this one (written before the third view) says "open and closed": the pair is read in one place,
+        //     SidePanelHistory.h's SidePanelClosedViewSeed, so an "only" is never borrowed from the defaults.
+        //   sidePanelSearchHidden: the header's Search button (SIDE_PANEL.md §2w) — 1 == this window's filter box, stats line and
+        //     chips are hidden, 0 == shown, -1 == unset (absent — follow AppSettings::sidePanelSearchHidden). The same tri-state
+        //     as sidePanelSummaryHidden, for the same reason. ⚠ A window whose AI view was on when the box was hidden keeps
+        //     sidePanelAiMode == 1 beside it: the view comes back with the box.
+        int sidePanelHistoryOnly{ -1 };
+        int sidePanelSearchHidden{ -1 };
         //   sidePanelGlobal: which sessions the panel's CARD LIST shows — false (the default) == LOCAL,
         //     only the sessions whose tab is hosted in THIS window (the same live hosted-tab set the
         //     Explorer Tree's LOCAL scope reads — TerminalPage::_HostedSessionIds — so a card here always

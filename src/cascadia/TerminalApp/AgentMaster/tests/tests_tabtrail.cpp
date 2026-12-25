@@ -6,7 +6,8 @@
 // and their picks the same day: one trail across every window, a tab passed through in under a second is no stop, a closed
 // session stays in the lists, the trail survives a restart). Pinned here: which stops are the same stop, what an ordinary
 // visit does (the browser's rule, the pass-through rule and the memory it keeps, the cap), a close's successor, where Back
-// and Forward go (the tab on screen, the Agent Manager page, closed and gone stops), a session's new id and a shell's
+// and Forward go (the tab on screen, the Agent Manager page, closed and gone stops), where a click on the arrows goes when they
+// are set to the tab on the left / right (TabArrowNeighbor; the user's request of 2026-12-25), a session's new id and a shell's
 // adoption, removal and the merge of neighbors, a restored window's pending shells, the lists' rows, the relative time, and
 // tab-trail.json (the document, damaged entries, the cap, the round trip, and the file in a scratch profile). Shared
 // CHECK/decls: m5_tests.h.
@@ -314,6 +315,35 @@ namespace
         CHECK(TabTrailStepTarget(trail, -1, &elsewhere, all) == std::optional<size_t>{ 1 }, "step: a window showing a tab that is not the cursor's: Back goes to the cursor's stop");
     }
 
+    // Where a click on an arrow goes while the user has set the arrows to the tab beside this one (TAB_TRAIL.md "What a click on
+    // ‹ › does"; the user's request of 2026-12-25): the strip's own neighbor, never past an end.
+    void TestTabArrowNeighbor()
+    {
+        using Agentmaster::TabArrowNeighbor;
+        using Index = std::optional<uint32_t>;
+        CHECK(TabArrowNeighbor(5, 2, -1) == Index{ 1 } && TabArrowNeighbor(5, 2, 1) == Index{ 3 }, "arrows: the tab on the left, the tab on the right");
+        CHECK(!TabArrowNeighbor(5, 0, -1).has_value() && !TabArrowNeighbor(5, 4, 1).has_value(), "arrows: nothing past either end - no jump round to the other one");
+        CHECK(TabArrowNeighbor(5, 0, 1) == Index{ 1 } && TabArrowNeighbor(5, 4, -1) == Index{ 3 }, "arrows: from an end, the other way still goes");
+        CHECK(!TabArrowNeighbor(1, 0, -1).has_value() && !TabArrowNeighbor(1, 0, 1).has_value(), "arrows: one tab alone has no neighbor");
+        CHECK(TabArrowNeighbor(5, std::nullopt, 1) == Index{ 0 } && TabArrowNeighbor(5, std::nullopt, -1) == Index{ 4 },
+              "arrows: with no tab on screen (the Agent Manager page) right goes to the first tab and left to the last");
+        CHECK(!TabArrowNeighbor(0, std::nullopt, 1).has_value() && !TabArrowNeighbor(0, 0, -1).has_value(), "arrows: a window with no tab has nowhere to go");
+        CHECK(!TabArrowNeighbor(5, 2, 0).has_value() && !TabArrowNeighbor(3, 7, -1).has_value(), "arrows: no direction, or an index from a longer strip, answers nothing (never a wrong tab)");
+        // Every tab of a small strip: a step and its way back end where they started, and every answer is a tab of the strip.
+        bool thereAndBack = true;
+        constexpr uint32_t count = 7;
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            for (const int direction : { -1, 1 })
+            {
+                const auto to = TabArrowNeighbor(count, i, direction);
+                const bool atTheEnd = direction < 0 ? i == 0 : i + 1 == count;
+                thereAndBack = thereAndBack && to.has_value() == !atTheEnd && (!to || (*to < count && TabArrowNeighbor(count, *to, -direction) == Index{ i }));
+            }
+        }
+        CHECK(thereAndBack, "arrows: a step and the step back end on the same tab, from every tab");
+    }
+
     void TestRekeyAndConvert()
     {
         TabTrail trail = Built({ L"s1", L"x", L"s1" });
@@ -516,6 +546,7 @@ void TestTabTrail()
     TestCap();
     TestCloseSuccessor();
     TestStepTarget();
+    TestTabArrowNeighbor();
     TestRekeyAndConvert();
     TestRemoveIf();
     TestResolveRestoredShells();

@@ -454,8 +454,13 @@ namespace winrt::TerminalApp::implementation
             rec.sidePanelSplitFraction = _sidePanelSplitFraction;
             rec.sidePanelCollapsed = _sidePanelCollapsed ? 1 : 0; // the tri-state commits once the panel exists
             rec.sidePanelSummaryHidden = _sidePanelSummaryHidden ? 1 : 0; // the "Sum" toggle — same tri-state commit
-            rec.sidePanelAiMode = _sidePanelAiMode ? 1 : 0; // the filter box's "AI" toggle (SIDE_PANEL.md §2h) — same tri-state commit
-            rec.sidePanelHistory = _sidePanelHistoryOn ? 1 : 0; // the header's "Sess" toggle (SIDE_PANEL.md §2r) — same tri-state commit
+            // The filter box's "AI" toggle (SIDE_PANEL.md §2h) — same tri-state commit. On too while the view WAITS for a box the
+            // Search button hides (§2w): the user hid the box, they did not turn the AI search off.
+            rec.sidePanelAiMode = (_sidePanelAiMode || _sidePanelAiWaits) ? 1 : 0;
+            rec.sidePanelSearchHidden = _sidePanelSearchHidden ? 1 : 0; // the header's Search button (§2w) — same tri-state commit
+            // The header's Closed button (§2r, §2w), its two fields together, so a reader never pairs one with the default's other.
+            rec.sidePanelHistory = _sidePanelHistoryOn ? 1 : 0;
+            rec.sidePanelHistoryOnly = _sidePanelHistoryOnly ? 1 : 0;
             rec.sidePanelHistoryScopes = static_cast<int>(_sidePanelHistoryScopes); // the Sess hover panel's scopes (a mask; ToJson writes its tokens)
             rec.sidePanelGlobal = _sidePanelGlobal; // the card-list scope — per-window ONLY (no global default exists for it; ToJson omits a LOCAL false)
             rec.sidePanelFilters = _sidePanelFilters; // the card-list filters (SIDE_PANEL.md §2l) — per-window ONLY, like the scope; ToJson omits an empty record

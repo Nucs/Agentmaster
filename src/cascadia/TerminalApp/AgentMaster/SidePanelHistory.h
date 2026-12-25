@@ -18,7 +18,13 @@
 //     within one screen of the end, and the scrollbar grows with it;
 //   - LOOK: "Dimmed" — a closed card is the session card at reduced opacity, its label "closed".
 //
+// THREE VIEWS (SIDE_PANEL.md §2w; the user's request of 2026-12-25, "I want an icon for a new tristate where it shows only
+// closed"): each click on the button steps on — the open sessions, the open and closed ones, only the closed ones
+// (SidePanelClosedView). In the third the list is the divider and the closed cards; every count is of closed sessions.
+//
 // THE RULES this header owns (the app's TerminalPage.AgentSidePanel.cpp applies them; tests_sidepanel.cpp pins them):
+//   - the VIEWS: which sessions each holds, the step from one to the next, and how a window's record and the defaults set the
+//     first one;
 //   - the SCOPES as a bit mask with stable tokens (the window record and settings.json store the tokens, never the bits);
 //   - the TEXT rule for a closed session: every term must hit the title, the folder (slash-insensitive), the branch or the
 //     id — a whole GUID term is an identity claim on the id or the fork parent — exactly the open cards' rule
@@ -55,6 +61,136 @@
 
 namespace Agentmaster
 {
+    // ===== The three views the Closed button steps through (SIDE_PANEL.md §2w) =============================================
+
+    // Which sessions the card list holds. Stored as TWO booleans, never as this value: sidePanelHistory ("closed sessions are
+    // listed", the key from before the third view) and sidePanelHistoryOnly ("and nothing else"). A build from before the
+    // third view reads the first key alone, so it opens "only closed" as "open and closed" — more cards, never none.
+    enum class SidePanelClosedView : uint8_t
+    {
+        OpenOnly = 0, // the open sessions alone: the ✕ on the button's picture is grey, the button is not lit
+        OpenAndClosed, // the open ones, then the closed ones below the divider: the ✕ is half red, the button lit
+        ClosedOnly, // the closed ones alone: the ✕ is red, the button lit
+    };
+
+    // The view two stored booleans stand for.
+    //   history     - closed sessions are listed.
+    //   historyOnly - ...and the open ones are not. Read only with `history` on: a leftover "only" beside "off" (an older build
+    //                 switched the list off and kept the key it does not know) must not turn an empty list on.
+    //   returns     - the view.
+    //   throws      - nothing.
+    [[nodiscard]] constexpr SidePanelClosedView SidePanelClosedViewOf(bool history, bool historyOnly) noexcept
+    {
+        return !history ? SidePanelClosedView::OpenOnly : (historyOnly ? SidePanelClosedView::ClosedOnly : SidePanelClosedView::OpenAndClosed);
+    }
+
+    // The view the button's next click brings: open → open and closed → only closed → open (the user's order).
+    //   view    - the view now.
+    //   returns - the next one.
+    //   throws  - nothing.
+    [[nodiscard]] constexpr SidePanelClosedView SidePanelNextClosedView(SidePanelClosedView view) noexcept
+    {
+        switch (view)
+        {
+        case SidePanelClosedView::OpenOnly:
+            return SidePanelClosedView::OpenAndClosed;
+        case SidePanelClosedView::OpenAndClosed:
+            return SidePanelClosedView::ClosedOnly;
+        case SidePanelClosedView::ClosedOnly:
+        default:
+            return SidePanelClosedView::OpenOnly;
+        }
+    }
+
+    // Does the view list closed sessions? What decides whether the closed list's query runs at all.
+    //   view    - the view.
+    //   returns - true for all but OpenOnly.
+    //   throws  - nothing.
+    [[nodiscard]] constexpr bool SidePanelViewListsClosed(SidePanelClosedView view) noexcept
+    {
+        return view != SidePanelClosedView::OpenOnly;
+    }
+
+    // Does the view list OPEN sessions? What the list update, the stats line and the funnel's counts ask before they judge an
+    // open session, so all three speak of the same cards.
+    //   view    - the view.
+    //   returns - true for all but ClosedOnly.
+    //   throws  - nothing.
+    [[nodiscard]] constexpr bool SidePanelViewListsOpen(SidePanelClosedView view) noexcept
+    {
+        return view != SidePanelClosedView::ClosedOnly;
+    }
+
+    // The view a window opens in: its own last one, or — for a window that never touched the button — the last one picked in any
+    // window. The two keys are taken from ONE place: a record that says "closed listed" without the second key (one written
+    // before the third view) means "open and closed", and never borrows an "only" from the defaults.
+    //   recordHistory  - WindowRecord::sidePanelHistory: 1 listed, 0 not, -1 this window never chose.
+    //   recordOnly     - WindowRecord::sidePanelHistoryOnly: 1 only closed, 0 not, -1 absent.
+    //   defaultHistory - AppSettings::sidePanelHistory.
+    //   defaultOnly    - AppSettings::sidePanelHistoryOnly.
+    //   returns        - the view.
+    //   throws         - nothing.
+    [[nodiscard]] constexpr SidePanelClosedView SidePanelClosedViewSeed(int recordHistory, int recordOnly, bool defaultHistory, bool defaultOnly) noexcept
+    {
+        return recordHistory >= 0 ? SidePanelClosedViewOf(recordHistory != 0, recordOnly == 1) : SidePanelClosedViewOf(defaultHistory, defaultOnly);
+    }
+
+    // The view in one word, the button's UI Automation item status (its accent and its ✕'s colors are pixels only). "on" keeps
+    // the word the button had with two states, so a script that reads it still finds open and closed sessions there.
+    //   view    - the view.
+    //   returns - "off", "on" or "only" (a literal).
+    //   throws  - nothing.
+    [[nodiscard]] constexpr const wchar_t* SidePanelClosedViewStatus(SidePanelClosedView view) noexcept
+    {
+        switch (view)
+        {
+        case SidePanelClosedView::OpenAndClosed:
+            return L"on";
+        case SidePanelClosedView::ClosedOnly:
+            return L"only";
+        case SidePanelClosedView::OpenOnly:
+        default:
+            return L"off";
+        }
+    }
+
+    // What the view lists, in the words of the log line a step writes.
+    //   view    - the view.
+    //   returns - "Open sessions", "Open and closed sessions" or "Only closed sessions" (a literal).
+    //   throws  - nothing.
+    [[nodiscard]] constexpr const wchar_t* SidePanelClosedViewWords(SidePanelClosedView view) noexcept
+    {
+        switch (view)
+        {
+        case SidePanelClosedView::OpenAndClosed:
+            return L"Open and closed sessions";
+        case SidePanelClosedView::ClosedOnly:
+            return L"Only closed sessions";
+        case SidePanelClosedView::OpenOnly:
+        default:
+            return L"Open sessions";
+        }
+    }
+
+    // The first line of the button's hover panel: what the list holds now, and what the next click brings. The button itself
+    // tells its three views apart by color alone, so this is where they are said in words.
+    //   view    - the view now.
+    //   returns - the line (a literal).
+    //   throws  - nothing.
+    [[nodiscard]] constexpr const wchar_t* SidePanelClosedViewPanelLine(SidePanelClosedView view) noexcept
+    {
+        switch (view)
+        {
+        case SidePanelClosedView::OpenAndClosed:
+            return L"Open and closed sessions. A click leaves only the closed ones.";
+        case SidePanelClosedView::ClosedOnly:
+            return L"Only closed sessions. A click brings the open ones back.";
+        case SidePanelClosedView::OpenOnly:
+        default:
+            return L"Open sessions. A click adds the closed ones.";
+        }
+    }
+
     // ===== The scopes (the Sess hover panel's "THE TEXT ALSO MATCHES") ===================================================
 
     // One scope bit. The default (0) is the open cards' rule alone: names, folders, branches, ids.
@@ -579,5 +715,17 @@ namespace Agentmaster
     {
         const bool asked = SidePanelFacetInEffect(filters, SidePanelFacet::State) && (filters.states & kSidePanelClosedStateBit) != 0;
         return asked && !closedOn ? std::wstring_view{ L"No closed tabs: Closed is off in the header" } : std::wstring_view{};
+    }
+
+    // Its twin in the "only closed" view: the state filter keeps no closed session (✓ Running, ⊘ Closed), so the list is
+    // empty whatever is open and whatever is closed — the view leaves out the ones, the filter the others. The line names the
+    // button, which is what the user has to click to see what the filter asked for.
+    //   filters - the window's record as it is (a paused or switched-off pick hides nothing now).
+    //   view    - what the Closed button lists.
+    //   returns - the words, or "" for no line (a view of a literal).
+    //   throws  - nothing.
+    [[nodiscard]] inline std::wstring_view SidePanelOnlyClosedHint(const SidePanelFilters& filters, SidePanelClosedView view) noexcept
+    {
+        return view == SidePanelClosedView::ClosedOnly && !SidePanelStatesKeepClosed(filters) ? std::wstring_view{ L"No open tabs: Closed lists only closed ones" } : std::wstring_view{};
     }
 }

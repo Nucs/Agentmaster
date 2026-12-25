@@ -8,17 +8,20 @@ per-tab overlay's components, so it carries their business logic verbatim instea
 ## 1. Layout
 
 Shown in the DEFAULT dock (LEFT); the header's `⋯` ▸ **Dock on the right** flips it to the mirror image (dock
-RIGHT), which also flips the header's button line (`⋯ Sum Closed ⏷ +` from the left edge here, `+ ⏷ Closed Sum ⋯` against
-the right edge docked right — `⋯` always at the window's edge, §2i; `⏷` is the funnel, the filters' button, §2l; **Closed**
-lists the closed sessions below the open cards, §2r — its face read "Sess" until §2s) and the collapse
+RIGHT), which also flips the header's line of tools, so `⋯` is always at the window's edge (§2i), and the collapse
 symbols (the menu's `«` here and the collapsed leather card's chevron `›` — the collapse always points toward the docked edge, the card's chevron away from it).
+
+Every button of that line is a picture (§2w). The sketches here draw them as `▤` **Sum** (a curled page: the summary area,
+§2d) · `✕` **Closed** (a pile of closed cards: which sessions are listed — open, open and closed, only closed —, §2r, §2w) ·
+`⌕` **Search** (a magnifier: shows and hides the filter box and the row under it, §2w) · `⏷` the **funnel** (the filters,
+§2l) · `+` the **launcher** (§2e) and, at the terminal's end, `‹ ›`, Back and Forward (TAB_TRAIL.md).
 
 ```
 ┌ tab row ────────────────────────────────────────────────────────────┐
 ├───────────────────────────────┬──┬──────────────────────────────────┤
-│ [⋯][Sum][Closed][⏷][+]        │ ▌│                                  │  ← header line 1 (at the window's edge, mirrored with the dock):
-│                               │ ▌│                                  │    ⋯ menu (§2i: ⌖, scope, order, dock, collapse, settings) / summary area (§2d) / + launcher (§2e) / ⏷ filters (§2l)
-│ [filter sessions…]            │ ▌│                                  │  ← header line 2: the filter box, full width
+│ [⋯][▤][✕][⌕][⏷][+]    [‹][›]  │ ▌│                                  │  ← header line 1: the tools from the window's edge in (mirrored with the dock), ‹ › by the
+│                               │ ▌│                                  │    terminal; the ⋯ menu (§2i) shows or hides every other one (§2w)
+│ [filter sessions…]            │ ▌│                                  │  ← header line 2: the filter box, full width; ⌕ hides it with the two lines under it (§2w)
 │ ● 4 ● 1 ● 5 ● 2   3 of 12      │ ▌│                                  │  ← the STATS LINE: always in card mode — a circle per state + "N of M" / "N sessions" (§2s)
 │ [📁 x ✕][● Running ✕] Clear   │ ▌│        terminal content          │  ← the chips line: ONLY while a filter is picked or text typed (§2l)
 │ ┌───────────────────────────┐ │ ▌│          (TabContent)            │
@@ -40,7 +43,7 @@ the panel:
 ```
 ┌ tab row ────────────────────────────────────────────────────────────┐
 ├───────────────────────────────┬──┬──────────────────────────────────┤
-│ [⋯][Sum][Closed][⏷][+]        │ ▌│                                  │  ← "Sum" OFF (unchecked)
+│ [⋯][▤][✕][⌕][⏷][+]    [‹][›]  │ ▌│                                  │  ← "Sum" OFF (▤ not lit)
 │ [filter sessions…]            │ ▌│                                  │
 │ ● 4 ● 1 ● 5 ● 2   12 sessions  │ ▌│                                  │  ← the stats line (§2s); the chips line under it when filtered
 │ (the chips line, when filtered)│ ▌│                                  │
@@ -61,7 +64,7 @@ model's answer and its list of sessions instead of the session cards; the summar
 ```
 ┌ tab row ────────────────────────────────────────────────────────────┐
 ├───────────────────────────────┬──┬──────────────────────────────────┤
-│ [⋯][Sum][Closed][⏷][+]        │ ▌│                                  │
+│ [⋯][▤][✕][⌕][⏷][+]    [‹][›]  │ ▌│                                  │
 │ [describe a session, Enter[AI]]│ ▌│                                  │  ← the filter box is the REQUEST line (AI checked)
 │ 3 sessions found              │ ▌│                                  │  ← the count line speaks for the AI view (the stats + chips row hides)
 │ ╭───────────────────────────╮ │ ▌│                                  │
@@ -82,25 +85,28 @@ model's answer and its list of sessions instead of the session cards; the summar
   rotation — LEFT = `[panel][splitter][TabContent *]`, RIGHT = its mirror. Both extra columns are
   0 until `_InitAgentSidePanel` runs, so a build without the panel renders the pre-feature layout.
 - The whole panel forces the Agentmaster DARK theme (explicit fills, `RequestedTheme(Dark)`).
-- The header's line of buttons is the **funnel** (the filters, §2l), **+** (the launcher, §2e), **Sum** (the
-  summary-area toggle, §2d), **Closed** (the closed sessions below the open cards, loaded as the list scrolls, and its hover
-  panel: the history's count and the text's extra scopes — §2r; it read "Sess" until §2s) and **⋯** (§2i), a menu holding **Scroll to the selected tab** (`⌖`, §2a), **Card scope ▸** (LOCAL /
-  GLOBAL, §2), **Card order ▸** (§2), then below a separator **Dock on the right / left** (`⇄`) and
+- The header's line of buttons is **⋯** (§2i), **Sum** (the summary-area toggle, §2d), **Closed** (which sessions the list
+  holds, in three steps — open, open and closed, only closed —, the closed ones loaded as the list scrolls; and its hover
+  panel: the view, the history's count and the text's extra scopes — §2r, §2w), **Search** (shows and hides the filter box and
+  the row under it, §2w), the **funnel** (the filters, §2l), **+** (the launcher, §2e) and, by the terminal, **‹ ›** (Back and
+  Forward, §2w). The `⋯` menu holds **Scroll to the selected tab** (`⌖`, §2a), **Card scope ▸** (LOCAL /
+  GLOBAL, §2), **Card order ▸** (§2), then the strip that shows or hides each of those buttons and what ‹ › go to (§2w), then
+  **Dock on the right / left** (`⇄`) and
   **Collapse the side panel**, which gives the panel's whole column back to the terminal. What is left is a
   small LEATHER CARD (12 × 40 DIPs, 80 DIPs below the terminal's top, Cognac & Cream or Charcoal & Silver) that FLOATS
   over the terminal's docked edge and hides itself: it shows while the pointer is within 25 DIPs of it — of its edge band at
   any height, or, once the window's panel went unopened for more than 5 days of use, within 15 DIPs of the card itself
-  (§2t) — and a click on it brings the panel back (§2m, §2q). Last, below a second separator, **Sessions…** (the Sessions browser, the tab row
+  (§2t) — and a click on it brings the panel back (§2m, §2q). Last, below another separator, **Sessions…** (the Sessions browser, the tab row
   `▾` menu's item copied — §2i *Sessions…*) and
   **Settings** (the Agent Manager's cog): Agentmaster's settings card over the tab on screen (§2i *Settings over the tab*;
   the tab row `▾` menu's and the `+` launcher footer's "Agentmaster settings" open it the same way since 2026-11-26).
-- The header is **two lines** (one 2-row grid): the buttons, at the panel's OUTER end (the window's
-  edge) and in a line that mirrors with the dock — `⋯ Sum ⏷ +` left-aligned docked left, `+ ⏷ Sum ⋯`
-  right-aligned docked right, so `⋯` is always outermost (§2i) and `+` innermost with the funnel beside it (the user's
-  swap of 2026-11-10, §2l *The header's swap and one icon size*) — over the filter box,
-  which spans every column. Sharing one line with the buttons, the box was squeezed toward its minimum on a narrow panel
-  while the buttons kept their natural widths. (Since §2r and §2s the line also holds Closed, right of Sum docked left:
-  `⋯ Sum Closed ⏷ +` / `+ ⏷ Closed Sum ⋯`; it needs 190.7 DIPs, so the panel is never narrower than 192, `kSidePanelMinPx`.)
+- The header is **two lines** (one 2-row grid): the buttons — the tools at the panel's OUTER end (the window's edge), in a line
+  that mirrors with the dock, so `⋯` is always outermost (§2i) and `+` innermost with the funnel beside it (the user's
+  swap of 2026-11-10, §2l *The header's swap and one icon size*), and ‹ › at the terminal's end (§2w) — over the filter box,
+  which spans every column and which the Search button takes away (§2w). Sharing one line with the buttons, the box was
+  squeezed toward its minimum on a narrow panel while the buttons kept their natural widths. The line needs 237 DIPs with
+  every button on it, less for each one the user hides, and the panel is never narrower than it (`_SidePanelMinWidthPx`) nor
+  than 192, what a card needs (`kSidePanelMinPx`).
 - **The auto-hiding tab row never comes out above the open panel** (2026-11-28, NOT BUILT yet; the user's request: "When
   sidemenu is open but top bar is auto-collapsed, dont let top bar open if its above side menu"; TAB_STRIP.md *Never from
   above the open side panel*): with `autoHideTabRow` on, the window's top edge above the EXPANDED panel's column and its
@@ -109,14 +115,13 @@ model's answer and its list of sessions instead of the session cards; the summar
   layout apply re-tells the window host the panel's width and dock (`_SidePanelApplyLayout` → `_ApplyTabRowAutoHide` →
   `_TabRowNoRevealEnds`); a collapsed panel, and one under the Sessions page, quiets nothing.
 - **Under the filter box, the stats row** (§2s): a circle per state with sessions — the tab's dot in the state's color —
-  with its count, the closed sessions' half-filled dot, then "N sessions" / "N of M"; always in card mode. A click on a
+  with its count, the closed sessions' half-filled dot, then "N sessions" / "N of M"; always in card mode, while the filter box
+  is shown (the Search button hides both, §2w). A click on a
   circle toggles its state, or Closed tabs, in the funnel's By State. The chips line (§2l) sits under it while a filter is on.
-- **Two font sizes.** The worded buttons (Sum, Closed) are 11 px; the ICON buttons (`+`, `⋯` and the funnel) are 12 px
-  (the collapsed card draws its chevron as a Path, §2q)
-  (`kSidePanelIconFontSize`, 2026-10-05 — they were 11 px, and a symbol reads smaller than a word at
-  the same size). `+` and the funnel are Segoe Fluent Icons glyphs (*Add*, *Filter*) on ONE face
-  (`SidePanelIconButtonFace`: the glyph over an invisible text `+`), so both buttons are 26 × 20 DIPs (§2l *The header's
-  swap and one icon size*).
+- **The buttons are drawings on one grid** (2026-12-25, §2w *The pictures*): 16 × 16 DIPs each, so a tool is 26 × 20 DIPs with
+  its air and border and an arrow 22 × 20. (Until then Sum and Closed were words at 11 px, `⋯` a 12 px character, and `+` and
+  the funnel 12 px glyphs of the icon font: §2l *The header's swap and one icon size*. The collapsed card draws its chevron as
+  a Path too, §2q.)
 - **The two separators are 3 px thick** (`kSidePanelSplitterPx`: the vertical one's ContentArea
   column and the horizontal one's body row; 2026-10-05 — they were 6 px, the size of the per-tab
   overlay's resize grips, and read as heavy borders). They stay solid gray, `#3E3E3E` at rest and
@@ -131,7 +136,7 @@ model's answer and its list of sessions instead of the session cards; the summar
   capture loss) gives the text back.
 - **The buttons' tooltips open only after 3 s of rest** (`kSidePanelButtonTipDelay`, 2026-10-10, commit
   952c246fa — the user's request; in production 0.6.8.19 since 2026-10-12 and in the v0.7.9
-  pre-release): the header's `+`, **Sum** and `⋯`, every item of the `⋯` menu (§2i — the buttons it
+  pre-release): every button of the header (Closed opens its hover panel instead, §2r), every item of the `⋯` menu (§2i — the buttons it
   replaced waited 3 s too), and the collapsed leather card (§2q). Each tip is a paragraph, and at
   ~133 ms it opened over the panel whenever the pointer reached a button on its way to a click. Any
   move restarts the 3 s. A new button in the panel, or a new `⋯` menu item, must pass the constant to its
@@ -478,8 +483,8 @@ twice a second while sessions changed, and once more every 30 s to move the "ago
 
 ### 2d. The "Sum" toggle — no summary area, a rich card beside the panel instead
 
-The header's **Sum** button (a real `ToggleButton`, between `+` and `⋯`; checked = the summary
-area is shown, the default) hides the bottom summary area. The session cards then fill the whole
+The header's **Sum** button (a real `ToggleButton` beside `⋯`, wearing the curled page 📃 since §2w — the word "Sum" is its
+name still; checked = the summary area is shown, the default) hides the bottom summary area. The session cards then fill the whole
 body, and **hovering a card opens that session's RICH card beside the panel** — the very card a tab
 header shows when you hover it: same content, same lifecycle, same wheel scrolling. It opens to the
 RIGHT of a left-docked panel and to the LEFT of a right-docked one.
@@ -1136,6 +1141,9 @@ shifts the box's own clear button (the template part `DeleteButton`) left by the
 - **Off:** the box filters the cards again — its kept text at once, as if just typed; the cards come back and catch up
   (every update deferred while they were covered runs, and an owed ⌖ reveal is paid); the result cards are dropped. The
   conversation is kept.
+- **The Search button takes the view with the box** (2026-12-25, §2w *The Search button*): hiding the box closes the view and
+  showing it brings the view back as it was, its unsent request still in the box. That is no AI-off: the window's record keeps
+  the view on, and no process starts.
 - **Enter** in the box sends the request (`SessionSearchAgent::Ask`, with this window's id as `asked_from`) and empties the
   box (the strip shows the request); **Esc** stops a request that runs (only then is the key taken). Typing in AI mode
   filters nothing.
@@ -1378,7 +1386,7 @@ ItemStatus words. The app units passed `cl /Zs` against a clean build's PCH, wit
 - No `[exc] _SidePanelAi…` / `[exc] side panel AI …` / `[exc] _AiToggleSignals…` / `[exc] AgentAiToggleSignal…` line in
   hooks.log.
 
-### 2i. The `⋯` menu — the header's settings and the collapse (2026-11-03; the mirrored line and the dock item's place 2026-11-04)
+### 2i. The `⋯` menu — the header's settings and the collapse (2026-11-03; the mirrored line and the dock item's place 2026-11-04; the strip of buttons and what ‹ › go to 2026-12-25)
 
 The 2026-11-03 menu (commit a5191c30d) is in dev 0.0.1.42 and production 0.8.0.9; the 2026-11-04 changes below — the
 line mirrors with the dock, and the dock item sits below the separator — are NOT BUILT yet.
@@ -1388,7 +1396,8 @@ chevron's place. The other five buttons (LOCAL / GLOBAL, the sort, `⌖`, `⇄`,
 reads `+ Sum ⋯` and fits a narrow panel (the sort button alone was up to 11 characters wide, and its width jumped as it
 cycled). The user's changes of 2026-11-04: the dock item moved from the top of the menu to below the separator, just
 above the collapse; and the whole line mirrors with the dock, so `⋯` is always at the window's edge — the LEFTMOST
-button docked left (`⋯ Sum +`, left-aligned), the RIGHTMOST docked right (`+ Sum ⋯`, right-aligned, as before).
+button docked left (`⋯ Sum +`, left-aligned), the RIGHTMOST docked right (`+ Sum ⋯`, right-aligned, as before). The line has
+grown since: §2w has today's eight buttons, their pictures and the menu's group that shows and hides them.
 
 Docked LEFT (the default):
 
@@ -1398,8 +1407,12 @@ Docked LEFT (the default):
  │  ✓  ⌖  Scroll to the selected tab │
  │     ⧉  Card scope: LOCAL        › │──► ✓ LOCAL — this window's sessions
  │     ⇅  Card order: MOST RECENT  › │      GLOBAL — every window's sessions
+ │ ───────────────────────────────── │    Card order ›: MOST ACTIVE · ✓ MOST RECENT · NEWEST · OLDEST · A–Z
+ │  Buttons on this line, in every … │
+ │  [‹›][▤][✕][⌕][⏷][+]              │    (2026-12-25, NOT BUILT: a click shows or hides a button — §2w)
+ │     ↹  ‹ › go to: the tab you w… ›│    (2026-12-25, NOT BUILT: TAB_TRAIL.md *What a click on ‹ › does*)
  │ ───────────────────────────────── │
- │     ⇄  Dock on the right          │    Card order ›: MOST ACTIVE · ✓ MOST RECENT · NEWEST · OLDEST · A–Z
+ │     ⇄  Dock on the right          │
  │     «  Collapse the side panel    │
  │ ───────────────────────────────── │
  │     ☾  Keep awake [Off|Always|While running] │  (2026-12-04, NOT BUILT: the app-wide Keep Awake, a segmented row — below)
@@ -1416,6 +1429,10 @@ Docked RIGHT (the mirror; the menu hangs from `⋯`'s right edge):
  │  ✓  ⌖  Scroll to the selected tab │
  │     ⧉  Card scope: LOCAL        › │
  │     ⇅  Card order: MOST RECENT  › │
+ │ ───────────────────────────────── │
+ │  Buttons on this line, in every … │
+ │  [‹›][▤][✕][⌕][⏷][+]              │
+ │     ↹  ‹ › go to: the tab you w… ›│
  │ ───────────────────────────────── │
  │     ⇄  Dock on the left           │
  │     »  Collapse the side panel    │
@@ -1436,11 +1453,15 @@ Docked RIGHT (the mirror; the menu hangs from `⋯`'s right edge):
      a tooltip saying what it sorts by (`_SidePanelSetSort` → `AgentManagerContent::SetBoardSort`: GLOBAL, shared with the
      Triage Board, §2). MOST RECENT is the default (a profile that saved its settings keeps the order it stored). A stray
      stored BY PID reads MOST ACTIVE, as on the board, and a pick of MOST ACTIVE then sets it.
-  4. a separator, then **Dock on the right** / **Dock on the left** (`⇄`) — the dock flip (`_SidePanelFlipDock`, GLOBAL),
+  4. a separator, then **the line's buttons side by side** (2026-12-25, NOT BUILT; the user's pick "Strip in the menu") — a
+     click shows or hides that button in every window, and the menu STAYS OPEN (§2w *The buttons you see*).
+  5. **‹ › go to: the tab you were at / the tab beside ▸** (`↹`; 2026-12-25, NOT BUILT) — two check entries: what a click on
+     ‹ › does, on this line and in the tab row (`_SetTabArrowsNeighbor`, GLOBAL; TAB_TRAIL.md *What a click on ‹ › does*).
+  6. a second separator, then **Dock on the right** / **Dock on the left** (`⇄`) — the dock flip (`_SidePanelFlipDock`, GLOBAL),
      worded as where the panel goes.
-  5. **Collapse the side panel** (`«` docked left, `»` docked right — toward the docked edge, like the chevron it
-     replaced); the strip's chevron brings the panel back.
-  6. a second separator, then **Keep awake** (2026-12-04, NOT BUILT; the user's request "In sidemenu 3 dots icon and top bar
+  7. **Collapse the side panel** (`«` docked left, `»` docked right — toward the docked edge, like the chevron it
+     replaced); the leather card brings the panel back (§2q).
+  8. a third separator, then **Keep awake** (2026-12-04, NOT BUILT; the user's request "In sidemenu 3 dots icon and top bar
      V button, add a tristate Keep Awake we have in agent manager tab", and their picks: a SEGMENTED row, right above
      Sessions…) — the app-wide Keep Awake (AGENT_MANAGER.md *Keep Awake*): "Keep awake" with the mode's icon (moon, power
      button, play — tinted green while the PC is held awake, amber while a mode asks but nothing is held; `☾` stands in for
@@ -1449,23 +1470,24 @@ Docked RIGHT (the mirror; the menu hangs from `⋯`'s right edge):
      at the click: it changes only colors); ← / → step the segments when the row has the keyboard. The tab row's `▾` menu
      carries the same row above its own Sessions… (`_MakeKeepAwakeMenuItem` builds both). Ids `am.side.keepAwake` and
      `am.side.keepAwake.<off|always|whileRunning>`.
-  7. **Sessions…** (2026-11-24, NOT BUILT) — the Sessions browser, the tab row `▾` menu's item
+  9. **Sessions…** (2026-11-24, NOT BUILT) — the Sessions browser, the tab row `▾` menu's item
      copied (*Sessions…*, below). Its icon is that item's own (the icon font's History, U+E81C, `SidePanelMenuIconGlyph`;
      `⟲` stands in for it in the sketches above).
-  8. **Settings** (`⚙`, 2026-11-20; in production 0.8.0.18, where it never opened over a tab — fixed 2026-11-26, NOT
+  10. **Settings** (`⚙`, 2026-11-20; in production 0.8.0.18, where it never opened over a tab — fixed 2026-11-26, NOT
      BUILT: *Settings over the tab*, *Why it never opened in 0.8.0.18*) — the Agent Manager's settings card over the tab
      on screen (*Settings over the tab*, below). Its icon is the Agent Manager page's own `⚙` (the icon font's Setting,
      U+E713, `SidePanelMenuIconGlyph` — not a Segoe UI Symbol text symbol like the five above).
 
-  Above the first separator, the three items that change the card list; between the two, the two that move or shrink the
-  panel itself (and the header the menu hangs from); below the second, the app's own — Keep awake (the PC's sleep, for the
-  whole app), then its pages, the Sessions browser and the settings — not about the panel at all.
+  Above the first separator, the three items that change the card list; then the two about the line of buttons itself; then the
+  two that move or shrink the panel (and the header the menu hangs from); below the last, the app's own — Keep awake (the PC's
+  sleep, for the whole app), then its pages, the Sessions browser and the settings — not about the panel at all.
 - **The line mirrors with the dock** (`_SidePanelApplyHeaderOrder`, run by every `_SidePanelApplyDock`: the panel's
   build — before its first frame, so a left-docked panel is never drawn with the build's docked-right seed —, a dock flip
   here and a settings broadcast that moved the dock): docked right `[ spacer * ][ + ][ Sum ][ ⋯ ]`, docked left
   `[ ⋯ ][ Sum ][ + ][ spacer * ]`, so `⋯` is the outermost button and `+` the innermost, on the terminal's side, in both.
   (§2l's funnel joined the line on 2026-11-08 as its innermost button; since the user's swap of 2026-11-10 it sits
-  between `+` and Sum: `[ spacer * ][ + ][ ⏷ ][ Sum ][ ⋯ ]` / `[ ⋯ ][ Sum ][ ⏷ ][ + ][ spacer * ]`.)
+  between `+` and Sum: `[ spacer * ][ + ][ ⏷ ][ Sum ][ ⋯ ]` / `[ ⋯ ][ Sum ][ ⏷ ][ + ][ spacer * ]`. Since 2026-12-25 there are
+  nine columns and the places are `AgentMaster/SidePanelHeader.h`'s, hidden buttons included: §2w *The line*.)
   It moves grid columns only — which of the header's four columns is the star spacer, each button's `Grid.Column`, the
   menu's placement — never the header's children (appended `+ · Sum · ⋯`, so the UI Automation tree need not follow the
   screen: the e2e driver reads the line by position), every handler stays as built, and the filter box and the AI toggle,
@@ -1501,7 +1523,8 @@ Docked RIGHT (the mirror; the menu hangs from `⋯`'s right edge):
   (`needs_fix("SP-F1")`: it checks the 2026-11-04 shape — the mirrored line in both docks, the menu's outer edge, the new
   item order — so a 2026-11-03 build fails it by design; since 2026-11-20 its list ends with Settings, SP-F5, so a build
   before that fails phase 2 too; since 2026-11-24 Sessions… stands right above Settings, SP-F7, so a build before that
-  fails phase 2 as well). Settings itself is SP-19 and Sessions… SP-20 (below).
+  fails phase 2 as well; since 2026-12-25 it expects the eight buttons, the strip and ‹ › go to, SP-F8, and Keep awake, which
+  the driver's list had left out since 2026-12-04). Settings itself is SP-19, Sessions… SP-20 (below) and the strip SP-25 (§2w).
 - **Files:** `TerminalPage.AgentSidePanel.cpp` (the button, `_SidePanelFillMoreMenu`, `_SidePanelRunMenuCommand`,
   `_SidePanelApplyHeaderOrder`, `_SidePanelSetScope`, `_SidePanelSetSort`, the `kSidePanel*Glyph` symbols,
   `kSidePanelOrderChoices`; Settings: `_OpenAgentmasterSettingsInPlace`, `_ParkAgentmasterSettings`, the terminal column's focus
@@ -1943,8 +1966,9 @@ based on. Add other filterables." Their answers the same day to the four design 
 | The other filters | **By State** ("Multiselect enabled, menu shouldnt close on clicking"), **By Tag**, **the four flags** (the same words), **Active within** — not By Kind, not By Branch |
 | The row under the filter box | **The count + a chip per filter + Clear**, kept per window |
 
-Docked left (docked right the line mirrors: `+ ⏷ Sum ⋯`; the funnel was the innermost until the user's swap of 2026-11-10,
-*The header's swap and one icon size* below):
+Docked left, the line as it was then (docked right it mirrors; the funnel was the innermost until the user's swap of
+2026-11-10, *The header's swap and one icon size* below; §2w has today's line and its Search button, which hides the box and
+both lines under it while the filters keep filtering):
 
 ```
  [⋯][Sum][⏷][+]                       ⏷ = the funnel: lit (the accent) while a filter is on
@@ -1980,7 +2004,8 @@ Docked left (docked right the line mirrors: `+ ⏷ Sum ⋯`; the funnel was the 
   and `+` in column 1 docked right, column 3 docked left (the line mirrors, §2i). A ToggleButton for its accent alone:
   `IsChecked` is pinned to "a menu filter narrows the list" (`_SidePanelUpdateFilterButton`; its ItemStatus says "N
   filters on"), never the click's self-flip. Its face is Segoe Fluent Icons' Filter glyph (U+E71C) on the `+` button's
-  own face (`SidePanelIconButtonFace`, 12 px — *The header's swap and one icon size* below); its tip waits 3 s (§1);
+  own face (`SidePanelIconButtonFace`, 12 px — *The header's swap and one icon size* below; a drawing since §2w); its tip
+  waits 3 s (§1);
   `IsTabStop` false like its siblings. A click opens the panel at the click (the `+` button's press-point recipe), a
   second click closes it.
 - **The panel is a popup card, not a menu.** The user's "menu shouldnt close on clicking" rules out a MenuFlyout (a
@@ -2223,6 +2248,10 @@ the same day to the two design questions (asked with mockups):
   - No `[exc] … side panel folder menu …` / `_SidePanel…FolderMenu…` line in hooks.log.
 
 #### The header's swap and one icon size (2026-11-10, NOT BUILT yet)
+
+> **2026-12-25 (§2w):** every button of the header wears a drawing on one 16 DIP grid now, still 26 × 20 DIPs for these two.
+> `SidePanelIconButtonFace` and `kSidePanelAddGlyph` are gone (the funnel's glyph stays as the menus' Filter icon). The ORDER
+> below stands, with Search between Closed and the funnel.
 
 The user's two requests the same evening: "1. the filter icon is not same size as the + button 2. Swap between filter and
 + button".
@@ -2915,7 +2944,9 @@ header's Closed toggle (§2r) lists below the open cards.
 - **The header's toggle decides, the filter narrows.** The toggle alone says whether closed sessions are in the list; the filter
   never moves it and it never moves the filter. So with Closed OFF the row counts 0, ⊘ changes nothing, and ✓ Closed tabs alone
   lists nothing — the list then ends with one dim line that says why: "No closed tabs: Closed is off in the header"
-  (`SidePanelClosedOffHint`, in the closed list's last line, `am.side.history.footer`).
+  (`SidePanelClosedOffHint`, in the closed list's last line, `am.side.history.footer`). Since 2026-12-25 the toggle has a third
+  view, only closed sessions; there it is the other way round: a filter whose states keep no closed session leaves nothing, and
+  the line reads "No open tabs: Closed lists only closed ones" (§2w *Closed's three views*).
 
 **The list decides, not the query.** By State gives EVERY closed session the same verdict, so asking it per session on the
 worker would buy nothing and cost the wait: a query walks the whole session index (30–350 ms on this PC, 4.6–12.4 s under load,
@@ -3405,6 +3436,11 @@ following the pointer):
 
 ### 2r. "Sess" — the closed sessions below the open cards, loaded as you scroll (2026-11-23, NOT BUILT yet)
 
+> **2026-12-25 (§2w *Closed's three views*):** the button is a picture, a pile of closed cards, and steps through THREE views:
+> open sessions, open and closed (everything below), and ONLY closed ones. `_SidePanelToggleHistory` became
+> `_SidePanelStepClosedView`, the ItemStatus adds `only`, and the hover panel says the view in words. The code and this section
+> keep the name "Sess"; "on" below means a view that lists closed sessions.
+
 The user's request of 2026-11-23: *"To the right to Sum, add Sess for Session. This will enable mode that also shows searches
 tabs that are closed in this panel and so any filter i apply also applies on historical. and the side menu cards list will be
 virtualized and as I scroll we scroll ahead of time (asyncly) and insert a range. The idea is make the sidemenu become the
@@ -3442,8 +3478,8 @@ its face reads **Closed** since §2s, the user's rename of 2026-11-26) is a Togg
 8,1,8,1), right of Sum: the line is `⋯ Sum Sess ⏷ +` docked left and
 `+ ⏷ Sess Sum ⋯` docked right (`_SidePanelApplyHeaderOrder`, six columns now). It is appended to the header's children after
 the funnel, so the order the e2e driver walked before it is kept (it reads the line by position; `HEADER_ORDER` has Sess).
-A click (`_SidePanelToggleHistory`) flips `_sidePanelHistoryOn`, logs `[nav] sidepanel sess -> on (closed sessions below the
-open cards)` / `-> off`, re-pins the button, persists like Sum (§4), and either asks for a query or drops the closed rows.
+A click (`_SidePanelToggleHistory`; since §2w `_SidePanelStepClosedView`) flips `_sidePanelHistoryOn`, logs `[nav] sidepanel
+sess -> on (…)` / `-> off`, re-pins the button, persists like Sum (§4), and either asks for a query or drops the closed rows.
 
 **The rows.** Without Sess the list is the open cards (scope, text, funnel, order, pins — unchanged). With Sess the list update
 (`_SidePanelRebuildCards`) appends, below them, the latest query's first `loaded` closed rows, each with the card model the
@@ -3546,8 +3582,9 @@ so the sessions found join BELOW the others (tier 1) as they are found. `[nav] s
 
 **The hover panel** (the user's "When Sess is hovered, show a modal"; their pick "Count, then scopes"): resting on Sess for
 Windows' menu delay (`SPI_GETMENUSHOWDELAY`, By Folder's submenu's rule) opens a Root()-parented popup card under the button,
-hung from its outer edge (`_SidePanelPlaceSessPanel`), clamped to the window. On top, "SESS · CLOSED SESSIONS": the count
-(`am.side.sess.count`: "1,284 closed sessions · 120 loaded · of 4,512 on this computer", or what Sess does while it is off) and
+hung from its outer edge (`_SidePanelPlaceSessPanel`), clamped to the window. On top, "SESS · CLOSED SESSIONS" ("CLOSED
+SESSIONS" and a line that names the view since §2w): the count
+(`am.side.sess.count`: "1,284 closed sessions · 120 loaded · of 4,512 on this computer", or how they are listed while none are) and
 the index's state (`am.side.sess.index`: being read / still being read (N so far) / complete (N); the content search's "N found");
 under a rule, "THE TEXT ALSO MATCHES": four rows (`am.side.sess.scope.<token>`, ItemStatus `checked` / `unchecked`) —
 📁📄 Files and folders it touched (instant), 👤 Your prompts (background), 🤖 Claude's replies and tool output (background,
@@ -3694,7 +3731,8 @@ name "Closed sessions" and every name in the code stay. The hover panel's off li
 wider than "Sess", so the panel's width floor (`kSidePanelMinPx`) is **192** DIPs (it was 180): measured from the font files, the
 header line needs 190.7 DIPs at Windows' default text size (`⋯` 25.4, Sum 39.5, Closed 50.8, the funnel and `+` 26 each, five 3
 DIP column gaps, 8 DIPs of padding; with "Sess" it was 178.8). The line reads `⋯ Sum Closed ⏷ +` docked left, `+ ⏷ Closed Sum ⋯`
-docked right.
+docked right. (Until 2026-12-25: the buttons are pictures now, the line's own floor is 237 DIPs with all eight, and 192 is what a
+card needs — §2w *Sizes and what is saved*.)
 
 **UI Automation** (E2E_TESTING.md §6.3): a state's circle is a button `am.side.stats.<running | waiting | approval | error | idle |
 done>` (the By State tokens), named "<State>, N sessions", its help text its tooltip, its ItemStatus `checked` (picked, applied),
@@ -3894,6 +3932,206 @@ the feature). While the new title is written, the card's title pulses, in every 
 - The title is a TextBlock with no corner radius and one Composition loop while it pulses: no node and no frame at rest. In words
   the card's item status says `being renamed`.
 
+### 2w. The header in pictures — a Search button that leaves only the cards, Closed's third view, ‹ ›, and a strip that shows or hides any button (2026-12-25, NOT BUILT yet)
+
+The user's request of 2026-12-25: *"I would like you to make the search bar on the sidemenu can be hidden via a search icon. it
+also hides the filters and only cards remain."* It grew with their answers the same day, in four rounds of questions, each asked
+with live mockups of the panel:
+
+| Question | Their answer | The others offered |
+|---|---|---|
+| What the filters that are on do while the bar is hidden | **Keep filtering** — "hiding is only visual: the same cards stay, with more room, and a blue dot on the icon says a filter or typed text is still on" | they rest until the bar is shown |
+| Where the search icon goes | **Beside the funnel** — one new button between Closed and the funnel, and the funnel stays usable while the bar is hidden | the funnel hides too · the funnel moves down beside the box |
+| Sum's picture (*"i want Sum to become a paper emoji"*) | **📃 Curled page** | 📄 · 📑 · 📖 · 🗒️ · 📋 · two white drawings |
+| Closed's picture (*"give me creative new suggestions … (your own icons)"*) | **Pile of closed cards**, **Full color**, *"and X is colored half red half grey"* | a ✕ box with the pointer on it · a closed tab · a ghost · a closed sign · … ; the page's colors · white |
+| Closed when it lists only closed sessions (*"a new tristate where it shows only closed"*) | **The ✕ fills up** — one picture for the three views: grey, half red, all red | a red pile · one big card · a box of cards · the pile with a funnel · … |
+| The other buttons' pictures | **White with some color**, *"make the + smaller"* | color drawings · emoji · white as before |
+| Where ‹ › go (*"lets add the < > buttons to the sidemenu"*) | **By the terminal** — at the far end of the line, where hiding them moves nothing else | beside ⋯ · at the window's edge |
+| How the ⋯ menu shows and hides buttons (*"toggleable visibility from menu (and also toggleable visibility to any other which persists across all windows)"*) | **Strip in the menu** — all buttons side by side; a click shows or hides one in every window, and the menu stays open | a list with check marks and names |
+| What a click on ‹ › does (their own note) | *"have a configuration if left and right actually on click moves to previous tab you were at or moves literally the left tab or right tab. where the default is previous approach and not left right."* | — |
+
+```
+ Docked LEFT                                      The box hidden: only the cards remain
+┌─────────────────────────────────────────┐      ┌─────────────────────────────────────────┐
+│ [⋯][▤][✕][⌕][⏷][+]              [‹][›]  │      │ [⋯][▤][✕][⌕]•[⏷][+]             [‹][›]  │  • the blue dot: what the hidden
+│ [filter sessions…                 [AI]] │      │ ┌ card ───────────────────────────────┐ │    box holds still narrows the list
+│ ● 4  ● 1  ● 5  ● 2   3 of 12            │      │ │ …                                   │ │
+│ [● Running ✕]  Pause filter  Clear      │      └─────────────────────────────────────────┘
+│ ┌ card ───────────────────────────────┐ │       Docked RIGHT: the tools mirror, ‹ › do not
+│ │ …                                   │ │      ┌─────────────────────────────────────────┐
+└─────────────────────────────────────────┘      │ [‹][›]              [+][⏷][⌕][✕][▤][⋯]  │
+                                                 │ …                                       │
+                                                 └─────────────────────────────────────────┘
+
+ ⋯ the menu · ▤ Sum, the curled page · ✕ Closed, the pile of cards · ⌕ Search, the magnifier · ⏷ the funnel · + New
+```
+
+**The line** (`AgentMaster/SidePanelHeader.h`, pure; `_SidePanelApplyHeaderOrder` only writes what it says). Six TOOLS from the
+window's edge in — `⋯`, Sum, Closed, Search, the funnel, `+` — that mirror with the dock (§2i), then the line's free room, then
+**‹ ›** by the terminal: Back is left of Forward in BOTH docks, as in every browser. The header grid has nine columns: one per
+button and the star between the tools and the arrows. A hidden button is collapsed (it waits in the star's column), and the tools
+after it move up; the arrows keep their two columns whatever is hidden. Only columns, visibilities and the menu's placement move,
+never the header's children, so every handler stays as the build made it and a reader of the line's order goes by position.
+
+#### The pictures
+
+Every button wears a drawing of 16 × 16 DIPs, one unit of it to a pixel at 100 % (`AgentSidePanelIcons.h`,
+`AgentMakeHeaderPicture`), built twice: once on the button and once in the `⋯` menu's strip. Each shape is a Path as large as the
+picture, so its geometry's coordinates are the picture's and layout rounding never moves a part of it. This replaces the words Sum
+and Closed and the `+` / funnel glyph face of §2l (*The header's swap and one icon size*).
+
+| Button | Its picture | Color |
+|---|---|---|
+| `⋯` | three dots | white |
+| Sum | 📃, U+1F4C3, from the emoji font at 12 px; it keeps its size at a larger Windows text size, since the square is fixed | its own |
+| Closed | three stacked cards, the front one with a ✕ | paper `#F3EEF8`, `#B0A6BD`, `#7D7489`; the ✕ red `#F03A3A` / grey `#9C94A6` |
+| Search | a ring with a handle | white, blue glass `#5DB9FF` |
+| Funnel | an outline, its lower part filled | white, gold `#F2B33D` |
+| `+` | 8 × 8 and two pixels thick on whole-pixel lines (the mockup's was 12 × 12) | green `#58D873` |
+| ‹ › | one stroke each | white |
+
+- **On a lit button the white strokes turn black** (`AgentSetHeaderInk`: Search and the funnel): the fill is the light accent, and
+  a Path does not take its button's foreground the way text does. ⚠ A new picture with white strokes on a button that lights needs
+  its `ink` kept and set where the button's state is set.
+- **The ✕ is two halves**, its left arms and its right arms, each with a brush of its own (`AgentPaintClosedPile`): a step
+  recolors them, and the picture is never rebuilt.
+- **One box for all** (`SidePanelDressHeaderButton`): a tool is 26 × 20 DIPs, an arrow 22 × 20. No button is a tab stop, so a click
+  never takes the keyboard from the terminal by itself. Every button keeps its words for screen readers: Sum "Sum", Closed "Closed
+  sessions", Search "Search box", the funnel "Filter the cards", `+` "Launch a session", `⋯` "More options", ‹ › "Back" / "Forward".
+
+#### The Search button
+
+`_sidePanelSearchBtn`, `am.side.search`, lit while the box shows. A click (`_SidePanelToggleSearchBar`, one tick later: it takes
+away the row its own line stands on) hides the filter box, the stats line and the chips, or brings them back; the cards start right
+under the buttons (the header's row gap goes with the box: XAML keeps a gap beside an empty row).
+
+- **Hidden is only hidden.** The picked filters and the typed text narrow the list exactly as before. The funnel works too: a pick
+  in its panel applies, and the box stays hidden.
+- **The blue dot** over the button's corner says that something hidden still narrows the list (`SidePanelSearchDotShown`). It asks
+  the chips' own question (`SidePanelAnyChipOn`), so a paused row, or one whose chips are all switched off, shows none. The tooltip
+  says it in words, and so does the ItemStatus: `shown`, `hidden`, `hidden; still filtering`.
+- **The keyboard.** Hiding hands it back to the terminal when the box holds it — first, before the box goes: collapsing a focused
+  element drops the focus on whatever XAML finds next. Showing puts the caret in the box, ready to type.
+- **The AI view lives in the box, so it goes and comes with it.** Hiding the box with AI on closes the view and brings the session
+  cards back; showing it brings the view back, with the conversation and the unsent request still in the box
+  (`_sidePanelAiWaits`). Meanwhile that text is a request and never a filter, nothing empties it, the AI toggle's signals rest, and
+  the window's record still says AI is on. Coming back puts no caret in the box: focus there would start the search's claude.exe.
+- **Nobody writes a hidden row.** The list update keeps the box's ItemStatus words and the dot current and leaves the row under
+  the box alone; the update that brings it back writes it first, so a count from before the hide is never seen.
+
+#### Closed's three views
+
+Each click on **Closed** steps the list on (`_SidePanelStepClosedView`; §2r has the closed sessions themselves):
+
+| View (`SidePanelClosedView`) | The list | The ✕ | The button | ItemStatus |
+|---|---|---|---|---|
+| open sessions | the open cards | grey | at rest | `off` |
+| open and closed | the open cards, the divider, the closed ones | left half red | lit | `on` |
+| **only closed** | the divider on the first row, then the closed ones | red | lit | `only` |
+
+- **The third view asks no query of its own:** the closed rows are the second's, and the list update leaves the open ones out
+  before it judges any. So the count, the stats line's circles, the funnel's counts and By Folder's speak of closed sessions alone.
+- **They are every closed session on this computer, whatever the Card scope**, so the count's tooltip and the box's ItemStatus say
+  "closed on this computer" there and name no scope.
+- **A step to or from "only closed" scrolls the list to its top**: the cards that led it left, or came back. Closed sessions that
+  join below the open cards move nothing.
+- **By State can contradict it:** with ✓ Running (or ⊘ Closed tabs) and only closed sessions in the list, nothing is left. The
+  list's last line says which button is in the way: "No open tabs: Closed lists only closed ones" (`SidePanelOnlyClosedHint`, the
+  twin of §2l's "No closed tabs: Closed is off in the header").
+- **The hover panel** starts with the view in words, since the button tells the three apart by color alone: the heading CLOSED
+  SESSIONS, then what the list holds and what the next click brings ("Open and closed sessions. A click leaves only the closed
+  ones."; `am.side.sess.view`), then the count and the scopes as before.
+- **Stored as two booleans**, `sidePanelHistory` and, beside it, `sidePanelHistoryOnly`: a build from before the third view reads
+  the first alone and lists open AND closed sessions — more cards, never fewer. A record that has only the first key means "open
+  and closed" and never borrows an "only" from the defaults (`SidePanelClosedViewSeed`).
+
+#### ‹ › in the header
+
+The tab row's Back and Forward again (TAB_TRAIL.md): one wiring (`_TabTrailWireButton`) and one repaint (`_TabTrailRefreshButtons`)
+serve both pairs, so they cannot come to differ — a click, the lists of a right-click and of press-and-hold (under the button that
+was pressed), the graying. Their tips wait the panel's 3 s. **What a click goes to** — the tab you were at, or the tab on the left /
+right — is one setting for both pairs in every window: TAB_TRAIL.md *What a click on ‹ › does*. The `⋯` menu has it right under the
+strip (**‹ › go to: the tab you were at ▸**, `am.side.arrows`), and so has the cog.
+
+#### The buttons you see
+
+The `⋯` menu (§2i) has a new group between the card items and the dock: a STRIP of the line's buttons, then what ‹ › go to.
+
+```
+ │ ───────────────────────────────────────────────────────────── │
+ │  Buttons on this line, in every window                        │
+ │  ┌────────┐┌────────┐┌────────┐┌────────┐┌────────┐┌────────┐ │   lit: the button is on the line;
+ │  │  ‹ ›   ││   ▤    ││   ✕    ││   ⌕    ││   ⏷    ││   +    │ │   dark, its picture faded: hidden
+ │  │  Back  ││  Sum   ││ Closed ││ Search ││ Filter ││  New   │ │
+ │  └────────┘└────────┘└────────┘└────────┘└────────┘└────────┘ │
+ │  ↹  ‹ › go to: the tab you were at                          › │
+ │ ───────────────────────────────────────────────────────────── │
+```
+
+- **A click shows or hides that button** (`_SidePanelToggleHeaderItem`) in every window at once and at every start, and the menu
+  stays open: the cells are Buttons inside one tall menu item (the Keep awake row's way), and the row swallows the presses that no
+  cell takes. ‹ and › are ONE cell: one arrow without the other is half a control.
+- **A hidden button only leaves the line: what it switched on stays on.** A list that shows closed sessions keeps showing them with
+  Closed hidden, and a box hidden by Search stays hidden with Search gone (its dot goes with it).
+- **`⋯` has no cell:** it holds the way back.
+- **The keyboard:** ↑ / ↓ reach the row, ← / → move between its cells (a white edge says where), Space or Enter switches one (a key
+  held down switches once). ⚠ In the PREVIEW key events, or the menu item would take Enter and close the menu.
+- If XAML refuses the row's template, the menu shows a plain submenu of check lines instead (logged once per open).
+
+#### Sizes and what is saved
+
+**The panel's narrowest width follows the line** (`_SidePanelMinWidthPx`): the larger of 192 DIPs, what a card needs, and the line's
+own need, `SidePanelHeaderMinWidth` — **237** with every button on it, 193 without ‹ ›, 63 with `⋯` alone. So no drag pushes a
+button out of the panel, and one put back can widen a narrow panel at once. (The line of words needed 190.7: §2s.)
+
+| What | Where | Rule |
+|---|---|---|
+| the box hidden | `WindowRecord::sidePanelSearchHidden`, `AppSettings::sidePanelSearchHidden` (false = shown) | per window; the last change is the new windows' default (Sum's rule, §4) |
+| Closed's view | `sidePanelHistory` + `sidePanelHistoryOnly`, in both | the same rule; the two always written together |
+| the hidden buttons | `AppSettings::sidePanelHiddenButtons`: their words in the strip's order, `trail sum closed search filter new`; "" = every button | one state for every window, broadcast at once; a word this build does not know is kept |
+| where ‹ › go | `AppSettings::tabArrowsNeighbor` (false = the tab you were at) | one state for every window, broadcast at once |
+
+All of them are written outside the cog's form, so BOTH cog-Save preserve blocks keep them from disk. Damage never takes a button
+away: a value of the wrong type reads as every button shown, the box shown, open and closed sessions, the trail.
+
+**UI Automation** (E2E_TESTING.md §6.3): `am.side.search`; `am.side.back` / `am.side.forward` (ItemStatus empty when a click goes
+somewhere, else `closed sessions only`, `no tab there` or `nothing`); `am.side.buttons` with `am.side.buttons.<trail | sum | closed |
+search | filter | new>` (`shown` / `hidden`); `am.side.arrows` with `.trail` / `.neighbor`; `am.side.sess.view`. Closed keeps
+`am.side.sess`, Sum its name.
+
+**In hooks.log:** `[nav] sidepanel search box -> hidden|shown` (never the words in it), `sidepanel sess -> off|on|only (…)`,
+`sidepanel header button <word> -> hidden|shown (every window)`, `tab arrows go to -> the tab beside|the tab you were at (<who>)`;
+the build's `[sidepanel]` line names `search=`, `sess=`, `ai=waits` and `hidden-buttons=N`.
+
+**Cost.** Pictures are Paths without a rounded parent, so a button adds no composition node of its own beyond its template's. A list
+update repaints the Search button through compares alone, and writes nothing while nothing moved. The strip is built when the menu
+opens and dropped at its next open.
+
+**Written, NOT run** (nothing was compiled, no test was started): `TestSidePanelHeader` (the hidden buttons' words, every button's
+column in both docks for every set of hidden ones, the widths, the strip's keys, the Search button's dot and words), the three views
+and the only-closed line in `TestSidePanelHistory`, the count's tooltip in `TestSidePanelStats` (`tests_sidepanel.cpp`),
+`TestTabArrowNeighbor` (`tests_tabtrail.cpp`), the new keys in `TestWindowRecord` and `TestAppSettings` (`tests_persistence.cpp`); the
+e2e driver's new helpers and SP-23, SP-24, SP-25 (flows/02-side-panel.md; `needs_fix("SP-F8")`).
+
+**Check after the build** (PURGE: `TerminalPage.h` and `SessionModels.h` gained data members):
+- The line reads `⋯ 📃 pile 🔍 funnel +` from the window's edge and `‹ ›` by the terminal, in both docks (Back on the left in both);
+  the white strokes are black on a lit button; the `+` is small, green and sharp. At the narrowest panel nothing is cut.
+- The magnifier: the box, the counts and the chips go and the cards start right under the buttons; again, and all is back with the
+  caret in the box. Type a word, hide: the same cards and the blue dot; pause the filter first: no dot. The keyboard is in the
+  terminal after hiding from inside the box.
+- With the box hidden, pick a state in the funnel: the cards narrow and the dot appears; the box stays hidden.
+- AI on with an unsent request, hide: the session cards, all of them; show: the AI view and the request are back, and no claude.exe
+  started.
+- Closed, three clicks: the ✕ goes grey → half red → red → grey, the list as in the table. Only closed: the list starts with
+  "CLOSED · N", the count reads N sessions, the circles are the closed one alone; ✓ Running then leaves the one dim line. Resting on
+  the button says the view in words.
+- `⋯`: the strip has six lit cells; Closed's: it goes dark, the button leaves the line in every window, the menu stays open and the
+  closed sessions stay listed; again: it is back. ← → and Space do the same. Esc closes the menu.
+- Drag the panel to its narrowest, hide ‹ ›: it can go narrower; show them: it widens.
+- Restart: the box, the view and the buttons are as they were; a new window opens like the last change.
+- ‹ › as in TAB_TRAIL.md §6; a right-click on one opens its list there.
+- hooks.log: the lines above and no `[exc]`.
+
 ## 3. BOTTOM — the selected session's summary (a fill-hosted AgentTabOverlay)
 
 The bottom area hosts a REAL `AgentTabOverlay` whose summary panel is switched into the new
@@ -4058,7 +4296,10 @@ below).
 | card scope (LOCAL/GLOBAL) | `WindowRecord::sidePanelGlobal` (absent = LOCAL; written only when GLOBAL) | — **none by design**: every new window starts LOCAL |
 | `⌖` scroll to the selected tab (§2a) | — | `AppSettings::sidePanelScrollToSelectedTab` (true = **ON, the default**; absent key = ON) — a GLOBAL preference, broadcast live to every open window |
 | the filter box's **AI** toggle (§2h) | `WindowRecord::sidePanelAiMode` (-1 = unset; written only when set; a non-bool value reads unset) | `AppSettings::sidePanelAiMode` (false = **the session cards, the default**) |
-| the header's **Sess** toggle (§2r) | `WindowRecord::sidePanelHistory` (-1 = unset; written only when set; a non-bool value reads unset) | `AppSettings::sidePanelHistory` (false = **the open cards alone, the default**) |
+| the header's **Closed** button (§2r) and its third view (§2w) | `WindowRecord::sidePanelHistory` + `sidePanelHistoryOnly` (-1 = unset; written only when set; a non-bool value reads unset; the second is read only beside the first) | `AppSettings::sidePanelHistory` + `sidePanelHistoryOnly` (false = **the open cards alone, the default**; the two always written together) |
+| the header's **Search** button (§2w) | `WindowRecord::sidePanelSearchHidden` (-1 = unset; written only when set; a non-bool value reads unset) | `AppSettings::sidePanelSearchHidden` (false = **the filter box shown, the default**) |
+| the header's **hidden buttons** (§2w *The buttons you see*) | — | `AppSettings::sidePanelHiddenButtons` (words, `"sum closed"`; `""` = **every button, the default**) — GLOBAL, broadcast live to every open window; an unknown word is kept and hides nothing |
+| what a click on **‹ ›** goes to (TAB_TRAIL.md) | — | `AppSettings::tabArrowsNeighbor` (false = **the tab you were at, the default**) — GLOBAL, broadcast live; also in the cog |
 | the Sess hover panel's scopes (§2r) | `WindowRecord::sidePanelHistoryScopes` (-1 = unset; written only when set, as TOKENS — `"paths prompts replies fuzzy"`, `""` = none chosen; a non-string value reads unset, an unknown token is skipped) | `AppSettings::sidePanelHistoryScopes` (no scope = **names, folders, branches, ids — the default**; stored as tokens) |
 | a card's **Pin to Top** (§2j) | — | — **per SESSION instead**: sessions.json's `SessionInfo::sidePanelPinnedAtUnixMs` (absent / 0 = not pinned), so the pin follows the session into every window's list and through a restart |
 | the card list's **filters** (the funnel, §2l) | `WindowRecord::sidePanelFilters` (the `"sidePanelFilters"` object; absent = no filter; written only while a filter is set; read back normalized — a malformed part reads as "not set"). The pause and the chips switched off (§2l *Pause filter, Resume filter and a chip's click*) ride in the same object — `"paused"`, `"off"` (facet tokens), a folder's `"off"` — each only while set; a malformed switch reads as ON. The two filters a card's menu sets (§2l *The card's Filter menu*) are `"branch"` (the branch's name) and `"forkFamilyOf"` (the id of the session the fork family is of — never its members, which are worked out at every update); since 2026-11-28 each may hold several values (§2l *A pick adds to the filter*): the first stays in that key, and two or more add the whole list as `"branches"` / `"forkFamiliesOf"`, trusted only while its first entry is that key's value. By State's Closed tabs is `"closed"` (its ⊘ `"notClosed"`), a flag beside the `"states"` list, never a word in it (§2l *Closed tabs*) | — **none by design**, like the scope: every new window starts unfiltered. The typed text of the filter box is not kept (the box starts empty, as before), and neither is its chip's switch |
@@ -4090,8 +4331,8 @@ below).
 - Bands everywhere (drag clamps == load-time checks): width (0.10, 0.50], split (0.15, 0.85).
   A record's out-of-band value degrades to UNSET (the global default); a settings out-of-band
   value degrades to the shipped default — a corrupt file can never collapse the terminal.
-- All six AppSettings fields are written OUTSIDE the cog form, so BOTH cog-Save preserve
-  blocks (content + page sink) restore them from disk. For the `⌖` toggle the page sink's line is
+- Every AppSettings field in the table is written OUTSIDE the cog's form (the cog's own box for ‹ › applies at once, not with
+  Save), so BOTH cog-Save preserve blocks (content + page sink) restore them from disk. For the `⌖` toggle the page sink's line is
   load-bearing beyond the cog: the board sort (the board header's cycle AND this panel's `⋯` ▸ Card
   order, `SetBoardSort`) saves through that sink carrying the Manager content's `AppSettings` copy, which never
   learns of THIS window's own `⌖` flip (the toggle lives on the page; the content only hears other
@@ -4174,6 +4415,21 @@ below).
 
 ## 6. Files
 
+- **The header in pictures (§2w):** `AgentMaster/SidePanelHeader.h` (new, pure: the buttons, the items the strip hides and their
+  stored words, every button's column in both docks, the widths, the strip's keys, the Search button's dot and words),
+  `AgentSidePanelIcons.h` (new: the pictures as XAML shapes, their colors, the strokes that turn black on a lit button, the ✕ that
+  fills up), `AgentMaster/SidePanelHistory.h` (`SidePanelClosedView`: the step, the seed, the words; `SidePanelOnlyClosedHint`),
+  `AgentMaster/SidePanelStats.h` (the count's tooltip without a scope), `AgentMaster/SessionModels.h` + `Persistence.cpp` (the four
+  settings, the two window-record fields), `TerminalPage.h` (the members and declarations), `TerminalPage.AgentSidePanel.cpp` (the
+  buttons in `_InitAgentSidePanel` through `SidePanelDressHeaderButton`, `_SidePanelApplyHeaderOrder`, `_SidePanelMinWidthPx`,
+  `_SidePanelToggleSearchBar` / `_SidePanelApplySearchBar` / `_SidePanelUpdateSearchButton`, `_SidePanelStepClosedView` /
+  `_SidePanelClosedView`, `_SidePanelToggleHeaderItem` / `_SidePanelMakeButtonsStrip` / `_SidePanelPaintButtonsStrip`,
+  `_SidePanelShowTrailButton`, the menu's new group), `TerminalPage.AgentTabTrail.cpp` + `AgentMaster/TabTrail.h` +
+  `TabManagement.cpp` (‹ › and what a click on them goes to: TAB_TRAIL.md), `TerminalPage.AgentSessionsAi.cpp` (the AI toggle's signals rest under a hidden box),
+  `TerminalPage.AgentWindowRecord.cpp` (capture), `TerminalPage.AgentEngine.cpp` (the cog's handler, the preserve, the broadcast's
+  repaint), `AgentManagerContent.{h,cpp,Settings.cpp}` (the cog's box and the preserve), `TerminalAppLib.vcxproj` (the headers),
+  `tests/tests_sidepanel.cpp`, `tests/tests_tabtrail.cpp`, `tests/tests_persistence.cpp`, `tests/m5_tests.{h,cpp}`,
+  `e2e/amdriver/ui/sidepanel.py`, `e2e/suites/test_side_panel.py` (SP-10, SP-23, SP-24, SP-25).
 - **Sess (§2r):** `AgentMaster/SidePanelHistory.h` (new, pure: the scopes and their tokens, the text rule over a closed row's
   names and touched paths, the closed facts, the order, the ranges, the divider's geometry, the words), `AgentMaster/SidePanelFilters.h`
   (`SidePanelFilterFacts::closed`, the State facet's verdict), `AgentMaster/SessionRegistry.{h,cpp}` (`SnapshotArchivedForCards`),

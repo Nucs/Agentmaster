@@ -28,6 +28,10 @@
 //     ACTIVE window (_ApplyAgentTabSelection, the window's activation, the tab switcher's close).
 //   - A JUMP (Back, Forward, a list pick) moves the trail's cursor first and expects its arrival, so the selection it
 //     causes in whichever window is absorbed instead of recorded as a new visit.
+//   - TWO PAIRS of ‹ › per window: the tab row's, and the side panel header's (SIDE_PANEL.md §2w; the user's "lets add the
+//     < > buttons to the sidemenu", 2026-12-25) — one wiring (_TabTrailWireButton) and one repaint (_TabTrailRefreshButtons).
+//     A CLICK steps along the trail, or — the user's setting, AppSettings::tabArrowsNeighbor — goes to the tab right beside
+//     this one in the tab row (_TabArrowClicked); the keys and the lists are the trail's either way.
 
 #include "pch.h"
 #include "TerminalPage.h"
@@ -37,14 +41,16 @@
 #include "AgentAutomation.h" // AgentSetAutomationId / AgentSetItemStatus — am.strip.back / .forward and the list rows (E2E_TESTING.md §6.3)
 #include "AgentCatchLog.h" // AgentLogCaughtException (Rule #18)
 #include "AgentClaudeTabIndex.h" // one pass over _claudeTabs for the shell places (UI_THREAD.md §19)
+#include "AgentManagerContent.h" // SyncTabArrowsChoice — the cog's matching choice box (TAB_TRAIL.md "What a click on ‹ › does")
 #include "AgentStatusColors.h" // AgentStatusColorFor — a list row's state dot, the tab strip's colors
 #include "AgentTipHelpers.h" // AgentSetTip — the buttons' and rows' tooltips through the one islands-safe host
 #include "AgentMaster/ClaudeSpawn.h" // AppendStateLog, LogNav, ShortId
-#include "AgentMaster/Persistence.h" // LoadTabTrail / SaveTabTrail, EffectiveWorkingDir
+#include "AgentMaster/Engine.h" // BroadcastSettingsChanged — what a click on ‹ › does is one choice for every window
+#include "AgentMaster/Persistence.h" // LoadTabTrail / SaveTabTrail, EffectiveWorkingDir; Load / SaveAppSettings
 #include "AgentMaster/SessionRegistry.h" // a session's facts for the rows and the reopen dialog
 #include "AgentMaster/SessionStore.h" // GetSessionNote — the reopen dialog shows the session's note
 #include "AgentMaster/TabRowAutoHide.h" // kTabRowPeekMs — a keyboard step peeks an auto-hidden tab row
-#include "AgentMaster/TabTrail.h"
+#include "AgentMaster/TabTrail.h" // the trail; TabArrowNeighbor — the tab right beside this one
 #include "AgentMaster/WindowName.h" // kQuakeWindowName — the quake window's name is a switch, never a name to show
 
 #include <chrono>
@@ -552,9 +558,31 @@ namespace winrt::TerminalApp::implementation
             auto tabRowImpl = winrt::get_self<implementation::TabRowControl>(_tabRow);
             _tabTrailBackButton = tabRowImpl->TabTrailBackButton();
             _tabTrailForwardButton = tabRowImpl->TabTrailForwardButton();
-            const auto weak = get_weak();
-            // One hold timer for both buttons (only one can be pressed at a time). Its Tick reaches the page weakly and never
-            // the button (a handler that captured its own element would keep it alive: CLAUDE.md Gotchas).
+            _TabTrailWireButton(_tabTrailBackButton, -1, L"am.strip.back", L"button");
+            _TabTrailWireButton(_tabTrailForwardButton, 1, L"am.strip.forward", L"button");
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the buttons stay disabled (their XAML state); the keys and the list still work.
+            ::Agentmaster::AgentLogCaughtException(L"_TabTrailWireButtons");
+        }
+        _TabTrailRefreshButtons();
+    }
+
+    // One ‹ or ›, of either pair: the tab row's (_TabTrailWireButtons) or the side panel header's (_InitAgentSidePanel,
+    // SIDE_PANEL.md §2w). One body for the two, so they can never behave differently.
+    void TerminalPage::_TabTrailWireButton(const Button& button, int direction, std::wstring_view automationId, std::wstring_view source)
+    {
+        if (!button)
+        {
+            return;
+        }
+        const auto weak = get_weak();
+        if (!_tabTrailHoldTimer)
+        {
+            // One hold timer for every ‹ and › of the window (only one can be pressed at a time), made with the first one wired.
+            // Its Tick reaches the page weakly and the button through the page's weak reference to the one that was pressed (a
+            // handler that captured its own element would keep it alive: CLAUDE.md Gotchas).
             _tabTrailHoldTimer = DispatcherTimer{};
             _tabTrailHoldTimer.Interval(kTabTrailHoldMs);
             _tabTrailHoldTimer.Tick([weak](const IInspectable&, const IInspectable&) {
@@ -566,123 +594,113 @@ namespace winrt::TerminalApp::implementation
                 try
                 {
                     self->_tabTrailHoldTimer.Stop();
-                    const int direction = std::exchange(self->_tabTrailHoldDirection, 0);
-                    const auto button = direction < 0 ? self->_tabTrailBackButton : self->_tabTrailForwardButton;
-                    if (direction == 0 || !button || !button.IsEnabled())
+                    const int held = std::exchange(self->_tabTrailHoldDirection, 0);
+                    const auto pressed = self->_tabTrailHoldButton.get();
+                    self->_tabTrailHoldButton = nullptr;
+                    if (held == 0 || !pressed || !pressed.IsEnabled())
                     {
                         return;
                     }
                     // The release that follows must not step as well (the Click fires on the release over the button).
                     self->_tabTrailHoldOpened = true;
-                    self->_TabTrailOpenList(direction, button, L"press and hold");
+                    self->_TabTrailOpenList(held, pressed, L"press and hold");
                 }
                 catch (...)
                 {
                     ::Agentmaster::AgentLogCaughtException(L"tab trail: the hold timer");
                 }
             });
-            const auto wire = [&](const Button& button, int direction, std::wstring_view automationId) {
-                if (!button)
+        }
+        AgentSetAutomationId(button, automationId);
+        button.Click([weak, direction, source](const IInspectable&, const RoutedEventArgs&) {
+            const auto self = weak.get();
+            if (!self)
+            {
+                return;
+            }
+            try
+            {
+                self->_tabTrailHoldTimer.Stop();
+                self->_tabTrailHoldDirection = 0;
+                self->_tabTrailHoldButton = nullptr;
+                if (std::exchange(self->_tabTrailHoldOpened, false))
                 {
-                    return;
+                    return; // the hold opened the list: this release is not a step
                 }
-                AgentSetAutomationId(button, automationId);
-                button.Click([weak, direction](const IInspectable&, const RoutedEventArgs&) {
-                    const auto self = weak.get();
-                    if (!self)
-                    {
-                        return;
-                    }
-                    try
-                    {
-                        self->_tabTrailHoldTimer.Stop();
-                        self->_tabTrailHoldDirection = 0;
-                        if (std::exchange(self->_tabTrailHoldOpened, false))
-                        {
-                            return; // the hold opened the list: this release is not a step
-                        }
-                        // On a clean tick: the step selects a tab (maybe in another window), and the tree must not change
-                        // inside the pointer event that is still routing.
-                        self->_TabRowRunMenuCommand(direction < 0 ? L"tab history: back button" : L"tab history: forward button",
-                                                    [direction](TerminalPage& page) { page._TabTrailStep(direction, L"button"); });
-                    }
-                    catch (...)
-                    {
-                        ::Agentmaster::AgentLogCaughtException(L"tab trail: a button's click");
-                    }
-                });
-                // Right-click, Shift+F10, the Menu key and a finger's hold: the list of that direction (the browser's menu).
-                button.ContextRequested([weak, direction](const IInspectable& sender, const Input::ContextRequestedEventArgs& args) {
-                    args.Handled(true);
-                    const auto self = weak.get();
-                    const auto anchor = sender.try_as<FrameworkElement>();
-                    if (self && anchor)
-                    {
-                        self->_TabTrailOpenList(direction, anchor, L"right-click");
-                    }
-                });
-                // A mouse press held kTabTrailHoldMs opens the list too. handledEventsToo: the Button marks its own press
-                // handled. A press re-arms the hold flag, so a hold whose release never reached the button (the release fell
-                // on the open list) cannot swallow the next real click.
-                button.AddHandler(UIElement::PointerPressedEvent(),
-                                  winrt::box_value(Input::PointerEventHandler([weak, direction](const IInspectable& sender, const Input::PointerRoutedEventArgs& args) {
-                                      const auto self = weak.get();
-                                      const auto element = sender.try_as<UIElement>();
-                                      if (!self || !element)
-                                      {
-                                          return;
-                                      }
-                                      try
-                                      {
-                                          self->_tabTrailHoldOpened = false;
-                                          const auto point = args.GetCurrentPoint(element);
-                                          if (!point.Properties().IsLeftButtonPressed())
-                                          {
-                                              return; // a right press is the context menu's; other buttons do nothing here
-                                          }
-                                          self->_tabTrailHoldDirection = direction;
-                                          self->_tabTrailHoldTimer.Start();
-                                      }
-                                      catch (...)
-                                      {
-                                          ::Agentmaster::AgentLogCaughtException(L"tab trail: a button's press");
-                                      }
-                                  })),
-                                  true);
-                const auto disarm = Input::PointerEventHandler([weak](const IInspectable&, const Input::PointerRoutedEventArgs&) {
-                    if (const auto self = weak.get())
-                    {
-                        try
-                        {
-                            self->_tabTrailHoldTimer.Stop();
-                            self->_tabTrailHoldDirection = 0;
-                        }
-                        catch (...)
-                        {
-                            ::Agentmaster::AgentLogCaughtException(L"tab trail: a button's release");
-                        }
-                    }
-                });
-                button.AddHandler(UIElement::PointerReleasedEvent(), winrt::box_value(disarm), true);
-                button.AddHandler(UIElement::PointerExitedEvent(), winrt::box_value(disarm), true);
-                button.AddHandler(UIElement::PointerCanceledEvent(), winrt::box_value(disarm), true);
-            };
-            wire(_tabTrailBackButton, -1, L"am.strip.back");
-            wire(_tabTrailForwardButton, 1, L"am.strip.forward");
-        }
-        catch (...)
-        {
-            // Rule #18. Recovery: the buttons stay disabled (their XAML state); the keys and the list still work.
-            ::Agentmaster::AgentLogCaughtException(L"_TabTrailWireButtons");
-        }
-        _TabTrailRefreshButtons();
+                // On a clean tick: the step selects a tab (maybe in another window), and the tree must not change
+                // inside the pointer event that is still routing.
+                self->_TabRowRunMenuCommand(direction < 0 ? L"tab history: back button" : L"tab history: forward button",
+                                            [direction, source](TerminalPage& page) { page._TabArrowClicked(direction, source); });
+            }
+            catch (...)
+            {
+                ::Agentmaster::AgentLogCaughtException(L"tab trail: a button's click");
+            }
+        });
+        // Right-click, Shift+F10, the Menu key and a finger's hold: the list of that direction (the browser's menu).
+        button.ContextRequested([weak, direction](const IInspectable& sender, const Input::ContextRequestedEventArgs& args) {
+            args.Handled(true);
+            const auto self = weak.get();
+            const auto anchor = sender.try_as<FrameworkElement>();
+            if (self && anchor)
+            {
+                self->_TabTrailOpenList(direction, anchor, L"right-click");
+            }
+        });
+        // A mouse press held kTabTrailHoldMs opens the list too. handledEventsToo: the Button marks its own press
+        // handled. A press re-arms the hold flag, so a hold whose release never reached the button (the release fell
+        // on the open list) cannot swallow the next real click.
+        button.AddHandler(UIElement::PointerPressedEvent(),
+                          winrt::box_value(Input::PointerEventHandler([weak, direction](const IInspectable& sender, const Input::PointerRoutedEventArgs& args) {
+                              const auto self = weak.get();
+                              const auto element = sender.try_as<Button>();
+                              if (!self || !element)
+                              {
+                                  return;
+                              }
+                              try
+                              {
+                                  self->_tabTrailHoldOpened = false;
+                                  const auto point = args.GetCurrentPoint(element);
+                                  if (!point.Properties().IsLeftButtonPressed())
+                                  {
+                                      return; // a right press is the context menu's; other buttons do nothing here
+                                  }
+                                  self->_tabTrailHoldDirection = direction;
+                                  self->_tabTrailHoldButton = winrt::make_weak(element); // which of the two pairs the list opens under
+                                  self->_tabTrailHoldTimer.Start();
+                              }
+                              catch (...)
+                              {
+                                  ::Agentmaster::AgentLogCaughtException(L"tab trail: a button's press");
+                              }
+                          })),
+                          true);
+        const auto disarm = Input::PointerEventHandler([weak](const IInspectable&, const Input::PointerRoutedEventArgs&) {
+            if (const auto self = weak.get())
+            {
+                try
+                {
+                    self->_tabTrailHoldTimer.Stop();
+                    self->_tabTrailHoldDirection = 0;
+                    self->_tabTrailHoldButton = nullptr;
+                }
+                catch (...)
+                {
+                    ::Agentmaster::AgentLogCaughtException(L"tab trail: a button's release");
+                }
+            }
+        });
+        button.AddHandler(UIElement::PointerReleasedEvent(), winrt::box_value(disarm), true);
+        button.AddHandler(UIElement::PointerExitedEvent(), winrt::box_value(disarm), true);
+        button.AddHandler(UIElement::PointerCanceledEvent(), winrt::box_value(disarm), true);
     }
 
     void TerminalPage::_TabTrailRefreshButtons() noexcept
     {
         try
         {
-            if (!_tabTrailBackButton && !_tabTrailForwardButton)
+            if (!_tabTrailBackButton && !_tabTrailForwardButton && !_sidePanelBackBtn && !_sidePanelForwardBtn)
             {
                 return;
             }
@@ -702,19 +720,39 @@ namespace winrt::TerminalApp::implementation
                 return s.kind == TabTrailStopKind::Session && _sessionRegistry && _sessionRegistry->GetForCards(s.key).has_value();
             };
             const auto actionMap = _settings ? _settings.ActionMap() : nullptr;
+            // What a CLICK does (TAB_TRAIL.md "What a click on ‹ › does"): a step along the trail, or the tab right beside the one
+            // on screen. The lists behind the arrows are the trail's either way.
+            const bool toNeighbor = _appSettings.tabArrowsNeighbor;
+            const std::optional<uint32_t> tabOnScreen = toNeighbor ? _GetFocusedTabIndex() : std::nullopt;
             for (const int direction : { -1, 1 })
             {
-                const auto button = direction < 0 ? _tabTrailBackButton : _tabTrailForwardButton;
-                if (!button)
-                {
-                    continue;
-                }
                 const auto target = ::Agentmaster::TabTrailStepTarget(hub.trail, direction, onScreen, showable);
                 const bool hasRows = target.has_value() || !::Agentmaster::TabTrailListIndices(hub.trail, direction, cursorOnScreen, 1, listed).empty();
                 const auto key = TabTrailKeyText(actionMap, direction < 0 ? L"Agentmaster.TabTrailBack" : L"Agentmaster.TabTrailForward");
                 const std::wstring word = direction < 0 ? L"Back" : L"Forward";
+                bool goes = target.has_value(); // a click has somewhere to go
                 std::wstring tip;
-                if (target)
+                if (toNeighbor)
+                {
+                    const auto beside = ::Agentmaster::TabArrowNeighbor(_tabs.Size(), tabOnScreen, direction);
+                    goes = beside.has_value();
+                    if (beside)
+                    {
+                        // From the Agent Manager page there is no tab to be beside: › goes to the first tab, ‹ to the last.
+                        const std::wstring which = tabOnScreen ? (direction < 0 ? L"The tab on the left" : L"The tab on the right") : (direction < 0 ? L"The last tab" : L"The first tab");
+                        tip = which + L": \x201C" + std::wstring{ _tabs.GetAt(*beside).Title() } + L"\x201D";
+                    }
+                    else
+                    {
+                        tip = direction < 0 ? L"There is no tab on the left." : L"There is no tab on the right.";
+                    }
+                    if (hasRows)
+                    {
+                        // The keys stay the trail's, so they are named with the list, never with the click.
+                        tip += L"\nRight-click or hold for the tabs you were at" + (key.empty() ? std::wstring{ L"." } : L"; " + key + L" goes " + (direction < 0 ? L"back" : L"forward") + L" through them.");
+                    }
+                }
+                else if (target)
                 {
                     const auto& stop = hub.trail.stops[*target];
                     const auto facts = HubFacts(windows, stop, /*full*/ false);
@@ -738,26 +776,138 @@ namespace winrt::TerminalApp::implementation
                 {
                     tip = direction < 0 ? std::wstring{ L"Back: nothing to go back to yet." } : std::wstring{ L"Forward: nothing ahead." };
                 }
-                // The face = the tip + the state, compared with what the button shows already: an unchanged face writes nothing
-                // (this runs in every window at every trail change).
-                const std::wstring face = tip + (target ? L"|step" : (hasRows ? L"|rows" : L"|none"));
-                auto& gate = direction < 0 ? _tabTrailBackFace : _tabTrailForwardFace;
-                if (gate == face)
-                {
-                    continue;
-                }
-                button.IsEnabled(hasRows);
+                const bool enabled = goes || hasRows;
                 // Enabled for its list but nowhere to step: drawn dimmed, so it reads like the browser's grayed arrow.
-                button.Opacity(target || !hasRows ? 1.0 : 0.45);
-                AgentSetTip(button, winrt::hstring{ tip });
-                AgentSetItemStatus(button, target ? L"" : (hasRows ? L"closed sessions only" : L"nothing"));
-                gate = face; // last, so a throw above leaves the gate on the old face and the next refresh writes again
+                const bool dimmed = enabled && !goes;
+                const wchar_t* const status = goes ? L"" : (hasRows ? (toNeighbor ? L"no tab there" : L"closed sessions only") : L"nothing");
+                // The face = the tip + the state, compared with what each button shows already: an unchanged face writes nothing
+                // (this runs in every window at every trail change).
+                const std::wstring face = tip + (goes ? L"|step" : (hasRows ? L"|rows" : L"|none")) + (toNeighbor ? L"|beside" : L"");
+                const auto button = direction < 0 ? _tabTrailBackButton : _tabTrailForwardButton;
+                auto& gate = direction < 0 ? _tabTrailBackFace : _tabTrailForwardFace;
+                if (button && gate != face)
+                {
+                    button.IsEnabled(enabled);
+                    button.Opacity(dimmed ? 0.45 : 1.0);
+                    AgentSetTip(button, winrt::hstring{ tip });
+                    AgentSetItemStatus(button, status);
+                    gate = face; // last, so a throw above leaves the gate on the old face and the next refresh writes again
+                }
+                // The side panel header's own pair (SIDE_PANEL.md §2w), when it is built: the same words and state, its own gate.
+                _SidePanelShowTrailButton(direction, enabled, dimmed, tip, status, face);
             }
         }
         catch (...)
         {
             // Rule #18. Recovery: the buttons keep their previous face until the next trail change repaints them.
             ::Agentmaster::AgentLogCaughtException(L"_TabTrailRefreshButtons");
+        }
+    }
+
+    // ===== what a click on ‹ › does (TAB_TRAIL.md "What a click on ‹ › does") ===================================================
+    // The user's request of 2026-12-25: "have a configuration if left and right actually on click moves to previous tab you were
+    // at or moves literally the left tab or right tab. where the default is previous approach and not left right." One setting
+    // for both pairs of arrows and every window (AppSettings::tabArrowsNeighbor); TerminalPage.h has the contracts.
+
+    void TerminalPage::_TabArrowClicked(int direction, std::wstring_view source) noexcept
+    {
+        // Read at the click, not at the wiring: the setting can change while the button stands.
+        if (_appSettings.tabArrowsNeighbor)
+        {
+            _TabArrowStepNeighbor(direction, source);
+        }
+        else
+        {
+            _TabTrailStep(direction, source);
+        }
+    }
+
+    void TerminalPage::_TabArrowStepNeighbor(int direction, std::wstring_view source) noexcept
+    {
+        try
+        {
+            const std::wstring what = std::wstring{ direction < 0 ? L"tab-arrows left (" : L"tab-arrows right (" } + std::wstring{ source } + L")";
+            const auto target = ::Agentmaster::TabArrowNeighbor(_tabs.Size(), _GetFocusedTabIndex(), direction);
+            // An ordinary tab switch from here on: _SelectTab leaves the Agent Manager page, a dormant tab starts, and the trail
+            // records the visit — so Alt+[ comes back from it.
+            if (!target || !_SelectTab(*target))
+            {
+                // The end of the tab row: the boundary sound a step along the trail makes at its ends.
+                ::PlaySoundW(L"SystemExclamation", nullptr, SND_ALIAS | SND_ASYNC);
+                ::Agentmaster::LogNav(what + L" -> no tab on that side");
+                return;
+            }
+            ::Agentmaster::LogNav(what + L" -> tab " + std::to_wstring(*target + 1) + L" of " + std::to_wstring(_tabs.Size()));
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the tab on screen stays (or the switch stopped part-way, logged); the next click tries again.
+            ::Agentmaster::AgentLogCaughtException(L"_TabArrowStepNeighbor");
+        }
+    }
+
+    void TerminalPage::_SetTabArrowsNeighbor(bool neighbor, std::wstring_view source) noexcept
+    {
+        try
+        {
+            if (_appSettings.tabArrowsNeighbor != neighbor)
+            {
+                // The auto-hide switch's recipe (_SetTabRowAutoHide): the freshest disk, this ONE field, adopted here, then the
+                // struct just read from disk to every other window.
+                auto s = ::Agentmaster::LoadAppSettings();
+                s.tabArrowsNeighbor = neighbor;
+                ::Agentmaster::SaveAppSettings(s);
+                _appSettings.tabArrowsNeighbor = neighbor;
+                ::Agentmaster::LogNav(std::wstring{ L"tab arrows go to -> " } + (neighbor ? L"the tab beside" : L"the tab you were at") + L" (" + std::wstring{ source } + L")");
+                try
+                {
+                    ::Agentmaster::BroadcastSettingsChanged(s, _windowId);
+                }
+                catch (...)
+                {
+                    // Saved and applied here; another window adopts it at its next broadcast or launch (Rule #18: logged).
+                    ::Agentmaster::AgentLogCaughtException(L"_SetTabArrowsNeighbor broadcast");
+                }
+            }
+            _TabTrailRefreshButtons(); // both pairs' tips and dimming say what a click does now; noexcept
+            // This window's cog, if it is open, shows the value now (its choice box is the other writer).
+            if (const auto ipc = _agentManagerContent.get())
+            {
+                if (auto* const mgr = winrt::get_self<implementation::AgentManagerContent>(ipc))
+                {
+                    mgr->SyncTabArrowsChoice(neighbor);
+                }
+            }
+        }
+        catch (...)
+        {
+            // The change stopped part-way: what was saved stays saved, and the next apply / cog open re-reads it (Rule #18).
+            ::Agentmaster::AgentLogCaughtException(L"_SetTabArrowsNeighbor");
+        }
+    }
+
+    void TerminalPage::_TabArrowsQueueRefresh() noexcept
+    {
+        if (!_appSettings.tabArrowsNeighbor || _tabArrowsRefreshQueued)
+        {
+            return; // the arrows follow the trail (its own changes repaint them), or a tick is on its way
+        }
+        _tabArrowsRefreshQueued = true;
+        try
+        {
+            Dispatcher().RunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Low, [weak = get_weak()]() {
+                if (const auto self = weak.get())
+                {
+                    self->_tabArrowsRefreshQueued = false; // re-armed BEFORE the work, so no outcome can leave the latch shut
+                    self->_TabTrailRefreshButtons(); // noexcept
+                }
+            });
+        }
+        catch (...)
+        {
+            // The dispatcher refused the hop (the window is tearing down). Recovery: the next change asks again. Rule #18.
+            _tabArrowsRefreshQueued = false;
+            ::Agentmaster::AgentLogCaughtException(L"_TabArrowsQueueRefresh");
         }
     }
 
@@ -966,6 +1116,9 @@ namespace winrt::TerminalApp::implementation
 
     void TerminalPage::_TabTrailNoteSelection(const winrt::TerminalApp::Tab& tab) noexcept
     {
+        // Arrows set to the neighbors go stale at EVERY selection, a selection the trail does not note included (the Settings
+        // tab is no stop, a visit passed through records nothing): repaint them on their own tick. A flag test otherwise.
+        _TabArrowsQueueRefresh();
         try
         {
             if (!_tabTrailToken || _windowRecordTeardownFlushed)
@@ -1591,18 +1744,21 @@ namespace winrt::TerminalApp::implementation
             }
             if (direction != 0)
             {
-                // The browser's "Show full history": the whole trail, from the same place.
+                // The browser's "Show full history": the whole trail. From the side panel's arrows (SIDE_PANEL.md §2w) it opens
+                // where this list stands; from the tab row's, under the ▾ button, whose menu lists it too.
+                const bool fromPanel = anchor && (anchor == _sidePanelBackBtn || anchor == _sidePanelForwardBtn);
+                const auto wholeAt = winrt::make_weak(fromPanel ? anchor : FrameworkElement{ _tabRowMenuButton });
                 menu.Items().Append(MenuFlyoutSeparator{});
                 MenuFlyoutItem all{};
                 all.Text(L"Tab history\x2026");
                 all.Icon(TabTrailGlyphIcon(L"\xE823")); // Recent
                 AgentSetAutomationId(all, L"am.strip.history.all");
                 AgentSetTip(all, L"Every tab you visited, in every window, newest first: where you are, what lies ahead and behind, and closed sessions to reopen.");
-                all.Click([weak](const IInspectable&, const RoutedEventArgs&) {
+                all.Click([weak, wholeAt](const IInspectable&, const RoutedEventArgs&) {
                     if (const auto self = weak.get())
                     {
-                        self->_TabRowRunMenuCommand(L"tab history: the whole list", [](TerminalPage& page) {
-                            page._TabTrailOpenList(0, page._tabRowMenuButton, L"half list");
+                        self->_TabRowRunMenuCommand(L"tab history: the whole list", [wholeAt](TerminalPage& page) {
+                            page._TabTrailOpenList(0, wholeAt.get(), L"half list");
                         });
                     }
                 });

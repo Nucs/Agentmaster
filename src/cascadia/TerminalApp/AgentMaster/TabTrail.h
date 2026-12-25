@@ -525,6 +525,43 @@ namespace Agentmaster
     }
 
     /// <summary>
+    /// Where a CLICK on ‹ or › goes while the user has set the arrows to move through the tab row itself, instead of along the
+    /// trail (AppSettings::tabArrowsNeighbor, TAB_TRAIL.md "What a click on ‹ › does"; the user's request of 2026-12-25: "have
+    /// a configuration if left and right actually on click moves to previous tab you were at or moves literally the left tab or
+    /// right tab. where the default is previous approach"): the tab right beside the one on screen, in this window's strip.
+    /// </summary>
+    /// <remarks>
+    /// It stops at the ends rather than wrapping round: "the tab on the left" of the first tab is no tab, and a jump from one
+    /// end of a 700-tab strip to the other is never what a click on an arrow asked for. The keys (Alt+[ / Alt+]) and the
+    /// right-click lists stay the trail's in both settings.
+    /// </remarks>
+    /// <param name="count">How many tabs the window's strip holds.</param>
+    /// <param name="onScreen">The strip index of the tab on screen; nothing while the window shows no tab (the Agent Manager
+    /// page): › then goes to the first tab and ‹ to the last, as the next-tab and previous-tab keys do from there.</param>
+    /// <param name="direction">Negative = ‹, positive = ›; 0 answers nothing.</param>
+    /// <returns>The strip index to go to, or nothing when there is no tab on that side. Never throws.</returns>
+    [[nodiscard]] constexpr std::optional<uint32_t> TabArrowNeighbor(uint32_t count, std::optional<uint32_t> onScreen, int direction) noexcept
+    {
+        if (count == 0 || direction == 0)
+        {
+            return std::nullopt;
+        }
+        if (!onScreen)
+        {
+            return direction < 0 ? count - 1 : 0u;
+        }
+        if (*onScreen >= count)
+        {
+            return std::nullopt; // an index read from a strip that has shrunk since: no answer beats a wrong tab
+        }
+        if (direction < 0)
+        {
+            return *onScreen > 0 ? std::optional<uint32_t>{ *onScreen - 1 } : std::nullopt;
+        }
+        return *onScreen + 1 < count ? std::optional<uint32_t>{ *onScreen + 1 } : std::nullopt;
+    }
+
+    /// <summary>
     /// A session's id changed under its tab — an in-session /clear or /resume, /handover-here's successor — so its stops now
     /// name the new id (the tab is the same; a stop is a tab the user looked at). Neighbors that now name the same tab merge.
     /// </summary>

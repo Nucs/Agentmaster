@@ -122,6 +122,22 @@ THE STRIP IS A LEATHER CARD (SIDE_PANEL.md §2q; a build of 2026-11-20 or later 
 the WHOLE card the button (no band, no chevron button inside); the reach is 25 DIPs (37 from the edge, at any height). A
 press near the edge that is not on the card goes to the terminal and sends the card away. The methods keep their strip_*
 names: `strip_button` returns the card.
+
+THE HEADER LINE IN PICTURES (SIDE_PANEL.md §2w; a build of 2026-12-25 or later — NOT BUILT on that day): eight buttons, each
+a drawing, read by AutomationId or name (Sum keeps its NAME "Sum", though its face is a page now). From the window's edge to
+the terminal: ⋯ · Sum · Closed · Search · funnel · + ····· ‹ › (HEADER_ORDER). New on the line:
+  - SEARCH_ID, the magnifier "Search box": a click hides the filter box, the stats line and the chips — they leave the tree,
+    so filter_box raises, count_line reads "" and stats_circles {} — and brings them back; the cards stay filtered. Its
+    ItemStatus is 'shown', 'hidden', or 'hidden; still filtering' (its blue dot). search_shown / show_search.
+  - The Closed button (SESS_ID) steps through THREE views, its ItemStatus 'off' (open sessions), 'on' (open and closed),
+    'only' (only closed: the list starts with the divider, and the count words read '… sessions closed on this computer').
+    closed_view / set_closed_view. Its hover panel's first line, 'am.side.sess.view', says the view in words.
+  - BACK_ID / FORWARD_ID, the tab row's ‹ › again (tabstrip's am.strip.back / .forward), Back left of Forward in both docks.
+The ⋯ menu gained, below Card order and a separator, the STRIP of the line's buttons (MORE_ITEM_IDS["buttons"], one menu item
+holding a button per header button, 'am.side.buttons.<trail | sum | closed | search | filter | new>', ItemStatus 'shown' /
+'hidden'; a click takes the button off the line of every window, or puts it back, and the menu stays open:
+toggle_header_item) and 'am.side.arrows' ▸ ('.trail' the tab you were at, '.neighbor' the tab on the left or right). ⋯ itself
+cannot be hidden, so it is the panel's anchor (_anchor); + was before, and the user can hide it now.
 """
 from __future__ import annotations
 
@@ -136,7 +152,8 @@ from .manager import STATE_WORDS
 from .menus import Menu, MenuItem
 
 PLUS_NAME = "Launch a session"
-COUNT_RE = re.compile(r"^(\d+)(?: of (\d+))? sessions? (in this window|across all windows)")
+COUNT_RE = re.compile(r"^(\d+)(?: of (\d+))? sessions? (in this window|across all windows|closed on this computer)")
+"""The count line's words. The last form is the list of ONLY closed sessions (closed_view 'only'), which no scope decides."""
 GLYPH_IDS = {"⌖": "am.side.scrollToTab", "⇄": "am.side.dock", "«": "am.side.collapse",
              "»": "am.side.collapse"}
 """The header's glyph buttons as 0.8.0 names them (⌖ ⇄ « ») -> their AutomationIds on a build with the metadata, where
@@ -153,14 +170,20 @@ MORE_ID = "am.side.more"
 """The header's ⋯ button (a build with the ⋯ menu, SIDE_PANEL.md §2i) by AutomationId."""
 MORE_ITEM_IDS = {"dock": "am.side.dock", "scroll": "am.side.scrollToTab", "scope": "am.side.scope",
                  "order": "am.side.sort", "collapse": "am.side.collapse", "sessions": "am.side.sessions",
-                 "settings": "am.side.settings"}
+                 "settings": "am.side.settings", "keepAwake": "am.side.keepAwake", "buttons": "am.side.buttons",
+                 "arrows": "am.side.arrows"}
 """The ⋯ menu's items by what they do -> their AutomationIds (the ids of the header buttons they replaced; Settings' is new,
-2026-11-20, and Sessions…' 2026-11-24)."""
-MORE_ITEM_ORDER = ["scroll", "scope", "order", "dock", "collapse", "sessions", "settings"]
+2026-11-20, Sessions…' 2026-11-24, Keep awake's row 2026-12-04, the buttons' strip and what ‹ › go to 2026-12-25)."""
+MORE_ITEM_ORDER = ["scroll", "scope", "order", "buttons", "arrows", "dock", "collapse", "keepAwake", "sessions", "settings"]
 """The ⋯ menu's items top to bottom (the user's order of 2026-11-04: the dock moved below the separator, before the
-collapse; Settings last, below a second separator, since 2026-11-20 — a build before that ends with the collapse; Sessions…
+collapse; Settings last, below a further separator, since 2026-11-20 — a build before that ends with the collapse; Sessions…
 right above Settings, below the same separator, since 2026-11-24 — a build from 2026-11-20 to 2026-11-23 has Settings
-alone there; the separators are not reported). The 2026-11-03 build listed the dock first."""
+alone there; the Keep awake row above Sessions… since 2026-12-04; the strip of the header's buttons and what ‹ › go to, in a
+group of their own above the dock, since 2026-12-25; the separators are not reported). The 2026-11-03 build listed the dock
+first."""
+HEADER_ITEM_TOKENS = ("trail", "sum", "closed", "search", "filter", "new")
+"""The strip's cells left to right (SIDE_PANEL.md §2w): each one's id is MORE_ITEM_IDS["buttons"] + "." + its token, the word
+settings.json's `sidePanelHiddenButtons` holds while that button is hidden ('trail' = ‹ and › together)."""
 SETTINGS_CARD_TITLE = "Agentmaster Settings"
 """The settings card's title text (a text element in the window's content tree while the card shows — over the Agent
 Manager page from its ⚙, or over the tab on screen from ⋯ ▸ Settings; a closed card is out of the tree)."""
@@ -170,10 +193,22 @@ SETTINGS_TAB_NAMES = ("Sessions", "Presets", "Prompt Queue Runner", "Behavior", 
 keyboard on it when the card opens over a tab."""
 FUNNEL_ID = "am.side.funnel"
 """The header's filter button (the funnel, SIDE_PANEL.md §2l; a build of 2026-11-08 or later) by AutomationId."""
+SEARCH_ID = "am.side.search"
+"""The header's Search button (the magnifier beside the funnel, SIDE_PANEL.md §2w; a build of 2026-12-25 or later): it shows
+and hides the filter box (FILTER_BOX_ID), the stats line and the chips. ItemStatus 'shown' / 'hidden' / 'hidden; still
+filtering'."""
+BACK_ID = "am.side.back"
+"""The header's ‹ (SIDE_PANEL.md §2w; a build of 2026-12-25 or later): the tab row's Back again. ItemStatus '' while a click
+goes somewhere, 'closed sessions only' / 'no tab there' while only its right-click list has something, 'nothing' (disabled)."""
+FORWARD_ID = "am.side.forward"
+"""The header's ›, as BACK_ID."""
+CLOSED_VIEWS = ("off", "on", "only")
+"""The Closed button's ItemStatus words in the order its clicks step through them (SIDE_PANEL.md §2w): open sessions, open and
+closed, only closed. A build before 2026-12-25 steps between the first two."""
 SESS_ID = "am.side.sess"
 """The header's "Sess" toggle (SIDE_PANEL.md §2r; a build of 2026-11-23 or later) by AutomationId — its face reads "Closed" on
-a build of 2026-11-26 or later (SIDE_PANEL.md §2s), "Sess" before: named "Closed sessions" either way, its
-ItemStatus "on" / "off". On, the closed sessions follow the open cards below a divider whose words are the element
+a build of 2026-11-26 or later (SIDE_PANEL.md §2s), "Sess" before, and is the pile of closed cards on a build of 2026-12-25 or
+later (§2w): named "Closed sessions" throughout, its ItemStatus "on" / "off", and "only" since the third view. On, the closed sessions follow the open cards below a divider whose words are the element
 'am.side.history.divider' ("CLOSED · N"); each closed card's title ItemStatus starts with "closed"; the list's last line is
 'am.side.history.footer'. Resting on it opens its hover panel: 'am.side.sess.count', 'am.side.sess.index' and the scope rows
 'am.side.sess.scope.<paths|prompts|replies|fuzzy>' (ItemStatus "checked" / "unchecked")."""
@@ -203,14 +238,15 @@ CARD_FILTER_ID = "am.side.cardFilter"
 2026-11-12 or later). Its lines' ids are this plus: '.folder' (the Folder submenu), '.folder.<N>' (N = the level, 0 = the
 card's own folder), '.folder.exact', '.state', '.tag.<folded name>', '.untagged', '.branch', '.family', '.pause', '.clear'.
 A pick line's ItemStatus is 'checked' while it is the whole filter (its words then start with '✓ ')."""
-HEADER_ORDER = {"right": ["am.side.launch", FUNNEL_ID, SESS_ID, "am.side.sum", MORE_ID],
-                "left": [MORE_ID, "am.side.sum", SESS_ID, FUNNEL_ID, "am.side.launch"]}
-"""The header line's buttons LEFT TO RIGHT on screen, per dock side -> their AutomationIds: the line mirrors with the dock,
-⋯ always at the window's edge (the user's layout of 2026-11-04; header_buttons reads it), '+' always the innermost and the
-funnel beside it (the user's swap of 2026-11-10, SIDE_PANEL.md §2l), "Sess" right of "Sum" docked left and its mirror docked
-right (the user's "To the right to Sum", 2026-11-23, SIDE_PANEL.md §2r). A build before 2026-11-23 has no SESS_ID ('⋯ Sum ⏷
-+'); a build of 2026-11-08 to 2026-11-10 has the funnel innermost ('⋯ Sum + ⏷'); a build before the filters shows the
-three-button line without FUNNEL_ID."""
+HEADER_ORDER = {"right": [BACK_ID, FORWARD_ID, "am.side.launch", FUNNEL_ID, SEARCH_ID, SESS_ID, "am.side.sum", MORE_ID],
+                "left": [MORE_ID, "am.side.sum", SESS_ID, SEARCH_ID, FUNNEL_ID, "am.side.launch", BACK_ID, FORWARD_ID]}
+"""The header line's buttons LEFT TO RIGHT on screen with none of them hidden, per dock side -> their AutomationIds: the six
+tools mirror with the dock, ⋯ always at the window's edge (the user's layout of 2026-11-04; header_buttons reads it), '+'
+always the innermost tool and the funnel beside it (the user's swap of 2026-11-10, SIDE_PANEL.md §2l), Closed beside Sum (the
+user's "To the right to Sum", 2026-11-23, §2r), Search beside the funnel; ‹ › stand at the terminal's end, Back left of
+Forward in BOTH docks (the user's picks of 2026-12-25, §2w). A build before 2026-12-25 has neither SEARCH_ID nor ‹ › ('⋯ Sum
+Closed ⏷ +'); one before 2026-11-23 no SESS_ID either; a build of 2026-11-08 to 2026-11-10 has the funnel innermost ('⋯ Sum +
+⏷'); a build before the filters shows the three-button line without FUNNEL_ID."""
 ORDER_TOKENS = {"MOST ACTIVE": "active", "MOST RECENT": "recent", "NEWEST": "newest", "OLDEST": "oldest", "A–Z": "alpha"}
 """The Card order submenu's words, top to bottom -> the settings.json `boardSort` token (its entry is am.side.sort.<token>)."""
 
@@ -334,8 +370,20 @@ class SidePanel:
         """
         return next((k for k in self._kids(kids) if k.role == "button" and k.name == PLUS_NAME), None)
 
+    def _anchor(self, kids: list[uia.Element]) -> Optional[uia.Element]:
+        """The header button everything else of the panel is found from: ⋯, the one button the user cannot hide
+        (SIDE_PANEL.md §2w), else the + of a build before the ⋯ menu.
+
+        Args:
+            kids: The content's children.
+        Returns:
+            The button, or None while the panel is collapsed or absent.
+        """
+        more = next((k for k in kids if k.role == "button" and k.automation_id == MORE_ID), None)
+        return more if more is not None else self.plus(kids)
+
     def cards_view(self, kids: Optional[list] = None) -> Optional[uia.Element]:
-        """The cards' ScrollViewer: the first one below the count line, in the header's band.
+        """The cards' ScrollViewer: the first one after the header's buttons, below them and in their band.
 
         Args:
             kids: The content's children, when read already.
@@ -343,16 +391,16 @@ class SidePanel:
             The element, or None while collapsed.
         """
         kids = self._kids(kids)
-        plus = self.plus(kids)
-        if plus is None:
+        anchor = self._anchor(kids)
+        if anchor is None:
             return None
         after = False
         for k in kids:
-            if k is plus or (k.role == "button" and k.name == PLUS_NAME):
+            if k is anchor:
                 after = True
                 continue
-            if after and k.role == "pane" and k.class_name == "ScrollViewer" and k.rect[1] > plus.rect[1] \
-                    and k.rect[0] <= plus.center[0] < k.rect[0] + k.rect[2]:
+            if after and k.role == "pane" and k.class_name == "ScrollViewer" and k.rect[1] > anchor.rect[1] \
+                    and k.rect[0] <= anchor.center[0] < k.rect[0] + k.rect[2]:
                 return k
         return None
 
@@ -425,19 +473,135 @@ class SidePanel:
 
     def header_buttons(self) -> list[uia.Element]:
         """The header line's buttons, LEFT TO RIGHT on screen: every button of the panel above the filter box (the AI
-        toggle sits inside the box, so it is not one of them). Ordered by position, not by tree order: the line mirrors
-        with the dock by moving grid columns, and the tree keeps the build's order (HEADER_ORDER has both shapes).
+        toggle sits inside the box, so it is not one of them) — or above the cards, while the Search button hides the box
+        (SIDE_PANEL.md §2w). Ordered by position, not by tree order: the line mirrors with the dock by moving grid columns,
+        and the tree keeps the build's order (HEADER_ORDER has both shapes). A button the user hid is out of the tree.
 
         Returns:
             The buttons ([] while the panel is collapsed or absent).
-        Raises:
-            LookupError: When the panel shows but has no filter box.
         """
-        controls = self.controls()
+        kids = self._kids()
+        controls = self.controls(kids)
         if not controls:
             return []
-        top = self.filter_box().rect[1]
+        box = next((k for k in controls if k.role == "edit" and k.name == "filter sessions"), None)
+        top = (box if box is not None else self.cards_view(kids)).rect[1]
         return sorted((k for k in controls if k.role == "button" and k.rect[1] < top), key=lambda k: k.rect[0])
+
+    def header_button(self, aid: str) -> uia.Element:
+        """One of the header's buttons by its AutomationId.
+
+        Args:
+            aid: The id (SEARCH_ID, SESS_ID, BACK_ID, FORWARD_ID, FUNNEL_ID ...).
+        Returns:
+            The button.
+        Raises:
+            LookupError: When the line has no such button: the panel is collapsed, the user hid it (SIDE_PANEL.md §2w), or the
+                build predates it.
+        """
+        for k in self.controls():
+            if k.role == "button" and k.automation_id == aid:
+                return k
+        raise LookupError(f"the side panel's header has no {aid!r}; it has {[k.automation_id for k in self.header_buttons()]}")
+
+    def search_shown(self) -> bool:
+        """Whether the filter box, the stats line and the chips are on screen (the Search button's ItemStatus).
+
+        Returns:
+            True while they show; False while the Search button hides them.
+        Raises:
+            LookupError: As header_button (a build before 2026-12-25 always shows them).
+        """
+        return self.header_button(SEARCH_ID).item_status == "shown"
+
+    def show_search(self, on: bool) -> None:
+        """Show or hide the filter box, the stats line and the chips with the Search button (SIDE_PANEL.md §2w). What they
+        filter keeps filtering; showing puts the caret in the box.
+
+        Args:
+            on: The wanted state.
+        Returns:
+            None, once the button says so.
+        Raises:
+            LookupError: As header_button.
+            WaitTimeout: When it did not change.
+        """
+        if self.search_shown() != on:
+            self.header_button(SEARCH_ID).click()
+            wait_until(lambda: self.search_shown() == on, 5.0, what=f"the filter box {'shown' if on else 'hidden'}",
+                       describe=lambda: self.header_button(SEARCH_ID).item_status)
+
+    def closed_view(self) -> str:
+        """Which sessions the list holds (the Closed button's ItemStatus, SIDE_PANEL.md §2w).
+
+        Returns:
+            One of CLOSED_VIEWS: 'off' (open sessions), 'on' (open and closed), 'only' (only closed).
+        Raises:
+            LookupError: As header_button.
+        """
+        return self.header_button(SESS_ID).item_status
+
+    def set_closed_view(self, view: str) -> None:
+        """Click the Closed button until the list holds what is wanted (each click steps on: CLOSED_VIEWS, then the first one
+        again).
+
+        Args:
+            view: One of CLOSED_VIEWS.
+        Returns:
+            None, once the button says so. The closed sessions come from a query on a worker: wait for the divider.
+        Raises:
+            ValueError: For another word.
+            LookupError: As header_button.
+            WaitTimeout: When a click changed nothing, or the button never reads the view (a build with two views asked for
+                'only').
+        """
+        if view not in CLOSED_VIEWS:
+            raise ValueError(f"no such view: {view!r}")
+        for _ in CLOSED_VIEWS:
+            now = self.closed_view()
+            if now == view:
+                return
+            self.header_button(SESS_ID).click()
+            wait_until(lambda before=now: self.closed_view() != before, 5.0, what=f"the Closed button past {now!r}")
+        wait_until(lambda: self.closed_view() == view, 1.0, what=f"the closed view {view!r}", describe=self.closed_view)
+
+    def header_item_cell(self, menu: Menu, token: str) -> uia.Element:
+        """One cell of the strip in the open ⋯ menu (SIDE_PANEL.md §2w "The buttons you see").
+
+        Args:
+            menu: The open ⋯ menu.
+            token: One of HEADER_ITEM_TOKENS.
+        Returns:
+            The cell's button; its ItemStatus is 'shown' while its header button is on the line, 'hidden' while it is not.
+        Raises:
+            LookupError: When the menu has no such cell (a build before 2026-12-25), or it closed.
+        """
+        aid = f"{MORE_ITEM_IDS['buttons']}.{token}"
+        cell = menu.element().find(aid=aid)
+        if cell is None:
+            raise LookupError(f"the ⋯ menu has no cell {aid!r}")
+        return cell
+
+    def toggle_header_item(self, *tokens: str) -> None:
+        """Take header buttons off the line, or put them back: ⋯, a click in each one's cell — the menu stays open between
+        them —, then Esc. The change reaches every window and settings.json (`sidePanelHiddenButtons`).
+
+        Args:
+            *tokens: HEADER_ITEM_TOKENS words, clicked in this order.
+        Returns:
+            None (the menu closed).
+        Raises:
+            LookupError / WaitTimeout: As open_more_menu and header_item_cell, or when a click did not flip its cell.
+        """
+        menu = self.open_more_menu()
+        try:
+            for token in tokens:
+                before = self.header_item_cell(menu, token).item_status
+                self.header_item_cell(menu, token).click()
+                wait_until(lambda t=token, was=before: self.header_item_cell(menu, t).item_status != was, 5.0,
+                           what=f"the strip's {token} cell to flip")
+        finally:
+            Menu.dismiss_all(self.window.app)
 
     def open_more_menu(self) -> Menu:
         """Click ⋯ and wait for its menu (read once it stopped moving: the menu slides into place).
@@ -505,7 +669,8 @@ class SidePanel:
         ("… in this window" / "… across all windows") and needs no menu to be opened.
 
         Returns:
-            "LOCAL", "GLOBAL", or "" when neither tells (a collapsed panel, the AI view's count line).
+            "LOCAL", "GLOBAL", or "" when neither tells (a collapsed panel, the AI view's count line, a filter box the Search
+            button hides, a list of only closed sessions — which are the whole computer's in either scope).
         """
         controls = self.controls()
         word = next((k.name for k in controls if k.role == "button" and k.name in ("LOCAL", "GLOBAL")), "")
@@ -515,7 +680,7 @@ class SidePanel:
         # text before them (count_line reads both).
         m = COUNT_RE.match(self.count_line())
         if m:
-            return "LOCAL" if m.group(3) == "in this window" else "GLOBAL"
+            return {"in this window": "LOCAL", "across all windows": "GLOBAL"}.get(m.group(3), "")
         return ""
 
     def set_scope(self, scope: str) -> None:
@@ -658,7 +823,8 @@ class SidePanel:
         shows them as the count line's text, read second.
 
         Returns:
-            The words ("" when absent: a collapsed panel, or the AI view, whose count line says something else).
+            The words ("" when absent: a collapsed panel, the AI view, whose count line says something else, or a filter box
+            the Search button hides, SIDE_PANEL.md §2w).
         """
         controls = self.controls()
         box = next((k for k in controls if k.automation_id == FILTER_BOX_ID), None)
@@ -782,7 +948,7 @@ class SidePanel:
         Returns:
             The edit.
         Raises:
-            LookupError: When absent.
+            LookupError: When absent: the panel is collapsed, or the Search button hides the box (show_search).
         """
         for k in self.controls():
             if k.role == "edit" and k.name == "filter sessions":
@@ -903,12 +1069,26 @@ class SidePanel:
         return cards
 
     def titles(self) -> list[str]:
-        """The visible cards' titles, top to bottom.
+        """The visible cards' titles, top to bottom: the OPEN sessions' (a closed one's label is no state word —
+        closed_titles).
 
         Returns:
             The titles.
         """
         return [c.title for c in self.cards()]
+
+    def closed_titles(self) -> list[str]:
+        """The titles of the visible CLOSED cards, top to bottom (SIDE_PANEL.md §2r; a build of 2026-11-23 or later): the title
+        texts whose ItemStatus starts with "closed".
+
+        Returns:
+            The titles ([] while the list holds no closed session, and while the panel is collapsed).
+        """
+        view = self.cards_view()
+        if view is None:
+            return []
+        return [el.name for _, el in view.walk(max_depth=8)
+                if el.role == "text" and el.automation_id.startswith(CARD_ID_PREFIX) and el.item_status.split("; ")[0] == "closed"]
 
     def card(self, title: str) -> PanelCard:
         """A card by its title.

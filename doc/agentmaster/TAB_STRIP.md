@@ -11,11 +11,13 @@ the `▾` menu), `TerminalPage.AgentTabTrail.cpp` + `AgentMaster/TabTrail.h` (th
 
 ## Back and Forward: the ‹ › buttons
 
-Written 2026-11-25, NOT BUILT (the next build must PURGE). The strip's header holds, from the left: the elevation shield,
+Written 2026-11-25 (in production 0.8.0.25 and dev 0.0.1.47). The strip's header holds, from the left: the elevation shield,
 then **‹ ›** (Back and Forward through the tabs visited, across every window), then Home, then the `<` scroll arrow.
 
-- A click steps one stop. A right-click, Shift+F10, the Menu key, a finger's hold, or a mouse press held half a second
-  opens the list of the stops in that direction.
+- A click steps one stop — or, by a setting (2026-12-25, NOT BUILT yet), goes to the tab on the left / right of this one
+  ([`TAB_TRAIL.md`](TAB_TRAIL.md) *What a click on ‹ › does*). A right-click, Shift+F10, the Menu key, a finger's hold, or a mouse
+  press held half a second opens the list of the stops in that direction.
+- The side panel's header has the same pair, at its end by the terminal (SIDE_PANEL.md §2w; 2026-12-25, NOT BUILT yet).
 - The buttons are sized and drawn like Home.
 - The tooltip names where a click goes.
 - The `▾` menu's **Tab history…** item sits between auto-hide and Keep awake (which stands right above Sessions…). It opens

@@ -13,7 +13,8 @@ from amdriver.session import wait_new_session, wait_until_no_claude
 from amdriver.ui.dialogs import Dialog
 from amdriver.ui.menus import Menu
 from amdriver.ui.sessions import SEARCH_BOX
-from amdriver.ui.sidepanel import HEADER_ORDER, MORE_ITEM_IDS, MORE_ITEM_ORDER, ORDER_TOKENS, SETTINGS_TAB_NAMES
+from amdriver.ui.sidepanel import (BACK_ID, FILTER_BOX_ID, FORWARD_ID, HEADER_ORDER, MORE_ITEM_IDS, MORE_ITEM_ORDER, ORDER_TOKENS,
+                                   SEARCH_ID, SETTINGS_TAB_NAMES)
 from amdriver.waits import hold_true, wait_until
 
 SHELL = "Administrator: Windows PowerShell"
@@ -335,9 +336,9 @@ def test_collapse_and_dock(am, s1):
 
 
 def _assert_header_line(panel, side: str) -> None:
-    """The header line for a dock side (SIDE_PANEL.md §2i, the user's layout of 2026-11-04; the funnel of §2l, 2026-11-08): exactly
-    +, the funnel, Sum and ⋯ above the filter box, HEADER_ORDER[side] from left to right — ⋯ leftmost docked left, rightmost
-    docked right, + innermost with the funnel beside it (the user's swap of 2026-11-10) — with ⋯ in
+    """The header line for a dock side (SIDE_PANEL.md §2i, the user's layout of 2026-11-04; §2w, the eight pictures of 2026-12-25):
+    exactly HEADER_ORDER[side] above the filter box, from left to right — ⋯ leftmost docked left, rightmost docked right, the
+    tools after it, and ‹ › at the terminal's end — with ⋯ in
     the panel's OUTER half, at the window's edge. Waits up to 5 s: a dock flip re-lays the line in the layout pass that
     moves the panel, and UI Automation can report the old positions for a moment.
 
@@ -405,7 +406,9 @@ def test_more_menu_holds_the_header_controls(am, s2):
     ⋯ menu hangs from ⋯'s outer edge and lists ⌖, Card scope ▸, Card order ▸, the dock and the collapse, in that order,
     then Settings last (a build of 2026-11-20 or later: SP-F5 — an older build fails phase 2 on it; SP-19 tests what it
     does) with Sessions… right above it (a build of 2026-11-24 or later: SP-F7 — an older build fails phase 2 on it too;
-    SP-20 tests what it does), each showing the current state in its text or its check; Esc closes it and changes nothing;
+    SP-20 tests what it does), and the strip of the line's buttons with what ‹ › go to above the dock (a build of 2026-12-25
+    or later: SP-F8 — an older build fails phases 1 and 2 on them; SP-25 tests what they do), each showing the current state
+    in its text or its check; Esc closes it and changes nothing;
     each item does what its button did — the scope (the count line), the order (the cards and settings.json), ⌖
     (settings.json and the check), the dock (the panel's side, the line's mirror, the menu's edge and the item's words),
     the collapse (the strip).
@@ -427,12 +430,13 @@ def test_more_menu_holds_the_header_controls(am, s2):
     scroll_on = settings.get("sidePanelScrollToSelectedTab", True)
     assert panel.dock_side() == "left"
 
-    # 1. The header line, docked left: ⋯, Sum, + from the window's edge (the docked-right line's mirror) — no other button
-    #    above the filter box (the AI toggle sits inside the box).
+    # 1. The header line, docked left: ⋯ and the other tools from the window's edge, ‹ › at the terminal's end — no other
+    #    button above the filter box (the AI toggle sits inside the box).
     _assert_header_line(panel, "left")
 
-    # 2. The menu: below ⋯, hanging from its left edge over the panel; seven items in the user's order (Settings last since
-    #    2026-11-20, Sessions… right above it since 2026-11-24), the state in their texts and checks.
+    # 2. The menu: below ⋯, hanging from its left edge over the panel; ten items in the user's order (Settings last since
+    #    2026-11-20, Sessions… right above it since 2026-11-24, Keep awake above that since 2026-12-04, the buttons' strip and
+    #    what ‹ › go to above the dock since 2026-12-25), the state in their texts and checks.
     menu = panel.open_more_menu()
     _assert_menu_hangs_from_the_outer_edge(panel, menu, "left")
     items = menu.stable_items()
@@ -489,9 +493,9 @@ def test_more_menu_holds_the_header_controls(am, s2):
         assert panel.more_item(menu, MORE_ITEM_IDS["scroll"]).el.toggle_state == (1 if want else 0)
         menu.close()
 
-    # 7. The dock: the item says where the panel goes and takes it there; docked right the line is +, Sum, ⋯ with ⋯ at the
-    #    window's right edge and the menu hangs from ⋯'s right edge; back on the left the line mirrors again. The collapse
-    #    leaves the strip, which restores.
+    # 7. The dock: the item says where the panel goes and takes it there; docked right ⋯ is at the window's right edge with
+    #    the tools mirrored and ‹ › at the left, and the menu hangs from ⋯'s right edge; back on the left the line mirrors
+    #    again. The collapse leaves the strip, which restores.
     assert panel.flip_dock() == "right"
     _assert_header_line(panel, "right")
     menu = panel.open_more_menu()
@@ -646,6 +650,175 @@ def test_more_menu_sessions_opens_the_browser(am, s2):
     # 3. Back: the page closes over t1, still the selected tab, and the Agent Manager page still not shown.
     page.back()
     assert not w.page_showing() and w.tabs.selected().title == a.title
+
+
+@pytest.mark.p1
+@pytest.mark.flow("SP-23")
+@pytest.mark.needs_fix("SP-F8")
+def test_search_button_hides_the_box_and_keeps_filtering(am, s2):
+    """SP-23 phases 1–5 (SP-F8, the user's request of 2026-12-25: "make the search bar on the sidemenu can be hidden via a
+    search icon. it also hides the filters and only cards remain", and their pick "Keep filtering"; SIDE_PANEL.md §2w; written
+    2026-12-25, never run): the magnifier takes away the filter box, the stats line and the chips — the cards start right
+    under the buttons, still narrowed by what was typed, and the button's status (its blue dot) says so —; the keyboard goes
+    back to the terminal; the next click brings the box back with its text, the chips, and the caret in it. With nothing
+    typed or picked the hidden box says only "hidden".
+
+    Args:
+        am: The app.
+        s2: F-S2 (t1 and t2).
+    """
+    panel = am.window.side_panel
+    wait_until(lambda: sorted(panel.titles()) == ["t1", "t2"], 10, what="both cards", describe=panel.titles)
+    assert panel.search_shown()
+
+    # 1. A typed text narrows the cards, and the chips line says it.
+    panel.filter_box().click()
+    inputs.type_text("t1")
+    wait_until(lambda: panel.titles() == ["t1"], 5, what="the cards narrowed by the typed text", describe=panel.titles)
+    wait_until(panel.filter_chips, 5, what="the text's chip")
+    top = panel.cards_view().rect[1]
+
+    # 2. Hidden: only the cards are left below the buttons, the same ones; no key can land in a box nobody sees.
+    mark = am.profile.hooks.mark()
+    panel.show_search(False)
+    am.profile.hooks.wait(r"\[nav\] sidepanel search box -> hidden", since=mark)
+    wait_until(lambda: panel.cards_view().rect[1] < top, 5, what="the cards right under the buttons",
+               describe=lambda: (top, panel.cards_view().rect))
+    assert panel.titles() == ["t1"], panel.titles()
+    assert not any(k.automation_id == FILTER_BOX_ID for k in panel.controls())
+    assert panel.stats_circles() == {} and panel.filter_chips() == []
+    assert panel.header_button(SEARCH_ID).item_status == "hidden; still filtering"
+    assert [k.automation_id for k in panel.header_buttons()] == HEADER_ORDER["left"]
+    wait_until(_focus_is_terminal, 5, what="the keyboard back in the terminal", describe=uia.focused)
+
+    # 3. Saved as the new-window default (the window's own record follows with its autosave).
+    wait_until(lambda: am.profile.settings().get("sidePanelSearchHidden") is True, 5, what="the hidden box in settings.json")
+
+    # 4. Shown again: the text is still there and still narrows, the caret is in the box; emptied, every card is back.
+    panel.show_search(True)
+    wait_until(panel.filter_chips, 5, what="the chips line back")
+    assert panel.titles() == ["t1"], panel.titles()
+    wait_until(lambda: (lambda f: f is not None and f.automation_id == FILTER_BOX_ID)(uia.focused()), 5,
+               what="the caret in the filter box", describe=uia.focused)
+    inputs.keys("ctrl+a")
+    inputs.keys("delete")
+    wait_until(lambda: sorted(panel.titles()) == ["t1", "t2"], 5, what="every card back", describe=panel.titles)
+
+    # 5. Hidden with nothing narrowing the list: no dot.
+    panel.show_search(False)
+    wait_until(lambda: panel.header_button(SEARCH_ID).item_status == "hidden", 5, what="no word of a filter",
+               describe=lambda: panel.header_button(SEARCH_ID).item_status)
+    assert sorted(panel.titles()) == ["t1", "t2"], panel.titles()
+    panel.show_search(True)
+
+
+@pytest.mark.p1
+@pytest.mark.flow("SP-24")
+@pytest.mark.needs_fix("SP-F8")
+def test_closed_button_steps_through_three_views(am, s2):
+    """SP-24 phases 1–4 (SP-F8, the user's request of 2026-12-25: "I want an icon for a new tristate where it shows only
+    closed"; SIDE_PANEL.md §2w; written 2026-12-25, never run): each click on the Closed button steps the list on — the open
+    sessions, the open and the closed ones, only the closed ones, the open ones again —, and the button's status names the
+    view. With only closed sessions listed the count words speak of the whole computer.
+
+    Args:
+        am: The app.
+        s2: F-S2; t2 is closed here (its session has a transcript, so it is a closed session of the list).
+    """
+    w = am.window
+    panel = w.side_panel
+    w.tabs.close("t2")
+
+    # 1. Off, the default: the open sessions alone.
+    wait_until(lambda: panel.titles() == ["t1"], 10, what="t1's card alone", describe=panel.titles)
+    assert panel.closed_view() == "off" and panel.closed_titles() == []
+
+    # 2. Open and closed: t2 joins below t1 (a query on a worker, the first one behind the session index).
+    panel.set_closed_view("on")
+    wait_until(lambda: "t2" in panel.closed_titles(), 60, what="t2 among the closed cards", describe=panel.closed_titles)
+    assert panel.titles() == ["t1"], panel.titles()
+
+    # 3. Only closed: t1 leaves, t2 stays; the view is a key of its own beside the boolean an older build reads.
+    mark = am.profile.hooks.mark()
+    panel.set_closed_view("only")
+    am.profile.hooks.wait(r"\[nav\] sidepanel sess -> only", since=mark)
+    wait_until(lambda: panel.titles() == [] and "t2" in panel.closed_titles(), 5, what="the closed cards alone",
+               describe=lambda: (panel.titles(), panel.closed_titles()))
+    assert re.match(r"^\d+ sessions? closed on this computer$", panel.count_line()), panel.count_line()
+    settings = am.profile.settings()
+    assert settings.get("sidePanelHistory") is True and settings.get("sidePanelHistoryOnly") is True, settings
+
+    # 4. The next click brings the open ones back, and no closed one stays.
+    panel.set_closed_view("off")
+    wait_until(lambda: panel.titles() == ["t1"] and panel.closed_titles() == [], 5, what="the open cards alone",
+               describe=lambda: (panel.titles(), panel.closed_titles()))
+
+
+@pytest.mark.p1
+@pytest.mark.flow("SP-25")
+@pytest.mark.needs_fix("SP-F8")
+def test_header_buttons_can_be_hidden_and_the_arrows_step(am, s2):
+    """SP-25 phases 1–5 (SP-F8, the user's requests of 2026-12-25: "lets add the < > buttons to the sidemenu and have the
+    toggleable visibility from menu (and also toggleable visibility to any other which persists across all windows)" and "a
+    configuration if left and right actually on click moves to previous tab you were at or moves literally the left tab or
+    right tab"; SIDE_PANEL.md §2w, TAB_TRAIL.md; written 2026-12-25, never run): the line holds its eight buttons in order; a
+    click in the ⋯ menu's strip takes one off, and what it switched on stays; ‹ goes to the tab you were at, or — set in the
+    menu — to the tab on the left.
+
+    Args:
+        am: The app.
+        s2: F-S2 (t1 and t2, side by side in the strip).
+    """
+    w = am.window
+    panel = w.side_panel
+    full = HEADER_ORDER["left"]
+
+    def line() -> list:
+        """The header line's ids as they stand now.
+
+        Returns:
+            The AutomationIds, left to right.
+        """
+        return [k.automation_id for k in panel.header_buttons()]
+
+    # 1. The whole line: ⋯ at the window's edge, ‹ › at the terminal's end.
+    wait_until(lambda: line() == full, 5, what="the eight buttons in order", describe=line)
+
+    # 2. Sum and ‹ › off the line, in one visit to the menu; the summary under the cards stays, since only the button left.
+    panel.toggle_header_item("sum", "trail")
+    wait_until(lambda: line() == [i for i in full if i not in ("am.side.sum", BACK_ID, FORWARD_ID)], 5,
+               what="the line without Sum and the arrows", describe=line)
+    wait_until(lambda: am.profile.settings().get("sidePanelHiddenButtons") == "trail sum", 5, what="the hidden buttons in settings.json",
+               describe=lambda: am.profile.settings().get("sidePanelHiddenButtons"))
+    assert panel.summary_texts(), "the summary area went with its button"
+
+    # 3. Back on the line, where they were.
+    panel.toggle_header_item("trail", "sum")
+    wait_until(lambda: line() == full, 5, what="the eight buttons again", describe=line)
+    wait_until(lambda: am.profile.settings().get("sidePanelHiddenButtons") == "", 5, what="nothing hidden in settings.json")
+    assert panel.sum_on()
+
+    # 4. ‹ goes to the tab you were at (each tab on screen for more than the second below which the trail keeps no stop).
+    w.tabs.select("t2")
+    time.sleep(1.5)
+    w.tabs.select("t1")
+    time.sleep(1.5)
+    panel.header_button(BACK_ID).click()
+    w.tabs.wait_selected("t2")
+
+    # 5. Set to the tab row: from t2 the arrow goes to the tab on its left, whatever was visited; at the row's end › has
+    #    nowhere to go and says so.
+    panel.choose_more(MORE_ITEM_IDS["arrows"], f"{MORE_ITEM_IDS['arrows']}.neighbor")
+    wait_until(lambda: am.profile.settings().get("tabArrowsNeighbor") is True, 5, what="the arrows' setting in settings.json")
+    order = w.tabs.titles()
+    left = order[order.index("t2") - 1]
+    panel.header_button(BACK_ID).click()
+    w.tabs.wait_selected(left)
+    w.tabs.select(order[-1])
+    wait_until(lambda: panel.header_button(FORWARD_ID).item_status in ("no tab there", "nothing"), 5, what="› with no tab on the right",
+               describe=lambda: panel.header_button(FORWARD_ID).item_status)
+    panel.choose_more(MORE_ITEM_IDS["arrows"], f"{MORE_ITEM_IDS['arrows']}.trail")
+    wait_until(lambda: am.profile.settings().get("tabArrowsNeighbor") is False, 5, what="the arrows along the trail again")
 
 
 @pytest.mark.p1

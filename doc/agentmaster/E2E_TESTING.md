@@ -551,7 +551,10 @@ differs from the plan above, and why:
   the tab trail (TAB_TRAIL.md, 2026-11-25, NOT BUILT): `am.strip.back` / `am.strip.forward` (the `‹` `›` left of Home,
   named "Back" / "Forward"; ItemStatus `""` with somewhere to step, `closed sessions only`, or `nothing`), the `▾` menu's
   `am.strip.menu.tabHistory`, and the lists' rows `am.strip.history.row.<index>` (the stop's index in the trail; ItemStatus
-  `current` or `closed`) with the half lists' footer `am.strip.history.all`;
+  `current` or `closed`) with the half lists' footer `am.strip.history.all`; since 2026-12-25 (NOT BUILT) the arrows' ItemStatus
+  can also be `no tab there` (a click is set to go to the tab beside, and there is none that way), and the cog has the choice,
+  `am.settings.tabArrows` (Tabs & Overlay › TAB STRIP, a combo box: "The tab you were at (default)" / "The tab on the left or
+  right");
   Keep awake (AGENT_MANAGER.md *Keep Awake*, 2026-12-04, NOT BUILT): the `▾` menu's row `am.strip.menu.keepAwake` and the
   side panel `⋯` menu's `am.side.keepAwake` (each a menu item named "Keep awake", ItemStatus the mode's word then
   `holding the PC awake` / `waiting for a session` / `not holding (refused)`, e.g. `While running; holding the PC awake`),
@@ -649,6 +652,18 @@ differs from the plan above, and why:
   `am.side.filter.state.closed` ("Closed tabs"; its ⊘ `.not`), the same row as the closed circle's; with it checked while
   the header's Closed is off, the list's last line `am.side.history.footer` reads "No closed tabs: Closed is off in the
   header".
+  THE HEADER IN PICTURES (SIDE_PANEL.md §2w, 2026-12-25, NOT BUILT): every button of the side panel's header is a drawing with no
+  text, found by its id or its name (`am.side.sum` keeps the name "Sum"). New: `am.side.search` ("Search box": a click hides the
+  filter box, the stats line and the chips, which then leave the tree, and brings them back; ItemStatus `shown`, `hidden`, or
+  `hidden; still filtering` = its blue dot), `am.side.back` / `am.side.forward` ("Back" / "Forward": the tab row's pair again, with
+  its ItemStatus words). `am.side.sess` has a third ItemStatus, `only` (only closed sessions are listed; the filter box's words
+  then read "N sessions closed on this computer"), and its hover panel a first line `am.side.sess.view`. In the `⋯` menu, between
+  the card order and the dock: `am.side.buttons` (the strip, ONE menu item, named "Buttons on this line, in every window"; its
+  ItemStatus "every button shown" or "hidden: <names>") holding the buttons `am.side.buttons.{trail,sum,closed,search,filter,new}`
+  (`shown` / `hidden`; a click takes that button off the line, or puts it back, and keeps the menu open; `trail` = ‹ and ›; a
+  submenu of check items under the same ids when XAML refuses the row's template), and `am.side.arrows` ("‹ › go to: …") with
+  `am.side.arrows.{trail,neighbor}`. A hidden button is collapsed: absent from the tree. ⚠ `+` can be hidden, `⋯` cannot: find the
+  panel by `am.side.more`.
   Home keeps its XAML id `ManagerHomeButton` (an x:Name is never overridden).
 - **Item status built:** the tab — the state word, then not started, unread, unsent draft, favorite, cache warm,
   "selected on the Agent Manager page" (the Linked-Lenses pill, MGR-05 phase 2) and "tags: …", composed by `Tab` from

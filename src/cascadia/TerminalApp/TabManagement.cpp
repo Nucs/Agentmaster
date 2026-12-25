@@ -2253,6 +2253,9 @@ namespace winrt::TerminalApp::implementation
             auto tabImpl{ winrt::get_self<Tab>(tab) };
             tabImpl->UpdateTabViewIndex(i, size, reservedLeading);
         }
+        // Agentmaster (TAB_TRAIL.md "What a click on ‹ › does"): a tab opened, closed or moved, so the tab beside the one on
+        // screen may be another one now. One coalesced tick, and only while ‹ › are set to the neighbors. noexcept.
+        _TabArrowsQueueRefresh();
     }
 
     // Method Description:

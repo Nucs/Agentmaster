@@ -148,7 +148,19 @@
 // filter changes must ask the query again; the line that says the header's Closed is off; the order of every card order behind
 // the tiers, unknown times last, and a strict weak ordering over a seeded mix with equal and unknown keys; the ranges' rule; the
 // divider band's geometry (uniform offsets above, inside and below the band, the spacers on each side, an extent that is the
-// same for every realized range); and the words (the count's separators, the divider, the footer).
+// same for every realized range); and the words (the count's separators, the divider, the footer). And the button's THREE VIEWS
+// (section 2w; the user's request of 2026-12-25, "a new tristate where it shows only closed"): the step from one to the next,
+// each view stored as its two booleans and read back, the view a window opens in (its own choice, else the default's, and never
+// an "only" borrowed from there), the words of the status, the log and the hover panel, and the line of a list that cannot hold
+// anything - never beside the other line, over every set of picked and left-out states.
+//
+// TestSidePanelHeader pins the HEADER LINE (AgentMaster/SidePanelHeader.h, SIDE_PANEL.md section 2w; the user's requests of
+// 2026-12-25: the search box hidden by a search icon, pictures on the buttons, the arrows in the side panel, and every button's
+// visibility "toggleable from menu ... persists across all windows"): the strip's items and their stored words (any case and
+// separator, unknown words hiding nothing and surviving every click, all 64 sets round-tripped); for all 64 sets of hidden
+// buttons in both docks which button is off the line and the column of each one (the tools side by side from the window's edge,
+// mirrored between the docks, the arrows by the terminal with Back left of Forward, the free room between them); the panel's
+// narrowest width; the strip's arrow keys; and the Search button's blue dot, status and tooltip.
 //
 // TestSidePanelStats pins the side panel's STATS ROW (AgentMaster/SidePanelStats.h, SIDE_PANEL.md section 2s; the user's
 // request of 2026-11-26, "a whole row dedicated to stats ... each o is a circle colored like in the card's status", and their
@@ -175,6 +187,7 @@
 #include "../SidePanelAiList.h" // the AI view's list rule: only a request's end or a reset changes it (TestSidePanelAiList)
 #include "../SidePanelAiCopy.h" // the crossed circle's refill and the copy button's Markdown (TestSidePanelAiCopy)
 #include "../SidePanelFilters.h" // the funnel's FILTERS: facets, matcher, edits, chips, the record's JSON (TestSidePanelFilters)
+#include "../SidePanelHeader.h" // the header line: the buttons' places in both docks, the hidden ones' words, the narrowest width, the Search button (TestSidePanelHeader)
 #include "../SidePanelHistory.h" // the Sess toggle's closed-session history: scopes, text rule, facts, order, ranges, divider geometry (TestSidePanelHistory)
 #include "../SidePanelPins.h" // Pin to Top: pinned cards first, the newest pin on top, the pin stamp, the re-home carry (TestSidePanelPins)
 #include "../SidePanelStats.h" // the stats row under the filter box: the per-state counts, the circles, the count's words, every circle's texts (TestSidePanelStats)
@@ -5585,6 +5598,101 @@ void TestSidePanelHistory()
         CHECK(SidePanelClosedOffHint(out, false).empty() && SidePanelClosedOffHint(idle, false).empty(), "closed off line: nothing while closed tabs are left out, or only states are picked");
     }
 
+    // --- the three views the Closed button steps through (SIDE_PANEL.md section 2w) ---
+    {
+        using View = SidePanelClosedView;
+        CHECK(SidePanelNextClosedView(View::OpenOnly) == View::OpenAndClosed && SidePanelNextClosedView(View::OpenAndClosed) == View::ClosedOnly &&
+                  SidePanelNextClosedView(View::ClosedOnly) == View::OpenOnly,
+              "closed views: a click steps on - open, open and closed, only closed, open again");
+        CHECK(SidePanelClosedViewOf(false, false) == View::OpenOnly && SidePanelClosedViewOf(true, false) == View::OpenAndClosed && SidePanelClosedViewOf(true, true) == View::ClosedOnly,
+              "closed views: the two stored booleans");
+        CHECK(SidePanelClosedViewOf(false, true) == View::OpenOnly, "closed views: an 'only' left beside 'off' (an older build switched it off) lists the open sessions, never an empty list");
+        bool survives = true;
+        bool listsSomething = true;
+        for (const auto view : { View::OpenOnly, View::OpenAndClosed, View::ClosedOnly })
+        {
+            // The app keeps a view as the two members it writes from these two answers.
+            survives = survives && SidePanelClosedViewOf(SidePanelViewListsClosed(view), !SidePanelViewListsOpen(view)) == view;
+            listsSomething = listsSomething && (SidePanelViewListsClosed(view) || SidePanelViewListsOpen(view));
+        }
+        CHECK(survives, "closed views: each one survives being kept as its two booleans");
+        CHECK(listsSomething && !SidePanelViewListsClosed(View::OpenOnly) && SidePanelViewListsOpen(View::OpenAndClosed) && SidePanelViewListsClosed(View::OpenAndClosed) && !SidePanelViewListsOpen(View::ClosedOnly),
+              "closed views: what each one lists");
+
+        // The view a window opens in: its own choice when its record has one, else the last one picked in any window.
+        CHECK(SidePanelClosedViewSeed(-1, -1, true, true) == View::ClosedOnly && SidePanelClosedViewSeed(-1, -1, true, false) == View::OpenAndClosed && SidePanelClosedViewSeed(-1, -1, false, true) == View::OpenOnly,
+              "closed views: a window that never chose opens in the last view picked anywhere");
+        CHECK(SidePanelClosedViewSeed(1, 1, false, false) == View::ClosedOnly && SidePanelClosedViewSeed(1, 0, true, true) == View::OpenAndClosed && SidePanelClosedViewSeed(0, 0, true, true) == View::OpenOnly,
+              "closed views: the window's own choice wins over the default");
+        CHECK(SidePanelClosedViewSeed(1, -1, true, true) == View::OpenAndClosed, "closed views: a record from before the third view stays 'open and closed' - it borrows no 'only' from the default");
+        CHECK(SidePanelClosedViewSeed(-1, 1, true, false) == View::OpenAndClosed, "closed views: ...and an 'only' alone in a record is no choice of its own");
+
+        CHECK(std::wstring_view{ SidePanelClosedViewStatus(View::OpenOnly) } == L"off" && std::wstring_view{ SidePanelClosedViewStatus(View::OpenAndClosed) } == L"on" &&
+                  std::wstring_view{ SidePanelClosedViewStatus(View::ClosedOnly) } == L"only",
+              "closed views: the button's status words ('off' and 'on' as with two states)");
+        CHECK(std::wstring_view{ SidePanelClosedViewWords(View::OpenOnly) } == L"Open sessions" && std::wstring_view{ SidePanelClosedViewWords(View::OpenAndClosed) } == L"Open and closed sessions" &&
+                  std::wstring_view{ SidePanelClosedViewWords(View::ClosedOnly) } == L"Only closed sessions",
+              "closed views: the log's words");
+        CHECK(std::wstring_view{ SidePanelClosedViewPanelLine(View::OpenOnly) } == L"Open sessions. A click adds the closed ones." &&
+                  std::wstring_view{ SidePanelClosedViewPanelLine(View::OpenAndClosed) } == L"Open and closed sessions. A click leaves only the closed ones." &&
+                  std::wstring_view{ SidePanelClosedViewPanelLine(View::ClosedOnly) } == L"Only closed sessions. A click brings the open ones back.",
+              "closed views: the hover panel says what is listed and what the next click does");
+        bool startsWithItsWords = true;
+        for (const auto view : { View::OpenOnly, View::OpenAndClosed, View::ClosedOnly })
+        {
+            startsWithItsWords = startsWithItsWords && std::wstring_view{ SidePanelClosedViewPanelLine(view) }.starts_with(std::wstring{ SidePanelClosedViewWords(view) } + L". ");
+        }
+        CHECK(startsWithItsWords, "closed views: the hover panel names a view as the log does");
+    }
+
+    // --- the line of a list that cannot hold anything: only closed sessions listed, and the state filter keeps none of them ---
+    {
+        using View = SidePanelClosedView;
+        const std::wstring_view words = L"No open tabs: Closed lists only closed ones";
+        SidePanelFilters none;
+        CHECK(SidePanelOnlyClosedHint(none, View::ClosedOnly).empty(), "only closed line: nothing while no state is picked or left out");
+        SidePanelFilters running;
+        running.states = SidePanelStateBit(SessionState::Running);
+        CHECK(SidePanelOnlyClosedHint(running, View::ClosedOnly) == words, "only closed line: Running picked while only closed sessions are listed - said, with the button that decides it");
+        CHECK(SidePanelOnlyClosedHint(running, View::OpenAndClosed).empty() && SidePanelOnlyClosedHint(running, View::OpenOnly).empty(), "only closed line: the other two views list open sessions, so the filter's own list says enough");
+        auto withClosed = running;
+        withClosed.states |= kSidePanelClosedStateBit;
+        SidePanelFilters out;
+        out.notStates = kSidePanelClosedStateBit;
+        CHECK(SidePanelOnlyClosedHint(withClosed, View::ClosedOnly).empty() && SidePanelOnlyClosedHint(out, View::ClosedOnly) == words, "only closed line: gone with Closed tabs picked too, said when they are left out");
+        auto off = running;
+        off.offFacets = SidePanelFacetBit(SidePanelFacet::State);
+        auto paused = running;
+        paused.paused = true;
+        CHECK(SidePanelOnlyClosedHint(off, View::ClosedOnly).empty() && SidePanelOnlyClosedHint(paused, View::ClosedOnly).empty(), "only closed line: a pick that is off hides nothing");
+        // Every set of picked and left-out states (a state is never both) in every view: the list's last line has at most one
+        // reason, and this one is said exactly when neither an open nor a closed session can be listed.
+        bool oneReason = true;
+        bool exact = true;
+        for (uint32_t states = 0; states < 128; ++states)
+        {
+            for (uint32_t notStates = 0; notStates < 128; ++notStates)
+            {
+                if ((states & notStates) != 0)
+                {
+                    continue;
+                }
+                SidePanelFilters f;
+                f.states = states;
+                f.notStates = notStates;
+                const bool keepsClosed = (states == 0 || (states & kSidePanelClosedStateBit) != 0) && (notStates & kSidePanelClosedStateBit) == 0;
+                for (const auto view : { View::OpenOnly, View::OpenAndClosed, View::ClosedOnly })
+                {
+                    const bool only = !SidePanelOnlyClosedHint(f, view).empty();
+                    oneReason = oneReason && !(only && !SidePanelClosedOffHint(f, SidePanelViewListsClosed(view)).empty());
+                    exact = exact && only == (view == View::ClosedOnly && !keepsClosed);
+                }
+            }
+        }
+        CHECK(oneReason, "only closed line: never together with 'Closed is off in the header' - over every set of states and every view");
+        CHECK(exact, "only closed line: said exactly when the view leaves out the open sessions and the filter the closed ones");
+    }
+
     // --- the order: the card order applied to history, behind the tiers ---
     {
         auto a = HistoryRow(L"a", L"Alpha", L"K:\\x", 1000);
@@ -5965,6 +6073,9 @@ void TestSidePanelStats()
         CHECK(SidePanelStatsCountTip(false, L" across all windows, closed ones included") ==
                   L"All the sessions across all windows, closed ones included (Card scope in the \x22EF menu).",
               "stats count tip: unfiltered, the scope's words (closed ones included) end the phrase");
+        CHECK(SidePanelStatsCountTip(true, L" closed on this computer", false) == L"Cards listed of the sessions closed on this computer." &&
+                  SidePanelStatsCountTip(false, L" closed on this computer", false) == L"All the sessions closed on this computer.",
+              "stats count tip: with only closed sessions listed, no word of the card scope - it does not decide them");
     }
 
     // --- every circle's tooltip, name and status: what a click does NOW ---
@@ -6095,5 +6206,201 @@ void TestSidePanelStats()
               "stats NOT status: left out / left out; paused");
         CHECK(!SidePanelStatsPickIsNot(SidePanelStatsPick::Applied) && !SidePanelStatsPickIsNot(SidePanelStatsPick::None) && SidePanelStatsPickIsNot(SidePanelStatsPick::NotOff),
               "stats NOT: only the two NOT picks are NOT");
+    }
+}
+
+// SidePanelHeader.h (SIDE_PANEL.md section 2w): see the file header for what is pinned.
+void TestSidePanelHeader()
+{
+    using Button = SidePanelHeaderButton;
+    using Item = SidePanelHeaderItem;
+    // The line's buttons as the user picked them (2026-12-25): the six tools from the window's edge in, then the two arrows.
+    // A second statement of the order, on purpose not derived from the header's own tables.
+    const std::vector<Button> tools{ Button::More, Button::Summary, Button::Closed, Button::Search, Button::Filter, Button::New };
+    const std::vector<Button> arrows{ Button::Back, Button::Forward };
+    // ...and which item of the menu's strip takes a button off the line; the menu's own button has none.
+    const std::vector<std::pair<Button, Item>> itemOf{
+        { Button::Summary, Item::Summary }, { Button::Closed, Item::Closed }, { Button::Search, Item::Search }, { Button::Filter, Item::Filter }, { Button::New, Item::New }, { Button::Back, Item::Trail }, { Button::Forward, Item::Trail }
+    };
+    const auto shownWith = [&itemOf](Button button, uint32_t hidden) {
+        for (const auto& [b, item] : itemOf)
+        {
+            if (b == button)
+            {
+                return (hidden & SidePanelHeaderItemBit(item)) == 0;
+            }
+        }
+        return true; // the menu button
+    };
+
+    // --- the items of the strip ---
+    {
+        CHECK(kSidePanelHeaderItemCount == 6 && kSidePanelHeaderAllItems == 0x3Fu, "header items: six cells in the strip, one bit each");
+        bool inOrder = true;
+        bool wordsUnique = true;
+        std::unordered_set<std::wstring> words;
+        for (size_t i = 0; i < kSidePanelHeaderItemCount; ++i)
+        {
+            const auto& info = kSidePanelHeaderItems[i];
+            // The painter and the keyboard index the table by the item's own value: a row out of place would switch another button.
+            inOrder = inOrder && static_cast<size_t>(info.item) == i && SidePanelHeaderItemBit(info.item) == (1u << i);
+            wordsUnique = wordsUnique && words.insert(info.token).second;
+        }
+        CHECK(inOrder, "header items: the table stands in the items' own order (a cell's index IS its item)");
+        CHECK(wordsUnique, "header items: no two items share a stored word");
+        CHECK(std::wstring_view{ kSidePanelHeaderItems[0].label } == L"Back" && std::wstring_view{ kSidePanelHeaderItems[0].name } == L"Back and Forward",
+              "header items: the arrows are one cell, first in the strip, its full name saying both");
+    }
+
+    // --- the stored words ---
+    {
+        CHECK(ParseSidePanelHiddenButtons(L"") == 0u, "header words: nothing stored = every button on the line");
+        const uint32_t sum = SidePanelHeaderItemBit(Item::Summary);
+        const uint32_t closed = SidePanelHeaderItemBit(Item::Closed);
+        const uint32_t trail = SidePanelHeaderItemBit(Item::Trail);
+        CHECK(ParseSidePanelHiddenButtons(L"sum") == sum && ParseSidePanelHiddenButtons(L"trail closed") == (trail | closed), "header words: one word, two words");
+        CHECK(ParseSidePanelHiddenButtons(L" Sum,CLOSED ;\ttrail, ") == (sum | closed | trail), "header words: any case, any separator, blanks at the ends");
+        CHECK(ParseSidePanelHiddenButtons(L"sum sum") == sum, "header words: a word said twice hides once");
+        CHECK(ParseSidePanelHiddenButtons(L"zoom su summary close more 1") == 0u,
+              "header words: an unknown word, a part of one, a longer one, the menu's own button and a number hide nothing (damage only shows more)");
+        CHECK(ParseSidePanelHiddenButtons(L"zoom new") == SidePanelHeaderItemBit(Item::New), "header words: an unknown word does not spoil the known one beside it");
+
+        CHECK(SidePanelHiddenButtonsWith(L"", Item::Summary, true) == L"sum" && SidePanelHiddenButtonsWith(L"sum", Item::Summary, false).empty(), "header click: hide one, show it again");
+        CHECK(SidePanelHiddenButtonsWith(L"sum", Item::Summary, true) == L"sum" && SidePanelHiddenButtonsWith(L"sum", Item::New, false) == L"sum", "header click: a click that changes nothing leaves the list");
+        CHECK(SidePanelHiddenButtonsWith(L"new CLOSED", Item::Trail, true) == L"trail closed new", "header click: the known words in the strip's order and spelling, whatever order they were in");
+        CHECK(SidePanelHiddenButtonsWith(L"Zoom sum zip", Item::Summary, false) == L"Zoom zip" && SidePanelHiddenButtonsWith(L"Zoom", Item::Closed, true) == L"closed Zoom",
+              "header click: a newer build's words stay, as they were spelled, through every click here");
+
+        // Every set of hidden buttons, made click by click, is stored and read back as itself.
+        bool roundTrip = true;
+        for (uint32_t mask = 0; mask <= kSidePanelHeaderAllItems; ++mask)
+        {
+            std::wstring text;
+            for (const auto& info : kSidePanelHeaderItems)
+            {
+                if ((mask & SidePanelHeaderItemBit(info.item)) != 0)
+                {
+                    text = SidePanelHiddenButtonsWith(text, info.item, true);
+                }
+            }
+            roundTrip = roundTrip && ParseSidePanelHiddenButtons(text) == mask;
+            // ...and each click from there moves exactly its own button.
+            for (const auto& info : kSidePanelHeaderItems)
+            {
+                const uint32_t bit = SidePanelHeaderItemBit(info.item);
+                const bool hide = (mask & bit) == 0;
+                roundTrip = roundTrip && ParseSidePanelHiddenButtons(SidePanelHiddenButtonsWith(text, info.item, hide)) == (mask ^ bit);
+            }
+        }
+        CHECK(roundTrip, "header click: all 64 sets round-trip through their words, and a click moves one button");
+    }
+
+    // --- which button is off the line, and where each one stands: all 64 sets in both docks ---
+    {
+        bool hiddenRight = true;
+        bool toolsFromTheEdge = true;
+        bool arrowsAtTheTerminal = true;
+        bool starBetween = true;
+        bool hiddenAtTheStar = true;
+        bool mirrored = true;
+        for (uint32_t hidden = 0; hidden <= kSidePanelHeaderAllItems; ++hidden)
+        {
+            for (const auto& list : { tools, arrows })
+            {
+                for (const auto b : list)
+                {
+                    hiddenRight = hiddenRight && SidePanelHeaderButtonHidden(b, hidden) == !shownWith(b, hidden);
+                }
+            }
+            for (const bool left : { true, false })
+            {
+                const int32_t star = SidePanelHeaderStarColumn(left);
+                const int32_t last = kSidePanelHeaderColumns - 1;
+                int32_t place = 0; // tools shown so far, from the window's edge
+                for (const auto b : tools)
+                {
+                    const int32_t column = SidePanelHeaderColumnOf(b, hidden, left);
+                    if (!shownWith(b, hidden))
+                    {
+                        hiddenAtTheStar = hiddenAtTheStar && column == star;
+                        continue;
+                    }
+                    toolsFromTheEdge = toolsFromTheEdge && column == (left ? place : last - place);
+                    starBetween = starBetween && (left ? column < star : column > star);
+                    mirrored = mirrored && column == last - SidePanelHeaderColumnOf(b, hidden, !left);
+                    ++place;
+                }
+                const int32_t back = SidePanelHeaderColumnOf(Button::Back, hidden, left);
+                const int32_t forward = SidePanelHeaderColumnOf(Button::Forward, hidden, left);
+                if (shownWith(Button::Back, hidden))
+                {
+                    // The two columns by the terminal, Back on the left of Forward in both docks.
+                    arrowsAtTheTerminal = arrowsAtTheTerminal && back == (left ? last - 1 : 0) && forward == back + 1;
+                    starBetween = starBetween && (left ? back > star : forward < star);
+                }
+                else
+                {
+                    hiddenAtTheStar = hiddenAtTheStar && back == star && forward == star;
+                }
+            }
+        }
+        CHECK(hiddenRight, "header line: a button is off the line exactly when its item is hidden, both arrows with their one item, the menu never");
+        CHECK(!SidePanelHeaderButtonHidden(Button::More, 0xFFFFFFFFu), "header line: no stored value takes the menu button away (it holds the way back)");
+        CHECK(toolsFromTheEdge, "header line: the shown tools stand side by side from the window's edge, with no gap where one is hidden");
+        CHECK(arrowsAtTheTerminal, "header line: the arrows stand by the terminal, Back left of Forward in both docks, whatever is hidden");
+        CHECK(starBetween, "header line: the free room lies between the tools and the arrows, so nothing shares its column with it");
+        CHECK(hiddenAtTheStar, "header line: a hidden button waits in the free room's column, where it moves nothing");
+        CHECK(mirrored, "header line: the tools of one dock are the mirror image of the other's");
+        CHECK(SidePanelHeaderColumnOf(Button::Summary, 0, true) == 1 && SidePanelHeaderColumnOf(Button::New, 0, true) == 5 && SidePanelHeaderColumnOf(Button::Back, 0, true) == 7 &&
+                  SidePanelHeaderColumnOf(Button::More, 0, false) == 8 && SidePanelHeaderColumnOf(Button::New, 0, false) == 3 && SidePanelHeaderColumnOf(Button::Forward, 0, false) == 1,
+              "header line: the full line's columns, named (docked left, then docked right)");
+        const uint32_t noSum = SidePanelHeaderItemBit(Item::Summary);
+        CHECK(SidePanelHeaderColumnOf(Button::Closed, noSum, true) == 1 && SidePanelHeaderColumnOf(Button::New, noSum, true) == 4, "header line: with Sum hidden, the tools after it move up one place");
+    }
+
+    // --- how narrow the panel may get ---
+    {
+        CHECK(SidePanelHeaderButtonWidth(Button::Search) == 26.0 && SidePanelHeaderButtonWidth(Button::Back) == 22.0, "header width: a tool is 26 DIPs wide, an arrow 22");
+        CHECK(SidePanelHeaderMinWidth(0) == 237.0, "header width: the full line needs 237 DIPs");
+        CHECK(SidePanelHeaderMinWidth(SidePanelHeaderItemBit(Item::Trail)) == 193.0 && SidePanelHeaderMinWidth(kSidePanelHeaderAllItems) == 63.0,
+              "header width: without the arrows 193, with the menu button alone 63");
+        bool adds = true;
+        for (uint32_t hidden = 0; hidden <= kSidePanelHeaderAllItems; ++hidden)
+        {
+            double expected = 2.0 * 4.0 + 8.0 * 3.0 + 5.0; // the padding, the eight gaps (XAML keeps the ones beside empty columns), the rounding slack
+            for (const auto b : tools)
+            {
+                expected += shownWith(b, hidden) ? 26.0 : 0.0;
+            }
+            for (const auto b : arrows)
+            {
+                expected += shownWith(b, hidden) ? 22.0 : 0.0;
+            }
+            adds = adds && SidePanelHeaderMinWidth(hidden) == expected;
+        }
+        CHECK(adds, "header width: for every set of hidden buttons, the shown ones and nothing else");
+    }
+
+    // --- the strip's keyboard ---
+    {
+        constexpr size_t none = SIZE_MAX;
+        const size_t last = kSidePanelHeaderItemCount - 1;
+        CHECK(SidePanelStripCellAfter(none, 1) == 0 && SidePanelStripCellAfter(none, -1) == last, "strip keys: from outside, right starts at the first cell and left at the last");
+        CHECK(SidePanelStripCellAfter(2, 1) == 3 && SidePanelStripCellAfter(2, -1) == 1, "strip keys: one cell at a time");
+        CHECK(SidePanelStripCellAfter(last, 1) == last && SidePanelStripCellAfter(0, -1) == 0, "strip keys: they stop at the ends");
+        CHECK(SidePanelStripCellAfter(3, 0) == 3 && SidePanelStripCellAfter(none, 0) == none, "strip keys: no step moves nothing");
+    }
+
+    // --- the Search button: its dot, its status, its tooltip ---
+    {
+        CHECK(SidePanelSearchDotShown(true, true) && !SidePanelSearchDotShown(true, false) && !SidePanelSearchDotShown(false, true) && !SidePanelSearchDotShown(false, false),
+              "search button: the blue dot shows only while the box is hidden and something in it still narrows the list");
+        CHECK(SidePanelSearchStatus(false, false) == L"shown" && SidePanelSearchStatus(false, true) == L"shown" && SidePanelSearchStatus(true, false) == L"hidden" &&
+                  SidePanelSearchStatus(true, true) == L"hidden; still filtering",
+              "search button: its state in words, the dot's meaning included");
+        CHECK(SidePanelSearchTip(false, false) == SidePanelSearchTip(false, true) && SidePanelSearchTip(false, true).starts_with(L"Hide the search box"), "search button tip: while the box shows, what a click hides");
+        CHECK(SidePanelSearchTip(true, false).starts_with(L"Show the search box") && SidePanelSearchTip(true, false).find(L"dot") == std::wstring_view::npos,
+              "search button tip: while it is hidden, what a click brings back - and no word of a dot that is not there");
+        CHECK(SidePanelSearchTip(true, true).starts_with(L"Show the search box") && SidePanelSearchTip(true, true).find(L"blue dot") != std::wstring_view::npos, "search button tip: the dot explained while it shows");
     }
 }

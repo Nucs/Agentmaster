@@ -1089,6 +1089,14 @@ namespace Agentmaster
         // are written as their TOKENS ("paths prompts"; "" = none), never the bit mask.
         o.Set(L"sidePanelHistory", json::Value::MkBool(s.sidePanelHistory));
         o.Set(L"sidePanelHistoryScopes", json::Value::MkStr(SidePanelHistoryScopeTokens(s.sidePanelHistoryScopes)));
+        // The Closed button's third view and the Search button (SIDE_PANEL.md §2w) — new-window defaults like "Sum". The third
+        // view is a key of its OWN beside sidePanelHistory, which stays a boolean every older build can read.
+        o.Set(L"sidePanelHistoryOnly", json::Value::MkBool(s.sidePanelHistoryOnly));
+        o.Set(L"sidePanelSearchHidden", json::Value::MkBool(s.sidePanelSearchHidden));
+        // The header's hidden buttons (SIDE_PANEL.md §2w "The buttons you see") — GLOBAL, their words as they stand ("" = every
+        // button shown), so a newer build's button survives a save here. And what a click on ‹ › does (TAB_TRAIL.md) — GLOBAL.
+        o.Set(L"sidePanelHiddenButtons", json::Value::MkStr(s.sidePanelHiddenButtons));
+        o.Set(L"tabArrowsNeighbor", json::Value::MkBool(s.tabArrowsNeighbor));
         // The header ⌖ toggle — a GLOBAL behavior preference (no per-window copy), not a new-window default.
         o.Set(L"sidePanelScrollToSelectedTab", json::Value::MkBool(s.sidePanelScrollToSelectedTab));
         // The funnel panel's expanded sections (SIDE_PANEL.md §2l "The sections remember") — GLOBAL, written as the sections'
@@ -1472,6 +1480,15 @@ namespace Agentmaster
             // only search less widely.
             s.sidePanelHistory = v.BoolAt(L"sidePanelHistory", false);
             s.sidePanelHistoryScopes = ParseSidePanelHistoryScopeTokens(v.StrAt(L"sidePanelHistoryScopes"));
+            // The third view and the Search button (SIDE_PANEL.md §2w): absent (a file from before them) or not a boolean => off,
+            // the struct defaults: open and closed sessions while sidePanelHistory is on, and the filter box shown.
+            s.sidePanelHistoryOnly = v.BoolAt(L"sidePanelHistoryOnly", false);
+            s.sidePanelSearchHidden = v.BoolAt(L"sidePanelSearchHidden", false);
+            // The hidden buttons' words, kept as they are (SidePanelHeader.h reads them; a word it does not know hides nothing);
+            // absent or not a string => "", every button shown, so damage can never take the buttons away.
+            s.sidePanelHiddenButtons = v.StrAt(L"sidePanelHiddenButtons");
+            // A click on ‹ › (TAB_TRAIL.md "What a click on ‹ › does"): absent => along the trail, the behavior before the setting.
+            s.tabArrowsNeighbor = v.BoolAt(L"tabArrowsNeighbor", false);
             // The ⌖ scroll-to-selected-tab toggle: absent => ON, the SAME value as the struct default, so a
             // settings.json from before the toggle existed behaves exactly like a missing file. A PRESENT
             // false is the user's explicit OFF and wins.
@@ -1901,6 +1918,16 @@ namespace Agentmaster
         {
             o.Set(L"sidePanelHistoryScopes", json::Value::MkStr(SidePanelHistoryScopeTokens(static_cast<uint32_t>(w.sidePanelHistoryScopes))));
         }
+        // The Closed button's third view and the Search button (SIDE_PANEL.md §2w): each only once this window made its choice,
+        // so a window from before them keeps its record byte-identical and keeps following the global defaults.
+        if (w.sidePanelHistoryOnly >= 0)
+        {
+            o.Set(L"sidePanelHistoryOnly", json::Value::MkBool(w.sidePanelHistoryOnly != 0));
+        }
+        if (w.sidePanelSearchHidden >= 0)
+        {
+            o.Set(L"sidePanelSearchHidden", json::Value::MkBool(w.sidePanelSearchHidden != 0));
+        }
         // The card-list SCOPE is a plain per-window bool with a FIXED default (LOCAL) and NO global
         // default to fall back to — so only a GLOBAL choice is worth a key: omitting `false` keeps a
         // never-flipped window's record byte-identical to a pre-feature one, and a reader can only
@@ -1990,6 +2017,17 @@ namespace Agentmaster
             if (const auto* sc = v.Find(L"sidePanelHistoryScopes"); sc && sc->type == json::Value::Type::Str)
             {
                 w.sidePanelHistoryScopes = static_cast<int>(ParseSidePanelHistoryScopeTokens(sc->str));
+            }
+            // The third view and the Search button (SIDE_PANEL.md §2w): the same tri-state rule — only a PRESENT bool is this
+            // window's choice; an absent key or another type stays -1 (SidePanelClosedViewSeed says what an absent "only" beside
+            // a present sidePanelHistory means: open and closed, never the default's "only").
+            if (const auto* only = v.Find(L"sidePanelHistoryOnly"); only && only->type == json::Value::Type::Bool)
+            {
+                w.sidePanelHistoryOnly = v.BoolAt(L"sidePanelHistoryOnly", false) ? 1 : 0;
+            }
+            if (const auto* hidden = v.Find(L"sidePanelSearchHidden"); hidden && hidden->type == json::Value::Type::Bool)
+            {
+                w.sidePanelSearchHidden = v.BoolAt(L"sidePanelSearchHidden", false) ? 1 : 0;
             }
             // Card-list scope: absent (a pre-feature record / a never-flipped window) or anything but a
             // true bool reads LOCAL — the fixed per-window default; there is no global setting for it
