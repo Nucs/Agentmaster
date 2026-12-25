@@ -112,6 +112,16 @@
 // one answer the list gives for every closed session, equal to the matcher over every By State record there is; the counts;
 // the chips' words and tooltips; and the JSON - keys of its own, all 128 sets of the seven values, wrong types, the record.
 //
+// TestSidePanelQueue pins the funnel's BY QUEUE filters and the queue's mark on a card (AgentMaster/SidePanelQueue.h and
+// QueueGlance.h, SIDE_PANEL.md section 2l "By Queue"; the user's request of 2026-12-25, "I want filters about queue"): the
+// numbers and the statuses, their bits, stored tokens and words ("2 or more queued"); a queue at a glance - what waits, what
+// goes next, how the last one fared by the time it went - and the registry's queue-less copies carrying it, dropped by a write;
+// ON HOLD or ON ITS WAY as the TWIN of the scheduler's DecideAdvance: 23,040 sessions (every state, tab, pause, input box, open
+// question, spent limit and kind of next prompt) judged by both, the same reason first, every reason met, and the holds that
+// pass by themselves called none; the facts, the mark, its words and its whole tooltip; then the two facets as filters - the
+// edits (Queued completing and emptying its three numbers), the matcher, the counts held to what each row's click lists, the
+// chips, the record's five keys, the menus' Queue line and its Leave out twin, a closed session's queue.
+//
 // TestSidePanelStripReveal pins WHEN the collapsed panel's card shows (AgentMaster/SidePanelStripReveal.h, SIDE_PANEL.md
 // sections 2m and 2q; the user's requests of 2026-11-12 and 2026-11-20): near = within 25 DIPs of the 12 DIP card (37 from
 // the docked edge of the content, inclusive, any height, mirrored docked right, never outside the area, bad inputs
@@ -174,7 +184,8 @@
 // nothing, another facet's chip leaves it alone, the closed circle is picked, left out, ringed and dimmed like a state's
 // (the user's request of 2026-12-24); the count's words ("1119 of 1119" filtered, "N sessions" not, singular) and tooltip; and
 // every circle's tooltip (each click case, the paused row's note, the closed circle's word on the header's Closed), name and
-// status.
+// status. And the QUEUE's circle (the user's pick of 2026-12-25), last on the line: it answers to By Queue's numbers alone -
+// ringed with all three of Queued, plain with some, dimmed by "0" alone, never by a state -, its count and its texts.
 
 #include "m5_tests.h"
 
@@ -190,6 +201,7 @@
 #include "../SidePanelHeader.h" // the header line: the buttons' places in both docks, the hidden ones' words, the narrowest width, the Search button (TestSidePanelHeader)
 #include "../SidePanelHistory.h" // the Sess toggle's closed-session history: scopes, text rule, facts, order, ranges, divider geometry (TestSidePanelHistory)
 #include "../SidePanelPins.h" // Pin to Top: pinned cards first, the newest pin on top, the pin stamp, the re-home carry (TestSidePanelPins)
+#include "../SidePanelQueue.h" // By Queue: the numbers, the statuses, a session's queue facts, the card's mark and its tooltip (TestSidePanelQueue)
 #include "../SidePanelStats.h" // the stats row under the filter box: the per-state counts, the circles, the count's words, every circle's texts (TestSidePanelStats)
 #include "../SidePanelStripReveal.h" // the collapsed card's auto-hide: when the pointer is near it, and the card's next state (TestSidePanelStripReveal)
 #include "../SidePanelCardReach.h" // the collapsed card's reach: the day count, the 5-day line, the zone around the card (TestSidePanelCardReach)
@@ -2037,11 +2049,12 @@ void TestSidePanelFilters()
         {
             all |= SidePanelFacetBit(static_cast<SidePanelFacet>(i));
         }
-        CHECK(all == kSidePanelAllFacets && kSidePanelFacetCount == 21, "filters facets: the twenty-one facet bits (eleven + ten NOT twins) are distinct and make the all-pass mask");
+        CHECK(all == kSidePanelAllFacets && kSidePanelFacetCount == 25, "filters facets: the twenty-five facet bits (eleven + ten NOT twins, then By Queue's two and theirs) are distinct and make the all-pass mask");
         CHECK(static_cast<int>(SidePanelFacet::Text) == 8 && static_cast<int>(SidePanelFacet::Branch) == 9 && static_cast<int>(SidePanelFacet::ForkFamily) == 10,
               "filters facets: Branch and ForkFamily were added at the enum's end - no earlier facet's value moved");
         CHECK(static_cast<int>(SidePanelFacet::NotFolder) == 11 && static_cast<int>(SidePanelFacet::NotForkFamily) == 20,
               "filters facets: the NOT twins were added after ForkFamily - no earlier facet's value moved");
+        CHECK(static_cast<int>(SidePanelFacet::Queued) == 21 && static_cast<int>(SidePanelFacet::NotQueueState) == 24, "filters facets: By Queue's four were added after them all");
         const uint32_t allButState = kSidePanelAllFacets & ~SidePanelFacetBit(SidePanelFacet::State);
         CHECK(SidePanelPassesAllBut(allButState, SidePanelFacet::State), "filters facets: failing only By State passes 'every facet but State'");
         CHECK(!SidePanelPassesAllBut(allButState, SidePanelFacet::Tag), "filters facets: failing By State does not pass 'every facet but Tag'");
@@ -2049,13 +2062,16 @@ void TestSidePanelFilters()
     }
 
     // The panel's sections and their app-wide memory (SIDE_PANEL.md §2l "The sections remember"; the user's request of
-    // 2026-12-04): which of By State / By Tag / Active within are expanded, stored as tokens in settings.json.
+    // 2026-12-04): which of By State / By Queue / By Tag / Active within are expanded, stored as tokens in settings.json.
     {
         const uint32_t state = SidePanelFacetBit(SidePanelFacet::State);
+        const uint32_t queue = SidePanelFacetBit(SidePanelFacet::Queued);
         const uint32_t tag = SidePanelFacetBit(SidePanelFacet::Tag);
         const uint32_t active = SidePanelFacetBit(SidePanelFacet::Active);
-        CHECK(kSidePanelFilterSectionBits == (state | tag | active), "filters sections: exactly By State, By Tag and Active within are sections");
+        CHECK(kSidePanelFilterSectionBits == (state | queue | tag | active), "filters sections: exactly By State, By Queue, By Tag and Active within are sections");
         CHECK(kDefaultSidePanelFilterSections == active, "filters sections: the default opens Active within alone");
+        CHECK(SidePanelIsFilterSection(SidePanelFacet::Queued) && !SidePanelIsFilterSection(SidePanelFacet::QueueState) && !SidePanelIsFilterSection(SidePanelFacet::NotQueued),
+              "filters sections: By Queue holds two facets, and its first one names the section");
         CHECK(SidePanelIsFilterSection(SidePanelFacet::Tag) && !SidePanelIsFilterSection(SidePanelFacet::Draft) && !SidePanelIsFilterSection(SidePanelFacet::Folder),
               "filters sections: a flag or By Folder is no section");
         // The header's click.
@@ -2066,20 +2082,30 @@ void TestSidePanelFilters()
               "filters sections: a stray bit that is no section is dropped on a click");
         // The stored form, both ways.
         CHECK(SidePanelFilterSectionTokens(0) == L"", "filters sections: every section folded stores as \"\"");
-        CHECK(SidePanelFilterSectionTokens(active | state) == L"state active" && SidePanelFilterSectionTokens(state | tag | active) == L"state tag active",
+        CHECK(SidePanelFilterSectionTokens(active | state) == L"state active" && SidePanelFilterSectionTokens(state | queue | tag | active) == L"state queue tag active",
               "filters sections: the tokens in the panel's order, space-separated");
         CHECK(SidePanelFilterSectionTokens(SidePanelFacetBit(SidePanelFacet::Favorite) | tag) == L"tag", "filters sections: a bit that is no section is never stored");
         CHECK(ParseSidePanelFilterSectionTokens(L"") == 0u && ParseSidePanelFilterSectionTokens(L" ,; ") == 0u, "filters sections: an empty list reads as every section folded");
         CHECK(ParseSidePanelFilterSectionTokens(L"ACTIVE;tag, telepathy  state") == (state | tag | active),
               "filters sections: tokens read without case and with any separator; an unknown token is skipped");
         CHECK(ParseSidePanelFilterSectionTokens(L"activ act ive") == 0u, "filters sections: a partial token is no token");
+        // Every set of sections, alone and beside a bit that is no section. Walked as subsets, never as a count up to the mask: By
+        // Queue's bit stands far above the others', and the count would run to four million.
         bool roundTrip = true;
-        for (uint32_t mask = 0; mask <= kSidePanelFilterSectionBits; ++mask)
+        size_t sets = 0;
+        for (uint32_t sections = kSidePanelFilterSectionBits;; sections = (sections - 1) & kSidePanelFilterSectionBits)
         {
-            const uint32_t sections = mask & kSidePanelFilterSectionBits;
-            roundTrip = roundTrip && ParseSidePanelFilterSectionTokens(SidePanelFilterSectionTokens(mask)) == sections;
+            for (const uint32_t stray : { 0u, SidePanelFacetBit(SidePanelFacet::Draft) })
+            {
+                roundTrip = roundTrip && ParseSidePanelFilterSectionTokens(SidePanelFilterSectionTokens(sections | stray)) == sections;
+            }
+            ++sets;
+            if (sections == 0)
+            {
+                break;
+            }
         }
-        CHECK(roundTrip, "filters sections: every mask round-trips through its tokens (section bits only)");
+        CHECK(roundTrip && sets == 16, "filters sections: every set of the four round-trips through its tokens (section bits only)");
     }
 
     // The six states.
@@ -3281,6 +3307,9 @@ void TestSidePanelFilters()
         add("active", SidePanelFacet::NotActive, [](SidePanelFilters& f, bool n) { (n ? f.notActiveWithinMinutes : f.activeWithinMinutes) = 60; });
         add("branch", SidePanelFacet::NotBranch, [](SidePanelFilters& f, bool n) { (n ? f.notBranches : f.branches).push_back(L"main"); });
         add("fork family", SidePanelFacet::NotForkFamily, [](SidePanelFilters& f, bool n) { (n ? f.notForkFamiliesOf : f.forkFamiliesOf).push_back(L"anchor-id"); });
+        // By Queue: a session is in one number, and in several statuses or none.
+        add("queued", SidePanelFacet::NotQueued, [](SidePanelFilters& f, bool n) { (n ? f.notQueued : f.queued) = kSidePanelSomeQueuedBits; });
+        add("queue status", SidePanelFacet::NotQueueState, [](SidePanelFilters& f, bool n) { (n ? f.notQueueStates : f.queueStates) = kSidePanelQueueHoldBit | kSidePanelQueueFailedBit; });
         const std::vector<std::wstring> noTags;
         const std::vector<std::wstring> wip{ L"WIP" }; // another case: a tag is matched folded
         const std::vector<std::wstring> bugWip{ L"bug", L"wip" };
@@ -3314,6 +3343,8 @@ void TestSidePanelFilters()
                                             f.branch = branch;
                                             f.inForkFamily = member; // the caller's verdicts: the same family in both lists
                                             f.inNotForkFamily = member;
+                                            f.queue.waiting = flags ? 2u : 0u;
+                                            f.queue.states = flags ? (kSidePanelQueueHoldBit | kSidePanelQueuePausedBit) : (member ? kSidePanelQueueFailedBit : 0u);
                                             const bool kept = keep.Matches(f, true);
                                             const uint32_t passed = hide.Passed(f, true);
                                             const bool listed = passed == kSidePanelAllFacets;
@@ -3337,7 +3368,7 @@ void TestSidePanelFilters()
             std::wprintf(L"    the first kind that missed: %S\n", firstMiss);
         }
         CHECK(!firstMiss && judged == kinds.size() * 6 * 2 * 4 * 2 * 3 * 3 * 3 * 2,
-              "filters NOT: for every kind (folder, exactly, state, closed, a state or closed, tag, untagged, the four flags, active, branch, fork family) a NOT pick hides exactly what its pick alone keeps - and only its own NOT bit fails");
+              "filters NOT: for every kind (folder, exactly, state, closed, a state or closed, tag, untagged, the four flags, active, branch, fork family, queued, queue status) a NOT pick hides exactly what its pick alone keeps - and only its own NOT bit fails");
     }
 
     // THE RANGE (the user's "NOT active"): ✓ Active within 24 h + ⊘ 1 h lists the sessions active today but quiet this hour.
@@ -5845,9 +5876,9 @@ void TestSidePanelStats()
     const uint32_t runningBit = kSidePanelStateChoices[0].bit;
     const uint32_t errorBit = kSidePanelStateChoices[3].bit;
 
-    // --- the places: the six states in the board's order, the closed circle last ---
+    // --- the places: the six states in the board's order, the closed circle, the queue's ---
     {
-        CHECK(kSidePanelStatsStateCount == 6 && kSidePanelStatsCircleCount == 7 && kSidePanelStatsClosedIndex == 6, "stats places: six state circles, then the closed one");
+        CHECK(kSidePanelStatsStateCount == 6 && kSidePanelStatsCircleCount == 8 && kSidePanelStatsClosedIndex == 6 && kSidePanelStatsQueuedIndex == 7, "stats places: six state circles, then the closed one, then the queue's");
         CHECK(SidePanelStatsStateIndex(SessionState::Running) == 0 && SidePanelStatsStateIndex(SessionState::WaitingForInput) == 1 &&
                   SidePanelStatsStateIndex(SessionState::NeedsApproval) == 2 && SidePanelStatsStateIndex(SessionState::Error) == 3 &&
                   SidePanelStatsStateIndex(SessionState::Idle) == 4 && SidePanelStatsStateIndex(SessionState::Done) == 5,
@@ -5997,7 +6028,7 @@ void TestSidePanelStats()
                   std::wstring{ plain[2].label } == L"Needs approval" && std::wstring{ plain[2].token } == L"approval",
               "stats circles: a state circle carries its state, its By State bit, its token and its words");
         CHECK(plain[6].closed && plain[6].bit == kSidePanelClosedStateBit && std::wstring{ plain[6].token } == L"closed" && std::wstring{ plain[6].label } == L"Closed",
-              "stats circles: the last place is the closed circle, and its clicks are By State's Closed tabs row's (its bit)");
+              "stats circles: the place after the states is the closed circle, and its clicks are By State's Closed tabs row's (its bit)");
         bool oneClosed = true;
         for (size_t i = 0; i < kSidePanelStatsStateCount; ++i)
         {
@@ -6206,6 +6237,804 @@ void TestSidePanelStats()
               "stats NOT status: left out / left out; paused");
         CHECK(!SidePanelStatsPickIsNot(SidePanelStatsPick::Applied) && !SidePanelStatsPickIsNot(SidePanelStatsPick::None) && SidePanelStatsPickIsNot(SidePanelStatsPick::NotOff),
               "stats NOT: only the two NOT picks are NOT");
+    }
+
+    // --- THE QUEUE's circle (SIDE_PANEL.md section 2l "By Queue"; the user's pick of 2026-12-25, "Counts line + right-click
+    //     menus"): the funnel's Queued row on the line, answering to By Queue's numbers alone ---
+    {
+        constexpr size_t at = kSidePanelStatsQueuedIndex;
+        constexpr uint32_t two = 1u << 2;
+        SidePanelStatsCounts counts;
+        counts.states[0] = 4;
+        counts.queued = 3;
+        const auto circleOf = [&](const SidePanelFilters& f) { return SidePanelStatsCircles(counts, f)[at]; };
+        const auto tipOf = [&](const SidePanelFilters& f) { return SidePanelStatsCircleTip(circleOf(f), f); };
+        const std::wstring head = L"Queued \x00B7 3 sessions with a prompt waiting in the Prompt Queue";
+        const std::wstring rightClick = L" Right-click to leave the queued sessions out of the list.";
+
+        const SidePanelFilters none{};
+        const auto plain = circleOf(none);
+        CHECK(plain.queued && !plain.closed && plain.shown && plain.count == 3 && plain.bit == kSidePanelSomeQueuedBits && std::wstring{ plain.token } == L"queued" && plain.pick == SidePanelStatsPick::None && !plain.dimmed,
+              "stats queue: the last circle counts the queued sessions, and its clicks are the Queued row's three numbers");
+        bool onlyOne = true;
+        const auto everyone = SidePanelStatsCircles(counts, none);
+        for (size_t i = 0; i < at; ++i)
+        {
+            onlyOne = onlyOne && !everyone[i].queued;
+        }
+        CHECK(onlyOne && !SidePanelStatsCircles(SidePanelStatsCounts{}, none)[at].shown, "stats queue: no other circle is the queue's, and it takes no room while nothing waits");
+
+        SidePanelFilters queued;
+        queued.queued = kSidePanelSomeQueuedBits;
+        const auto applied = SidePanelStatsCircles(counts, queued);
+        CHECK(applied[at].pick == SidePanelStatsPick::Applied && !applied[at].dimmed && applied[0].pick == SidePanelStatsPick::None && !applied[0].dimmed,
+              "stats queue: Queued picked rings it, and neither rings nor dims a state's circle");
+        SidePanelFilters running;
+        running.states = runningBit;
+        CHECK(circleOf(running).pick == SidePanelStatsPick::None && !circleOf(running).dimmed, "stats queue: a state picked leaves it alone");
+        SidePanelFilters someOfIt;
+        someOfIt.queued = two;
+        CHECK(circleOf(someOfIt).pick == SidePanelStatsPick::None && !circleOf(someOfIt).dimmed && circleOf(someOfIt).shown, "stats queue: one of its numbers alone neither rings nor dims it");
+        SidePanelFilters nothingQueued;
+        nothingQueued.queued = kSidePanelQueuedZeroBit;
+        CHECK(circleOf(nothingQueued).dimmed && circleOf(nothingQueued).pick == SidePanelStatsPick::None, "stats queue: '0' alone hides its sessions, so it dims and keeps its count");
+        SidePanelFilters without;
+        without.notQueued = kSidePanelSomeQueuedBits;
+        CHECK(circleOf(without).pick == SidePanelStatsPick::NotApplied && !circleOf(without).dimmed, "stats queue: Queued left out wears the NOT ring");
+        auto queuedPaused = queued;
+        queuedPaused.paused = true;
+        auto withoutOff = without;
+        withoutOff.offFacets = SidePanelFacetBit(SidePanelFacet::NotQueued);
+        CHECK(circleOf(queuedPaused).pick == SidePanelStatsPick::Off && circleOf(withoutOff).pick == SidePanelStatsPick::NotOff, "stats queue: a paused row or a switched-off chip leaves the ring faint");
+        CHECK(SidePanelStatsCircles(SidePanelStatsCounts{}, queued)[at].shown && SidePanelStatsCircles(SidePanelStatsCounts{}, without)[at].shown,
+              "stats queue: picked or left out, it stays at 0, so the pick can be dropped from the line");
+
+        CHECK(tipOf(none) == head + L". Click to list only the queued sessions." + rightClick, "stats queue tip: a click lists the queued sessions, a right-click leaves them out");
+        CHECK(tipOf(queued) == head + L", listed by the queue filter. Click to drop Queued from it." + rightClick, "stats queue tip: picked");
+        CHECK(tipOf(queuedPaused) == head + L". Queued is in the queue filter, which is paused. Click to drop it from the filter." + rightClick, "stats queue tip: picked in a paused row");
+        auto queuedOff = queued;
+        queuedOff.offFacets = SidePanelFacetBit(SidePanelFacet::Queued);
+        CHECK(tipOf(queuedOff) == head + L". Queued is in the queue filter, whose chip is switched off. Click to drop it from the filter." + rightClick, "stats queue tip: picked, its chip switched off");
+        CHECK(tipOf(nothingQueued) == head + L", not listed now: the queue filter lists the sessions with nothing queued. Click to add Queued to it." + rightClick, "stats queue tip: dimmed by '0'");
+        CHECK(tipOf(someOfIt) == head + L". The queue filter holds 2 queued: click to add every queued session to it." + rightClick, "stats queue tip: some of its numbers picked - the click picks the rest");
+        CHECK(tipOf(without) == head + L", left out of the list (not queued). Right-click to bring them back; click to list only the queued sessions instead.", "stats queue tip: left out");
+        CHECK(tipOf(withoutOff) == head + L". They are left out by the \x201Cnot\x201D chip, which is switched off. Right-click to drop that; click to list the queued sessions instead.",
+              "stats queue tip: left out, the chip switched off");
+        SidePanelFilters pausedOther;
+        pausedOther.draft = true;
+        pausedOther.paused = true;
+        CHECK(tipOf(pausedOther) == head + L". Click to list only the queued sessions. The paused filters apply again with it." + rightClick, "stats queue tip: in a paused row the click resumes it, and says so");
+        CHECK(SidePanelStatsCircleName(plain) == L"Queued, 3 sessions" && SidePanelStatsCircleStatus(applied[at]) == L"checked" && SidePanelStatsCircleStatus(circleOf(without)) == L"left out" &&
+                  SidePanelStatsCircleStatus(circleOf(nothingQueued)) == L"not listed",
+              "stats queue: its name and status, in the other circles' words");
+
+        // The count as the list update gathers it (TerminalPage::_SidePanelRebuildCards): the queued sessions that every filter but the
+        // numbers keeps - so with a state picked it says how many of THAT state a click would list.
+        struct Row
+        {
+            SessionState state;
+            uint32_t waiting;
+        };
+        const Row rows[] = { { SessionState::Running, 0 }, { SessionState::Running, 2 }, { SessionState::Idle, 1 }, { SessionState::Idle, 0 } };
+        const auto gather = [&](const SidePanelFilters& f, size_t& listed) {
+            const SidePanelFilterMatcher m{ f, 1'766'600'000'000 };
+            size_t n = 0;
+            listed = 0;
+            for (const auto& row : rows)
+            {
+                auto facts = FilterFacts(L"K:\\a", L"", row.state);
+                facts.queue.waiting = row.waiting;
+                const uint32_t passed = m.Passed(facts, true);
+                n += row.waiting != 0 && SidePanelPassesAllButMask(passed, SidePanelFacetPairBits(SidePanelFacet::Queued)) ? 1 : 0;
+                listed += passed == kSidePanelAllFacets ? 1 : 0;
+            }
+            return n;
+        };
+        size_t listed = 0;
+        CHECK(gather(none, listed) == 2 && listed == 4 && gather(queued, listed) == 2 && listed == 2, "stats queue count: with Queued picked it counts exactly the cards listed");
+        CHECK(gather(running, listed) == 1 && listed == 2 && gather(nothingQueued, listed) == 2 && listed == 2 && gather(without, listed) == 2 && listed == 2,
+              "stats queue count: another filter narrows it; By Queue's own numbers never do, so it says what a click would bring");
+    }
+}
+
+// SidePanelQueue.h and QueueGlance.h (SIDE_PANEL.md section 2l "By Queue"): see the file header for what is pinned.
+namespace
+{
+    // One prompt of a queue, for TestSidePanelQueue.
+    //   status  - where it stands.
+    //   sentAt  - when it went out (0 = never).
+    //   origin  - queued (Autorun) or typed into the terminal (Typed).
+    //   text    - its words.
+    //   returns - the prompt.
+    QueuedPrompt GlancePrompt(PromptStatus status, int64_t sentAt = 0, PromptOrigin origin = PromptOrigin::Autorun, const std::wstring& text = L"do it")
+    {
+        QueuedPrompt p;
+        p.id = L"p";
+        p.text = text;
+        p.status = status;
+        p.origin = origin;
+        p.sentAtUnixMs = sentAt;
+        return p;
+    }
+
+    // An open session at rest, its claude started, its runner on Auto: nothing holds its queue. Every case below starts from it.
+    //   queue   - its Prompt Queue.
+    //   returns - the session.
+    SessionInfo GlanceSession(std::vector<QueuedPrompt> queue)
+    {
+        SessionInfo s = MakeSession(L"glance", SessionState::WaitingForInput);
+        s.live = true;
+        s.started = true;
+        s.autorunner.mode = AutorunnerMode::Full;
+        s.queue = std::move(queue);
+        return s;
+    }
+
+    // One session's filter facts with a queue: what By Queue's two facets read.
+    //   waiting - how many prompts wait.
+    //   states  - the statuses it is in (kSidePanelQueue...Bit).
+    //   state   - its session state.
+    //   returns - the facts.
+    SidePanelFilterFacts QueueFacts(uint32_t waiting, uint32_t states, SessionState state = SessionState::Idle)
+    {
+        SidePanelFilterFacts f = FilterFacts(L"K:\\a", L"", state);
+        f.queue.waiting = waiting;
+        f.queue.states = states;
+        return f;
+    }
+}
+
+void TestSidePanelQueue()
+{
+    std::wprintf(L"Side panel queue filters (SidePanelQueue.h + QueueGlance.h, SIDE_PANEL.md section 2l \"By Queue\"):\n");
+    constexpr int64_t kNow = 1'766'600'000'000; // a fixed clock (2025-12-24)
+    constexpr uint32_t zero = kSidePanelQueuedZeroBit;
+    constexpr uint32_t one = 1u << 1;
+    constexpr uint32_t two = 1u << 2;
+    constexpr uint32_t many = 1u << 3;
+    constexpr uint32_t some = kSidePanelSomeQueuedBits;
+    constexpr uint32_t hold = kSidePanelQueueHoldBit;
+    constexpr uint32_t way = kSidePanelQueueWayBit;
+    constexpr uint32_t failedBit = kSidePanelQueueFailedBit;
+    constexpr uint32_t sentBit = kSidePanelQueueSentBit;
+    constexpr uint32_t pausedBit = kSidePanelQueuePausedBit;
+    const auto waits = GlancePrompt(PromptStatus::Pending);
+
+    // --- HOW MANY wait: the numbers, their bits and words ---
+    {
+        uint32_t all = 0;
+        bool table = true;
+        for (size_t i = 0; i < std::size(kSidePanelQueuedChoices); ++i)
+        {
+            const auto& choice = kSidePanelQueuedChoices[i];
+            table = table && choice.bit != 0 && (all & choice.bit) == 0 && choice.from == i; // a bit each, and the numbers in order
+            all |= choice.bit;
+        }
+        CHECK(table && std::size(kSidePanelQueuedChoices) == 4 && all == kSidePanelAllQueuedBits && some == (one | two | many) && all == (zero | some),
+              "queue numbers: 0, 1, 2 and 3 or more, a bit each; Queued is every one but 0");
+        // The words stored in saved window records and used in every id: a change here is a change of a stored format.
+        CHECK(std::wstring{ kSidePanelQueuedChoices[0].token } == L"0" && std::wstring{ kSidePanelQueuedChoices[1].token } == L"1" &&
+                  std::wstring{ kSidePanelQueuedChoices[2].token } == L"2" && std::wstring{ kSidePanelQueuedChoices[3].token } == L"3+" &&
+                  std::wstring{ kSidePanelQueuedChoices[3].label } == L"3 or more" && std::wstring{ kSidePanelQueuedToken } == L"queued" && std::wstring{ kSidePanelQueuedLabel } == L"Queued",
+              "queue numbers: their stored words and their rows' words");
+        CHECK(SidePanelQueuedBit(0) == zero && SidePanelQueuedBit(1) == one && SidePanelQueuedBit(2) == two && SidePanelQueuedBit(3) == many && SidePanelQueuedBit(199) == many,
+              "queue numbers: every queue is in exactly one, a long one in '3 or more'");
+        CHECK(SidePanelQueuedRowPickOf(0) == SidePanelQueuedRowPick::None && SidePanelQueuedRowPickOf(zero) == SidePanelQueuedRowPick::None &&
+                  SidePanelQueuedRowPickOf(one) == SidePanelQueuedRowPick::Some && SidePanelQueuedRowPickOf(zero | one | many) == SidePanelQueuedRowPick::Some &&
+                  SidePanelQueuedRowPickOf(some) == SidePanelQueuedRowPick::All && SidePanelQueuedRowPickOf(all) == SidePanelQueuedRowPick::All,
+              "queue numbers: the Queued row is checked with all of its three, half-checked with some, and never asks about 0");
+        CHECK(SidePanelQueuedPickCount(0) == 0 && SidePanelQueuedPickCount(one) == 1 && SidePanelQueuedPickCount(zero | two) == 2 && SidePanelQueuedPickCount(some) == 1 &&
+                  SidePanelQueuedPickCount(all) == 2,
+              "queue numbers: Queued picked whole counts as one pick in the section's '1 on', as it was one click");
+        CHECK(SidePanelQueuedWords(0).empty() && SidePanelQueuedWords(1u << 9).empty() && SidePanelQueuedWords(some) == L"queued" && SidePanelQueuedWords(zero) == L"0 queued" &&
+                  SidePanelQueuedWords(one) == L"1 queued" && SidePanelQueuedWords(one | two) == L"1 or 2 queued" && SidePanelQueuedWords(many) == L"3 or more queued" &&
+                  SidePanelQueuedWords(all) == L"any number queued",
+              "queue words: a chip names its numbers, and the whole of Queued as 'queued'");
+        CHECK(SidePanelQueuedWords(two | many) == L"2 or more queued" && SidePanelQueuedWords(zero | two | many) == L"0 or 2 or more queued" &&
+                  SidePanelQueuedWords(zero | one | two) == L"0, 1 or 2 queued" && SidePanelQueuedWords(one | many) == L"1 or 3 or more queued",
+              "queue words: a run that reaches the open end reads as one ('2 or more', never '2 or 3 or more')");
+        CHECK(SidePanelQueuedMeaning(zero) == L"no prompt" && SidePanelQueuedMeaning(some) == L"at least one prompt" && SidePanelQueuedMeaning(one) == L"1 prompt" &&
+                  SidePanelQueuedMeaning(one | two) == L"1 or 2 prompts" && SidePanelQueuedMeaning(all) == L"any number of prompts" && SidePanelQueuedMeaning(0).empty(),
+              "queue words: what a set of numbers means, in a tooltip's sentence");
+    }
+
+    // --- HOW IT GOES: the statuses, their bits and words ---
+    {
+        uint32_t all = 0;
+        bool table = true;
+        std::wstring tokens;
+        for (const auto& choice : kSidePanelQueueStateChoices)
+        {
+            table = table && choice.bit != 0 && (all & choice.bit) == 0 && SidePanelQueueStateChoiceOf(choice.bit) == &choice && choice.means[0] != L'\0' && choice.leaveOut[0] == L'N';
+            all |= choice.bit;
+            tokens += std::wstring{ choice.token } + L" ";
+        }
+        CHECK(table && std::size(kSidePanelQueueStateChoices) == 5 && all == kSidePanelAllQueueStateBits, "queue statuses: five, a bit each, each with its meaning and its Leave out words");
+        CHECK(tokens == L"hold way failed sent paused ", "queue statuses: their stored words, in the panel's order");
+        CHECK(SidePanelQueueStateChoiceOf(0) == nullptr && SidePanelQueueStateChoiceOf(hold | way) == nullptr && SidePanelQueueStateChoiceOf(1u << 9) == nullptr,
+              "queue statuses: a value no entry owns has no entry");
+        CHECK(SidePanelQueueStateWords(0).empty() && SidePanelQueueStateWords(1u << 9).empty() && SidePanelQueueStateWords(failedBit | hold) == L"on hold or failed prompt" &&
+                  SidePanelQueueStateWords(pausedBit) == L"runner paused",
+              "queue statuses: a set's words, in the panel's order whatever order they were picked in");
+        CHECK(SidePanelQueueStateMeaning(failedBit) == L"whose last prompt did not arrive, with nothing sent since" &&
+                  SidePanelQueueStateMeaning(failedBit | sentBit).find(L"nothing sent since; or whose") != std::wstring::npos,
+              "queue statuses: a set's meaning parts its members by '; or ' (they hold commas of their own)");
+        // The one status a card's Filter menu offers: what the user has to act on first.
+        const auto menu = [](uint32_t states) {
+            const auto* const choice = SidePanelQueueMenuState(states);
+            return choice ? choice->bit : 0u;
+        };
+        CHECK(menu(0) == 0 && menu(kSidePanelAllQueueStateBits) == failedBit && menu(hold | pausedBit) == hold && menu(way) == way && menu(pausedBit | sentBit) == pausedBit && menu(sentBit) == sentBit,
+              "queue statuses: a menu offers the most telling one - a failure, then what the waiting prompts do, then the runner's switch, then all sent");
+    }
+
+    // --- a queue at a glance: what waits, what goes next, how the last one fared ---
+    {
+        CHECK(QueueGlanceOf({}) == QueueGlance{} && LastMessageSent({}, /*queuedOnly*/ false) == nullptr, "queue glance: an empty queue says nothing");
+        const auto mixed = QueueGlanceOf({ GlancePrompt(PromptStatus::Sent, 10), waits, GlancePrompt(PromptStatus::Held), GlancePrompt(PromptStatus::Skipped), waits });
+        CHECK(mixed.waiting == 3, "queue glance: Pending and legacy Held prompts wait; a sent and a skipped one do not");
+
+        // The FIRST waiting prompt speaks for what goes next.
+        auto phone = waits;
+        phone.remoteSource = L"telegram:1:2";
+        phone.guardPattern = std::wstring{ kAnswersQuestionOk };
+        auto leftOver = phone;
+        leftOver.remoteLeftOver = true;
+        auto manual = waits;
+        manual.gate = PromptGate::Manual;
+        auto voice = phone;
+        voice.text.clear();
+        voice.remoteTranscribing = true;
+        const auto phoneNext = QueueGlanceOf({ phone, manual });
+        CHECK(phoneNext.nextFromPhone && phoneNext.nextAnswersQuestion && !phoneNext.nextSendNowOnly && !phoneNext.nextTranscribing, "queue glance: a phone prompt goes next, with its pass and its answer");
+        const auto manualNext = QueueGlanceOf({ GlancePrompt(PromptStatus::Sent, 10), manual, phone });
+        CHECK(manualNext.nextSendNowOnly && !manualNext.nextFromPhone && !manualNext.nextAnswersQuestion, "queue glance: what stands behind the next prompt does not speak for it");
+        const auto leftOverNext = QueueGlanceOf({ leftOver });
+        CHECK(!leftOverNext.nextFromPhone && !leftOverNext.nextAnswersQuestion, "queue glance: a left-over phone prompt lost its pass, and answers nothing by itself");
+        CHECK(QueueGlanceOf({ voice }).nextTranscribing, "queue glance: a voice note that is still being written out");
+
+        // How the last one fared: by the time it went, not by its place.
+        const auto failed = GlancePrompt(PromptStatus::Failed, 100);
+        const auto sentBefore = GlancePrompt(PromptStatus::Sent, 50);
+        const auto sentAfter = GlancePrompt(PromptStatus::Sent, 200);
+        const auto typedAfter = GlancePrompt(PromptStatus::Sent, 200, PromptOrigin::Typed);
+        const auto afterFailure = QueueGlanceOf({ sentBefore, failed, waits, waits });
+        CHECK(afterFailure.lastFailed && !afterFailure.lastSent && afterFailure.waiting == 2, "queue glance: a failure with others waiting behind it says both");
+        const auto recovered = QueueGlanceOf({ failed, sentAfter });
+        CHECK(!recovered.lastFailed && recovered.lastSent, "queue glance: a prompt sent after it clears the failure");
+        const auto answered = QueueGlanceOf({ failed, typedAfter });
+        CHECK(!answered.lastFailed && !answered.lastSent, "queue glance: so does a message typed into the terminal - but the last QUEUED prompt still failed, so nothing reads 'all sent'");
+        CHECK(!QueueGlanceOf({ sentAfter, failed }).lastFailed, "queue glance: the last to go is the last by time (Send now can send the third prompt first)");
+        CHECK(QueueGlanceOf({ GlancePrompt(PromptStatus::Sent, 100), failed }).lastFailed && !QueueGlanceOf({ failed, GlancePrompt(PromptStatus::Sent, 100) }).lastFailed,
+              "queue glance: two of one stamp go by their place");
+        CHECK(!QueueGlanceOf({ typedAfter }).lastSent, "queue glance: a session nobody queued for never reads 'all sent'");
+        const std::vector<QueuedPrompt> both{ failed, typedAfter };
+        CHECK(LastMessageSent(both, /*queuedOnly*/ true) == &both[0] && LastMessageSent(both, /*queuedOnly*/ false) == &both[1], "queue glance: the last message, and the last queued one");
+
+        // A record with its queue, and a copy that carries the glance instead.
+        const auto full = GlanceSession({ waits, waits });
+        auto lean = full;
+        lean.queue.clear();
+        lean.queueGlance = QueueGlanceOf(full.queue);
+        CHECK(QueueGlanceFor(full).waiting == 2 && QueueGlanceFor(lean) == QueueGlanceFor(full) && QueueGlanceFor(SessionInfo{}) == QueueGlance{},
+              "queue glance: read from a full record's queue, and from the glance of a copy without one");
+    }
+
+    // --- the registry hands the glance out with every copy that leaves the queue out ---
+    {
+        // How many wait according to a lean copy; a copy that still holds the queue answers with a number no case expects.
+        const auto leanWaits = [](const SessionInfo& s) { return s.queue.empty() ? s.queueGlance.waiting : 1000u; };
+        SessionRegistry reg;
+        SessionInfo r = GlanceSession({ waits, waits });
+        r.id = L"glance-reg";
+        reg.Upsert(r);
+        const auto one1 = reg.GetWithoutQueue(L"glance-reg");
+        const auto card = reg.GetForCards(L"glance-reg");
+        const auto cards = reg.SnapshotLiveForCards();
+        const auto shared = reg.SharedLiveForCards();
+        CHECK(one1 && leanWaits(*one1) == 2 && card && leanWaits(*card) == 2 && cards.size() == 1 && leanWaits(cards[0]) == 2 && shared.size() == 1 && leanWaits(*shared[0]) == 2,
+              "queue registry: the one-session reads and both card snapshots say how many wait");
+        const auto full = reg.Get(L"glance-reg");
+        CHECK(full && full->queue.size() == 2 && full->queueGlance == QueueGlance{} && QueueGlanceFor(*full).waiting == 2, "queue registry: a full copy has its queue and no glance of its own");
+        CHECK(reg.Update(L"glance-reg", [](SessionInfo& s) {
+                  s.queue[0].status = PromptStatus::Sent;
+                  s.queue[0].sentAtUnixMs = 5;
+              }),
+              "queue registry: Update knows the session");
+        const auto next = reg.SharedLiveForCards();
+        const auto oneMore = reg.GetWithoutQueue(L"glance-reg");
+        CHECK(next.size() == 1 && leanWaits(*next[0]) == 1 && oneMore && leanWaits(*oneMore) == 1 && leanWaits(*shared[0]) == 2,
+              "queue registry: a write moves the next copy's glance, never that of a copy a reader still holds");
+        CHECK(reg.Update(L"glance-reg", [](SessionInfo& s) { s.live = false; }), "queue registry: the session closes");
+        const auto closed = reg.SnapshotArchivedForCards();
+        CHECK(closed.size() == 1 && leanWaits(closed[0]) == 1, "queue registry: a closed session's card copy still says what waits there");
+    }
+
+    // --- ON HOLD or ON ITS WAY: the twin of the scheduler's DecideAdvance ---
+    // Every verdict against the decision the runner itself makes, over a grid of sessions: a hold exactly where the runner says no
+    // for a reason that stays, the same reason first, and no hold where it sends or waits for something that passes by itself.
+    {
+        // How DecideAdvance's reason begins for each hold.
+        const auto reasonOf = [](QueueHold verdict) -> const wchar_t* {
+            switch (verdict)
+            {
+            case QueueHold::PauseAll:
+                return L"global pause";
+            case QueueHold::Interrupted:
+                return L"autorunner off (interrupt hold";
+            case QueueHold::StoppedOnError:
+                return L"autorunner off (error hold";
+            case QueueHold::Undelivered:
+                return L"autorunner off (a prompt was not delivered";
+            case QueueHold::Closed:
+                return L"session closed";
+            case QueueHold::NotStarted:
+                return L"tab dormant";
+            case QueueHold::NeedsYou:
+            case QueueHold::Error:
+            case QueueHold::Ended:
+                return L"not ready";
+            case QueueHold::Limit:
+                return L"maxAutoSends";
+            case QueueHold::NoInputBox:
+                return L"input box not visible";
+            case QueueHold::SendNowOnly:
+                return L"manual gate";
+            case QueueHold::Question:
+                return L"question pending";
+            case QueueHold::Paused: // compared whole, below: its words begin the three holds' above
+            case QueueHold::None:
+            default:
+                return L"";
+            }
+        };
+        // What can go next: the runner's own prompt, one from the phone, a phone prompt that lost its pass, one that only Send now
+        // sends, one marked as an answer, a voice note still being written out.
+        std::vector<QueuedPrompt> nexts(6, waits);
+        nexts[1].remoteSource = L"telegram:1:2";
+        nexts[1].guardPattern = std::wstring{ kAnswersQuestionOk };
+        nexts[2] = nexts[1];
+        nexts[2].remoteLeftOver = true;
+        nexts[3].gate = PromptGate::Manual;
+        nexts[4].guardPattern = std::wstring{ kAnswersQuestionOk };
+        nexts[5] = nexts[1];
+        nexts[5].text.clear();
+        nexts[5].remoteTranscribing = true;
+        size_t judged = 0;
+        uint32_t seen = 0; // a bit per verdict met
+        std::wstring firstMiss;
+        for (const SessionState state : { SessionState::Running, SessionState::WaitingForInput, SessionState::NeedsApproval, SessionState::Error, SessionState::Idle, SessionState::Done })
+        {
+            for (int tab = 0; tab < 4; ++tab) // started · never started · adopted (runs whatever `started` says) · closed
+            {
+                for (int runner = 0; runner < 5; ++runner) // Auto · the user's pause · after an Esc · on an error · after a lost prompt
+                {
+                    for (const bool pauseAll : { false, true })
+                    {
+                        for (const InputBoxState box : { InputBoxState::Unknown, InputBoxState::Empty, InputBoxState::NoBox, InputBoxState::MenuOpen })
+                        {
+                            for (const bool question : { false, true })
+                            {
+                                for (const bool spent : { false, true }) // the run's limit of prompts is reached
+                                {
+                                    for (size_t n = 0; n < nexts.size(); ++n)
+                                    {
+                                        SessionInfo s = GlanceSession({ nexts[n] });
+                                        s.state = state;
+                                        s.live = tab != 3;
+                                        s.started = tab == 0;
+                                        s.external = tab == 2;
+                                        s.autorunner.mode = runner == 0 ? AutorunnerMode::Full : AutorunnerMode::Off;
+                                        s.autorunner.interruptHeldMode = runner == 2 ? AutorunnerMode::Full : AutorunnerMode::Off;
+                                        s.autorunner.stopOnErrorPausedMode = runner == 3 ? AutorunnerMode::Full : AutorunnerMode::Off;
+                                        s.autorunner.undeliveredPausedMode = runner == 4 ? AutorunnerMode::Full : AutorunnerMode::Off;
+                                        s.autorunner.maxAutoSends = 2;
+                                        s.autorunner.autoSendsThisRun = spent ? 2 : 0;
+                                        s.pendingBoxState = box;
+                                        s.lastMessageWasQuestion = question;
+                                        const AdvancePlan plan = DecideAdvance(s, kNow, /*lastHumanInputUnixMs*/ 0, pauseAll);
+                                        const QueueHold verdict = WhyQueueHolds(s, QueueGlanceOf(s.queue), pauseAll);
+                                        const bool running = state == SessionState::Running;
+                                        const bool sends = plan.action == AdvanceAction::Send;
+                                        const bool saysNotReady = plan.reason.rfind(L"not ready", 0) == 0;
+                                        bool agree = false;
+                                        if (verdict == QueueHold::None)
+                                        {
+                                            // It goes: now, after the running turn, or once the note's words are in.
+                                            agree = running ? saysNotReady : (n == 5 ? plan.reason.rfind(L"voice note", 0) == 0 : sends);
+                                        }
+                                        else if (verdict == QueueHold::Paused)
+                                        {
+                                            agree = !sends && plan.reason == L"autorunner off";
+                                        }
+                                        else
+                                        {
+                                            // While a turn runs the runner says "not ready" and looks no further; the limit and a Send now
+                                            // prompt hold the queue past that turn, so the verdict names them already.
+                                            const bool behindTheTurn = running && saysNotReady && (verdict == QueueHold::Limit || verdict == QueueHold::SendNowOnly);
+                                            agree = !sends && (behindTheTurn || plan.reason.rfind(reasonOf(verdict), 0) == 0);
+                                        }
+                                        if (!agree && firstMiss.empty())
+                                        {
+                                            firstMiss = L"state " + std::to_wstring(static_cast<int>(state)) + L", tab " + std::to_wstring(tab) + L", runner " + std::to_wstring(runner) +
+                                                        (pauseAll ? L", paused for all" : L"") + L", box " + std::to_wstring(static_cast<int>(box)) + (question ? L", a question" : L"") +
+                                                        (spent ? L", limit reached" : L"") + L", next " + std::to_wstring(n) + L": verdict " + std::to_wstring(static_cast<int>(verdict)) +
+                                                        L", the runner said '" + plan.reason + L"'";
+                                        }
+                                        seen |= 1u << static_cast<uint32_t>(verdict);
+                                        ++judged;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (!firstMiss.empty())
+        {
+            std::wprintf(L"    the first session they part on: %s\n", firstMiss.c_str());
+        }
+        CHECK(firstMiss.empty() && judged == 6u * 4 * 5 * 2 * 4 * 2 * 2 * 6, "queue verdict: on hold or on its way agrees with the runner's own decision for every session of the grid, reason included");
+        CHECK(seen == (1u << (static_cast<uint32_t>(QueueHold::Question) + 1)) - 1, "queue verdict: the grid met every reason there is (a new one must join it)");
+
+        // What passes by itself is no hold, though the runner says "not now" to each of these.
+        const auto passes = [&](const SessionInfo& s, int64_t humanAt = 0) {
+            return DecideAdvance(s, kNow, humanAt, false).action == AdvanceAction::None && WhyQueueHolds(s, QueueGlanceOf(s.queue), false) == QueueHold::None;
+        };
+        auto settling = GlanceSession({ waits });
+        settling.stateChangedAtUnixMs = kNow - 1000;
+        auto justSent = GlancePrompt(PromptStatus::Sent, kNow - 500);
+        const auto pickup = GlanceSession({ justSent, waits });
+        justSent.echoed = true;
+        const auto spaced = GlanceSession({ justSent, waits });
+        auto delivering = GlanceSession({ waits });
+        delivering.deliveryPromptId = L"p0";
+        delivering.deliveryOpenedUnixMs = kNow - 10;
+        CHECK(passes(settling) && passes(pickup) && passes(spaced) && passes(delivering) && passes(GlanceSession({ waits }), kNow - 500),
+              "queue verdict: the settle, a prompt just sent, the spacing, a delivery in flight and the user's typing all pass by themselves");
+        auto idlePaused = GlanceSession({ GlancePrompt(PromptStatus::Sent, 5) });
+        idlePaused.autorunner.mode = AutorunnerMode::Off;
+        CHECK(WhyQueueHolds(idlePaused, QueueGlanceOf(idlePaused.queue), true) == QueueHold::None, "queue verdict: nothing waits, so nothing is held, whatever is paused");
+
+        // The words.
+        bool worded = true;
+        for (uint32_t v = 1; v <= static_cast<uint32_t>(QueueHold::Question); ++v)
+        {
+            const std::wstring words = QueueHoldWords(static_cast<QueueHold>(v), 100);
+            worded = worded && !words.empty() && words.back() != L'.'; // the tooltip ends the sentence
+        }
+        CHECK(worded && QueueHoldWords(QueueHold::None, 100).empty(), "queue words: every hold has its words, without the full stop");
+        CHECK(QueueHoldWords(QueueHold::Limit, 1) == L"the runner sent its limit of 1 prompt" && QueueHoldWords(QueueHold::Limit, 100) == L"the runner sent its limit of 100 prompts" &&
+                  QueueHoldWords(QueueHold::Interrupted, 100) == L"you pressed Esc; it goes on after your next message",
+              "queue words: the limit with its number, and what ends an interrupted runner's pause");
+        auto runs = GlanceSession({ waits });
+        runs.state = SessionState::Running;
+        CHECK(QueueGoesWords(runs, QueueGlanceOf(runs.queue)) == L"after the running turn" && QueueGoesWords(GlanceSession({ waits }), QueueGlanceOf({ waits })) == L"within a minute" &&
+                  QueueGoesWords(GlanceSession({ nexts[5] }), QueueGlanceOf({ nexts[5] })) == L"once the voice note is written out",
+              "queue words: when a queue that nothing holds goes on");
+    }
+
+    // --- one session's facts, its card's mark and the mark's tooltip ---
+    {
+        const auto go = GlanceSession({ waits, waits });
+        CHECK((SidePanelQueueFactsOf(go, false) == SidePanelQueueFacts{ 2, way }), "queue facts: two prompts that go by themselves are on their way");
+        CHECK((SidePanelQueueFactsOf(go, true) == SidePanelQueueFacts{ 2, hold }), "queue facts: Pause all puts them on hold, and is no pause of the session's own runner");
+        auto stopped = go;
+        stopped.autorunner.mode = AutorunnerMode::Off;
+        CHECK((SidePanelQueueFactsOf(stopped, false) == SidePanelQueueFacts{ 2, hold | pausedBit }), "queue facts: a paused runner - on hold, and Runner paused");
+        const auto afterFailure = [&] {
+            auto s = GlanceSession({ GlancePrompt(PromptStatus::Failed, 100, PromptOrigin::Autorun, L"first line\nand more"), GlancePrompt(PromptStatus::Pending, 0, PromptOrigin::Autorun, L"run the tests"),
+                                     GlancePrompt(PromptStatus::Pending, 0, PromptOrigin::Autorun, L"then push") });
+            s.autorunner.mode = AutorunnerMode::Off;
+            s.autorunner.undeliveredPausedMode = AutorunnerMode::Full;
+            return s;
+        }();
+        CHECK((SidePanelQueueFactsOf(afterFailure, false) == SidePanelQueueFacts{ 2, hold | failedBit | pausedBit }), "queue facts: a lost prompt with two behind it is in three statuses at once");
+        CHECK((SidePanelQueueFactsOf(GlanceSession({ GlancePrompt(PromptStatus::Sent, 5) }), false) == SidePanelQueueFacts{ 0, sentBit }), "queue facts: nothing left, the last queued prompt sent - All sent");
+        CHECK((SidePanelQueueFactsOf(GlanceSession({}), false) == SidePanelQueueFacts{} &&
+               SidePanelQueueFactsOf(GlanceSession({ GlancePrompt(PromptStatus::Sent, 5, PromptOrigin::Typed) }), false) == SidePanelQueueFacts{}),
+              "queue facts: a session nobody ever queued for is in no status");
+        SessionInfo codex = GlanceSession({});
+        codex.kind = AgentKind::Codex;
+        codex.autorunner.mode = AutorunnerMode::Off;
+        CHECK(SidePanelQueueFactsOf(codex, false).states == 0, "queue facts: a Codex session has no runner to be paused");
+        auto closed = go;
+        closed.live = false;
+        CHECK((SidePanelQueueFactsOf(closed, false) == SidePanelQueueFacts{ 2, hold } && SidePanelQueueFactsOf(closed, true) == SidePanelQueueFacts{ 2, hold }),
+              "queue facts: what waits in a closed session is on hold, whatever Pause all says");
+
+        // The mark.
+        CHECK(!SidePanelQueueMarkOf({}).Shown() && !SidePanelQueueMarkOf({ 0, sentBit | pausedBit }).Shown(), "queue mark: nothing waiting and nothing failed - no mark");
+        CHECK((SidePanelQueueMarkOf({ 3, hold | failedBit }) == SidePanelQueueMark{ true, 3, true } && SidePanelQueueMarkOf({ 1, way }) == SidePanelQueueMark{ false, 1, false }),
+              "queue mark: the failure, the number and its sign");
+        CHECK(SidePanelQueueMarkWords({ false, 1, false }) == L"1 prompt waits, on its way" && SidePanelQueueMarkWords({ false, 2, true }) == L"2 prompts wait, on hold" &&
+                  SidePanelQueueMarkWords({ true, 0, false }) == L"a prompt failed" && SidePanelQueueMarkWords({ true, 3, true }) == L"a prompt failed, 3 prompts wait, on hold" &&
+                  SidePanelQueueMarkWords({}).empty(),
+              "queue mark: its words for a screen reader (no ';', which parts a card's facts)");
+
+        // The tooltip: what failed, what waits and why, the prompts in order.
+        CHECK(SidePanelQueueTip(afterFailure, false) ==
+                  L"This prompt did not arrive, and nothing was sent after it:\nfirst line...\n\n2 prompts wait\n"
+                  L"On hold: a prompt did not reach Claude; it goes on once you switch the runner back to Auto.\n1. run the tests\n2. then push",
+              "queue tooltip: a failure and the queue behind it, with what ends the pause");
+        auto runs = GlanceSession({ GlancePrompt(PromptStatus::Pending, 0, PromptOrigin::Autorun, L"run the tests") });
+        runs.state = SessionState::Running;
+        CHECK(SidePanelQueueTip(runs, false) == L"1 prompt waits\nOn its way: after the running turn.\n1. run the tests", "queue tooltip: one prompt on its way");
+        CHECK(SidePanelQueueTip(GlanceSession({ GlancePrompt(PromptStatus::Sent, 5) }), true).empty(), "queue tooltip: none without a mark");
+        std::vector<QueuedPrompt> eleven(11, waits);
+        eleven[0].text = std::wstring(200, L'x');
+        eleven[1].text.clear();
+        eleven[1].remoteTranscribing = true;
+        eleven[1].label = L"voice note";
+        const std::wstring longTip = SidePanelQueueTip(GlanceSession(eleven), false);
+        CHECK(longTip.find(L"\n1. " + std::wstring(kSidePanelQueueTipChars, L'x') + L"...\n2. voice note\n3. do it") != std::wstring::npos &&
+                  longTip.find(L"\n8. do it\n\x2026 and 3 more") != std::wstring::npos && longTip.find(L"\n9.") == std::wstring::npos,
+              "queue tooltip: a long prompt cut, a voice note by its label, the first eight listed and the rest counted");
+    }
+
+    // --- the record's edits: the rows' clicks and their NOT ---
+    {
+        SidePanelFilters f;
+        CHECK(SidePanelToggleQueued(f, two) && f.queued == two && SidePanelFiltersActive(f) && SidePanelActiveFacets(f, false) == SidePanelFacetBit(SidePanelFacet::Queued),
+              "queue edits: a number is a pick, of the numbers' facet");
+        CHECK(SidePanelToggleQueued(f, some) && f.queued == some, "queue edits: a click on a half-picked Queued picks the rest");
+        CHECK(SidePanelToggleQueued(f, some) && f.queued == 0 && !SidePanelFiltersActive(f), "queue edits: and the next one drops them all");
+        f.queued = kSidePanelAllQueuedBits;
+        CHECK(SidePanelToggleQueued(f, some) && f.queued == zero, "queue edits: Queued's click never moves 0");
+        CHECK(SidePanelToggleNotQueued(f, some) && f.notQueued == some && f.queued == zero, "queue edits: NOT Queued leaves the queued sessions out, and 0 stays picked");
+        CHECK(SidePanelToggleQueued(f, one) && f.queued == (zero | one) && f.notQueued == (two | many), "queue edits: picking one number lifts that number's NOT alone");
+        CHECK(!SidePanelToggleQueued(f, 1u << 9) && !SidePanelToggleNotQueued(f, 0) && f.queued == (zero | one), "queue edits: a value no row owns changes nothing");
+        SidePanelFilters g;
+        CHECK(SidePanelToggleQueueState(g, hold) && SidePanelToggleQueueState(g, failedBit) && g.queueStates == (hold | failedBit) &&
+                  SidePanelActiveFacets(g, false) == SidePanelFacetBit(SidePanelFacet::QueueState),
+              "queue edits: statuses add up, in a facet of their own");
+        CHECK(SidePanelToggleNotQueueState(g, failedBit) && g.queueStates == hold && g.notQueueStates == failedBit && SidePanelFiltersHaveNot(g), "queue edits: a status is picked or left out, never both");
+        CHECK(SidePanelToggleQueueState(g, failedBit) && g.queueStates == (hold | failedBit) && g.notQueueStates == 0 && !SidePanelToggleQueueState(g, 1u << 9),
+              "queue edits: picking it again takes its NOT out; an unknown status changes nothing");
+        SidePanelFilters two2;
+        two2.queued = some;
+        two2.notQueueStates = failedBit;
+        CHECK(SidePanelFiltersStatusText(two2) == L"2 filters on", "queue edits: the two questions are two filters");
+    }
+
+    // --- what the two facets list ---
+    {
+        const auto lists = [&](const SidePanelFilters& f, uint32_t waiting, uint32_t states) { return SidePanelFilterMatcher{ f, kNow }.Matches(QueueFacts(waiting, states), true); };
+        SidePanelFilters exactlyTwo;
+        exactlyTwo.queued = two;
+        CHECK(lists(exactlyTwo, 2, hold) && !lists(exactlyTwo, 1, hold) && !lists(exactlyTwo, 3, hold) && !lists(exactlyTwo, 0, sentBit), "queue matcher: a number lists exactly the queues of that length");
+        SidePanelFilters queued;
+        queued.queued = some;
+        CHECK(lists(queued, 1, way) && lists(queued, 40, hold) && !lists(queued, 0, sentBit), "queue matcher: Queued lists every session with something waiting");
+        SidePanelFilters either;
+        either.queueStates = hold | failedBit;
+        CHECK(lists(either, 2, hold) && lists(either, 0, failedBit) && !lists(either, 2, way) && !lists(either, 0, 0), "queue matcher: two statuses widen the list; a session in none matches none");
+        SidePanelFilters both;
+        both.queued = two;
+        both.queueStates = hold;
+        CHECK(lists(both, 2, hold) && !lists(both, 2, way) && !lists(both, 1, hold), "queue matcher: a number and a status narrow together");
+        SidePanelFilters noFailed;
+        noFailed.notQueueStates = failedBit;
+        CHECK(!lists(noFailed, 2, hold | failedBit) && lists(noFailed, 2, hold) && lists(noFailed, 0, 0), "queue matcher: a status left out hides every session in it, whatever else it is in");
+        SidePanelFilters noQueued;
+        noQueued.notQueued = some;
+        CHECK(lists(noQueued, 0, sentBit) && !lists(noQueued, 1, way), "queue matcher: Queued left out keeps the sessions with nothing waiting");
+        auto paused = queued;
+        paused.paused = true;
+        auto chipOff = queued;
+        chipOff.offFacets = SidePanelFacetBit(SidePanelFacet::Queued);
+        CHECK(lists(paused, 0, 0) && lists(chipOff, 0, 0) && SidePanelFiltersActive(chipOff) && !SidePanelFiltersNarrow(chipOff) && SidePanelFiltersInEffect(chipOff).queued == 0,
+              "queue matcher: a paused row, or the chip switched off, narrows nothing");
+    }
+
+    // --- the funnel's counts: what a row's click would list ---
+    // The rule of TerminalPage::_SidePanelFilterCensus, held to the click itself: over every session a queue can make and every set of
+    // statuses left out, a row counts exactly the cards its click lists.
+    {
+        std::vector<SidePanelFilterFacts> sessions;
+        for (uint32_t waiting = 0; waiting <= 4; ++waiting)
+        {
+            for (uint32_t states = 0; states <= kSidePanelAllQueueStateBits; ++states)
+            {
+                sessions.push_back(QueueFacts(waiting, states));
+            }
+        }
+        const auto listedBy = [&](const SidePanelFilters& record) {
+            const SidePanelFilterMatcher m{ record, kNow };
+            return static_cast<size_t>(std::count_if(sessions.begin(), sessions.end(), [&](const SidePanelFilterFacts& s) { return m.Matches(s, true); }));
+        };
+        bool promised = true;
+        for (uint32_t notStates = 0; notStates <= kSidePanelAllQueueStateBits; ++notStates)
+        {
+            for (const uint32_t notQueued : { 0u, two, some })
+            {
+                SidePanelFilters record;
+                record.notQueueStates = notStates;
+                record.notQueued = notQueued;
+                const SidePanelFilterMatcher now{ record, kNow };
+                size_t numbers[4]{};
+                size_t statuses[5]{};
+                for (const auto& s : sessions)
+                {
+                    const uint32_t passed = now.Passed(s, true);
+                    for (size_t i = 0; i < 4; ++i)
+                    {
+                        numbers[i] += SidePanelPassesAllButMask(passed, SidePanelFacetPairBits(SidePanelFacet::Queued)) && SidePanelQueuedBit(s.queue.waiting) == kSidePanelQueuedChoices[i].bit ? 1u : 0u;
+                    }
+                    for (size_t i = 0; i < 5; ++i)
+                    {
+                        const uint32_t bit = kSidePanelQueueStateChoices[i].bit;
+                        statuses[i] += SidePanelPassesAllButMask(passed, SidePanelFacetPairBits(SidePanelFacet::QueueState)) && (s.queue.states & bit) != 0 && !now.OtherNotQueueStateHides(s, bit) ? 1u : 0u;
+                    }
+                }
+                for (size_t i = 0; i < 4; ++i)
+                {
+                    auto clicked = record;
+                    (void)SidePanelToggleQueued(clicked, kSidePanelQueuedChoices[i].bit);
+                    promised = promised && listedBy(clicked) == numbers[i];
+                }
+                auto queued = record;
+                (void)SidePanelToggleQueued(queued, some);
+                promised = promised && listedBy(queued) == numbers[1] + numbers[2] + numbers[3];
+                for (size_t i = 0; i < 5; ++i)
+                {
+                    auto clicked = record;
+                    (void)SidePanelToggleQueueState(clicked, kSidePanelQueueStateChoices[i].bit);
+                    promised = promised && listedBy(clicked) == statuses[i];
+                }
+            }
+        }
+        CHECK(promised, "queue counts: every row counts exactly what its click lists - its own NOT lifted, every other one standing");
+    }
+
+    // --- the chips: after the states, each NOT right after its pick ---
+    {
+        SidePanelFilters f;
+        f.states = SidePanelStateBit(SessionState::Idle);
+        f.queued = two | many;
+        f.notQueued = one;
+        f.queueStates = hold;
+        f.notQueueStates = failedBit;
+        f.tags = { L"wip" };
+        const auto chips = SidePanelFilterChips(f, L"");
+        std::vector<SidePanelChipKind> kinds;
+        std::vector<std::wstring> words;
+        for (const auto& chip : chips)
+        {
+            kinds.push_back(chip.kind);
+            words.push_back(SidePanelChipWords(chip));
+        }
+        CHECK((kinds == std::vector<SidePanelChipKind>{ SidePanelChipKind::State, SidePanelChipKind::Queued, SidePanelChipKind::NotQueued, SidePanelChipKind::QueueState, SidePanelChipKind::NotQueueState,
+                                                        SidePanelChipKind::Tag }),
+              "queue chips: they stand after the states' chip and before the tags'");
+        CHECK((words == std::vector<std::wstring>{ L"Idle", L"2 or more queued", L"not 1 queued", L"on hold", L"not failed prompt", L"wip" }), "queue chips: their words");
+        CHECK(chips[1].tip == L"Sessions with 2 or more prompts waiting in their Prompt Queue." && chips[2].tip == L"Leaves out the sessions with 1 prompt waiting in their Prompt Queue." &&
+                  chips[3].tip.rfind(L"Sessions whose next prompt waits until somebody acts", 0) == 0 && chips[4].tip == L"Leaves out the sessions whose last prompt did not arrive, with nothing sent since.",
+              "queue chips: their tooltips");
+        // The x drops one question's picks; a click switches that chip alone off and on; a pick resumes a paused row.
+        CHECK(SidePanelFiltersWithoutChip(f, chips[1]).queued == 0 && SidePanelFiltersWithoutChip(f, chips[1]).notQueued == one && SidePanelFiltersWithoutChip(f, chips[2]).notQueued == 0 &&
+                  SidePanelFiltersWithoutChip(f, chips[3]).queueStates == 0 && SidePanelFiltersWithoutChip(f, chips[4]).notQueueStates == 0 && SidePanelFiltersWithoutChip(f, chips[4]).queueStates == hold,
+              "queue chips: a chip's x takes its own picks and nothing else");
+        auto clicked = f;
+        bool textOff = false;
+        CHECK(SidePanelToggleChip(clicked, chips[4], false, textOff) && clicked.offFacets == SidePanelFacetBit(SidePanelFacet::NotQueueState) && SidePanelFilterChips(clicked, L"")[4].off &&
+                  !SidePanelFilterChips(clicked, L"")[3].off,
+              "queue chips: a click on one switches it off alone");
+        auto before = f;
+        before.paused = true;
+        before.offFacets = SidePanelFacetBit(SidePanelFacet::QueueState);
+        auto added = before;
+        (void)SidePanelToggleQueueState(added, way);
+        const auto resumed = SidePanelFiltersAfterPick(before, added);
+        CHECK(!resumed.paused && resumed.offFacets == 0 && resumed.queueStates == (hold | way), "queue chips: a status added resumes the row and switches its chip on");
+        auto dropped = before;
+        (void)SidePanelToggleQueued(dropped, two);
+        CHECK(SidePanelFiltersAfterPick(before, dropped).paused, "queue chips: a number dropped resumes nothing");
+    }
+
+    // --- the window record ---
+    {
+        SidePanelFilters f;
+        f.queued = zero | many;
+        f.queueStates = way | sentBit;
+        f.notQueued = two;
+        f.notQueueStates = pausedBit;
+        f.offFacets = SidePanelFacetBit(SidePanelFacet::Queued) | SidePanelFacetBit(SidePanelFacet::NotQueueState);
+        const auto o = SidePanelFiltersToJson(f);
+        CHECK(SidePanelFiltersFromJson(o) == f, "queue json: every pick and switch survives a save and a load");
+        // One list's tokens, joined: "0 3+".
+        const auto tokens = [&](const wchar_t* key) {
+            std::wstring joined;
+            if (const auto* list = o.Find(key))
+            {
+                for (const auto& item : list->arr)
+                {
+                    joined += (joined.empty() ? L"" : L" ") + item.str;
+                }
+            }
+            return joined;
+        };
+        CHECK(tokens(L"queued") == L"0 3+" && tokens(L"queue") == L"way sent" && tokens(L"notQueued") == L"2" && tokens(L"notQueue") == L"paused" && tokens(L"queueOff") == L"queued notQueue",
+              "queue json: five keys of its own, as words");
+        CHECK(!o.Find(L"off") && !o.Find(L"notOff") && !o.Find(L"states"), "queue json: nothing of it in the lists an older build writes again from the words it knows");
+        SidePanelFilters other;
+        other.draft = true;
+        const auto plain = SidePanelFiltersToJson(other);
+        CHECK(!plain.Find(L"queued") && !plain.Find(L"queue") && !plain.Find(L"notQueued") && !plain.Find(L"notQueue") && !plain.Find(L"queueOff"), "queue json: a record without it is written as before");
+        bool every = true;
+        for (uint32_t picked = 0; picked <= kSidePanelAllQueueStateBits; ++picked)
+        {
+            for (uint32_t left = 0; left <= kSidePanelAllQueueStateBits; ++left)
+            {
+                SidePanelFilters r;
+                r.queueStates = picked;
+                r.notQueueStates = left;
+                r.queued = picked & kSidePanelAllQueuedBits;
+                r.notQueued = left & kSidePanelAllQueuedBits;
+                every = every && SidePanelFiltersFromJson(SidePanelFiltersToJson(r)) == NormalizeSidePanelFilters(r);
+            }
+        }
+        CHECK(every, "queue json: every set of statuses and numbers, picked and left out, round-trips");
+        const auto parse = [](std::wstring_view text) {
+            auto v = json::Parse(text);
+            return v ? *v : json::Value{};
+        };
+        const auto odd = SidePanelFiltersFromJson(parse(L"{\"queued\":\"2\",\"queue\":[1,\"hold\",\"telepathy\"],\"notQueued\":[],\"notQueue\":{\"a\":1},\"queueOff\":[\"queue\",\"bogus\",\"notQueued\"]}"));
+        CHECK(odd.queued == 0 && odd.queueStates == hold && odd.notQueued == 0 && odd.notQueueStates == 0 && odd.offFacets == SidePanelFacetBit(SidePanelFacet::QueueState),
+              "queue json: wrong types read as nothing picked, an unknown word is skipped, a switch without a pick goes");
+        const auto both = SidePanelFiltersFromJson(parse(L"{\"queued\":[\"1\",\"2\"],\"notQueued\":[\"2\",\"3+\"],\"queue\":[\"hold\"],\"notQueue\":[\"hold\",\"way\"]}"));
+        CHECK(both.queued == (one | two) && both.notQueued == many && both.queueStates == hold && both.notQueueStates == way, "queue json: a hand-edited record with both keeps the pick");
+        SidePanelFilters stray;
+        stray.queued = 1u << 9;
+        stray.notQueueStates = 1u << 9;
+        CHECK(!SidePanelFiltersActive(NormalizeSidePanelFilters(stray)), "queue json: a bit no row owns never stays in a record");
+        WindowRecord record;
+        record.windowId = L"w";
+        record.sidePanelFilters.notQueued = some;
+        CHECK(DeserializeWindowRecord(SerializeWindowRecord(record)).sidePanelFilters == record.sidePanelFilters, "queue record: 'not queued' alone is saved with its window and comes back");
+    }
+
+    // --- a card's (and a tab's) Filter menu: the Queue line and its Leave out twin ---
+    {
+        SidePanelCardPick line;
+        line.kind = SidePanelCardPickKind::QueueState;
+        line.stateBit = hold;
+        CHECK(SidePanelCardPickFacetOf(line) == SidePanelFacet::QueueState && SidePanelFiltersForCardPick(line).queueStates == hold && SidePanelFiltersForCardPick(line).states == 0,
+              "queue menu: 'Queue: on hold' picks that status, and never a session state of the same bit");
+        SidePanelFilters f;
+        f.queueStates = failedBit;
+        f.queued = two;
+        f.states = SidePanelStateBit(SessionState::Idle);
+        CHECK(SidePanelApplyCardPick(f, line) == SidePanelCardPickOutcome::Added && f.queueStates == (failedBit | hold) && f.queued == two && f.states == SidePanelStateBit(SessionState::Idle),
+              "queue menu: a pick joins the filter, everything else stays");
+        CHECK(SidePanelCardPickApplies(f, line) && SidePanelApplyCardPick(f, line) == SidePanelCardPickOutcome::Removed && f.queueStates == failedBit, "queue menu: a checked line takes its own pick out");
+        (void)SidePanelApplyCardPick(f, line);
+        f.offFacets = SidePanelFacetBit(SidePanelFacet::QueueState);
+        CHECK(!SidePanelCardPickApplies(f, line) && SidePanelApplyCardPick(f, line) == SidePanelCardPickOutcome::SwitchedOn && f.offFacets == 0, "queue menu: a dimmed pick is switched on");
+        auto leaveOut = line;
+        leaveOut.negated = true;
+        CHECK(SidePanelCardPickFacetOf(leaveOut) == SidePanelFacet::NotQueueState && SidePanelApplyCardPick(f, leaveOut) == SidePanelCardPickOutcome::Added && f.notQueueStates == hold && f.queueStates == failedBit,
+              "queue menu: 'Not on hold' leaves it out and takes its pick out");
+        CHECK(SidePanelCardPickApplies(f, leaveOut) && SidePanelApplyCardPick(f, leaveOut) == SidePanelCardPickOutcome::Removed && f.notQueueStates == 0, "queue menu: and brings it back");
+        SidePanelCardPick nothing;
+        nothing.kind = SidePanelCardPickKind::QueueState;
+        CHECK(SidePanelApplyCardPick(f, nothing) == SidePanelCardPickOutcome::Nothing, "queue menu: a line without a status changes nothing");
+    }
+
+    // --- a closed session's queue is judged like an open one's ---
+    {
+        auto row = HistoryRow(L"r1", L"t", L"K:\\a", kNow);
+        CHECK(SidePanelHistoryFactsOf(row, false, false).queue == SidePanelQueueFacts{}, "queue closed: a session that was never a tab here has nothing queued");
+        row.queue.waiting = 2;
+        row.queue.states = hold;
+        const auto facts = SidePanelHistoryFactsOf(row, false, false);
+        SidePanelFilters queued;
+        queued.queued = some;
+        queued.states = SidePanelStateBit(SessionState::Running) | kSidePanelClosedStateBit;
+        const auto query = SidePanelHistoryQueryFilters(queued);
+        CHECK(facts.queue == row.queue && SidePanelFilterMatcher(queued, kNow).Matches(facts, true) && query.queued == some && query.states == 0,
+              "queue closed: its facts are the row's, and the closed list's query asks for By Queue but not By State");
     }
 }
 

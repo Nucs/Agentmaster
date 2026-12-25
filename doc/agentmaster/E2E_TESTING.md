@@ -652,6 +652,15 @@ differs from the plan above, and why:
   `am.side.filter.state.closed` ("Closed tabs"; its ⊘ `.not`), the same row as the closed circle's; with it checked while
   the header's Closed is off, the list's last line `am.side.history.footer` reads "No closed tabs: Closed is off in the
   header".
+  BY QUEUE (SIDE_PANEL.md §2l "By Queue", 2026-12-25, NOT BUILT): the funnel's section `am.side.filter.section.queue`, under By
+  State; its rows `am.side.filter.queued` ("Queued": ItemStatus "checked" with all three of its numbers picked, "partly checked" with
+  some), `am.side.filter.queued.<0|1|2|3+>` (named "2 queued"; the row itself reads "2") and
+  `am.side.filter.queue.<hold|way|failed|sent|paused>`, each with its ⊘ `.not`; the chips
+  `am.side.chip.<queued|queue|notQueued|notQueue>`; the stats line's last circle `am.side.stats.queued` ("Queued, N sessions"; absent
+  while nothing waits; ⚠ a queued session is counted in its state's circle as well, so leave it out of a sum); a card's / tab's Filter
+  menu line `<stem>.queue` and its Leave out twin `<stem>.not.queue`; the mark at the right end of a card's folder line
+  `am.side.queue.<key>` (named "Queue: 2 prompts wait, on hold"; absent on a card with nothing waiting and no failed prompt), which
+  the card's ItemStatus says too ("queue: 2 prompts wait, on hold").
   THE HEADER IN PICTURES (SIDE_PANEL.md §2w, 2026-12-25, NOT BUILT): every button of the side panel's header is a drawing with no
   text, found by its id or its name (`am.side.sum` keeps the name "Sum"). New: `am.side.search` ("Search box": a click hides the
   filter box, the stats line and the chips, which then leave the tree, and brings them back; ItemStatus `shown`, `hidden`, or

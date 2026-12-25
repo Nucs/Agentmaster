@@ -200,7 +200,8 @@ namespace Agentmaster
         // comes back EMPTY. For a reader that never looks at the queue (the cache-warm and inferred-color
         // sweeps), it skips the most expensive part of the copy.
         // ⚠ An empty queue here means "not copied", never "nothing queued": a caller that reads the queue, or
-        // anything derived from it (a pending count, the next prompt), must use Get.
+        // anything derived from it (a pending count, the next prompt), must use Get. How MANY wait and how the queue
+        // goes it carries all the same (SessionInfo::queueGlance: read it through QueueGlanceFor, QueueGlance.h).
         //   id      — the session id.
         //   returns — the record minus its queue, or nullopt for an unknown id.
         //   throws  — std::bad_alloc on allocation failure; the stored record is left intact.
@@ -215,7 +216,8 @@ namespace Agentmaster
         // copied the transcript texts, which can be kilobytes per session. Unlike the card snapshot, it answers an
         // archived record too, as Get does.
         // ⚠ An empty queue or an empty one of the three texts here means "not copied", never "nothing there": a caller
-        // that reads any of the four, or anything derived from them (a pending count, the last reply), must use Get.
+        // that reads any of the four, or anything derived from them (the next prompt, the last reply), must use Get. The
+        // queue's numbers are in SessionInfo::queueGlance (QueueGlanceFor).
         //   id      — the session id.
         //   returns — the lean record, or nullopt for an unknown id.
         //   throws  — std::bad_alloc on allocation failure; the stored record is left intact (the parked members
@@ -304,7 +306,9 @@ namespace Agentmaster
 
         // The side panel's card-list snapshot (SIDE_PANEL.md §2c): the LIVE sessions (the SnapshotLive set and
         // order), each copied WITHOUT the parts a card never shows:
-        //   - `queue` comes back EMPTY (not copied) — a card shows no queue count.
+        //   - `queue` comes back EMPTY (not copied) — a card shows how many prompts wait, never their words. Those numbers are
+        //     in queueGlance (SIDE_PANEL.md §2l "By Queue"; read it through QueueGlanceFor), worked out once per write of a
+        //     record: a list of a thousand sessions reads them twice a second and must not walk a thousand queues for it.
         //   - lastAssistantText, recap and pendingPasteRefs come back EMPTY — the transcript texts can be
         //     kilobytes per session, and a card shows none of them.
         //   - pendingInput IS copied: a card shows the unsent-draft dots when it is non-empty.
@@ -912,14 +916,20 @@ namespace Agentmaster
                 return _info;
             }
 
-            // The record, for a write: drops the cached lean copies first (a reader still holding one keeps its own
-            // reference; the next per-pass read copies the record again). Never throws.
+            // The record, for a write: drops the cached lean copies and the queue's glance first (a reader still holding a
+            // copy keeps its own reference; the next per-pass read copies the record again). Never throws.
             SessionInfo& Mut() noexcept
             {
                 _scanCopy.reset();
                 _cardsCopy.reset();
+                _glance.reset();
                 return _info;
             }
+
+            // The record's queue at a glance (QueueGlanceOf, QueueGlance.h): worked out at the first card copy after a write
+            // and kept until the next one, so the lists' copies never walk a queue nobody touched. Under _mtx; the reference
+            // is good until the next Mut(). Never throws.
+            const QueueGlance& Glance() const noexcept;
 
             // The cached SnapshotLiveForScan-shaped copy, or null when none was made since the last write. Under _mtx.
             mutable std::shared_ptr<const SessionInfo> _scanCopy;
@@ -928,6 +938,8 @@ namespace Agentmaster
 
         private:
             SessionInfo _info;
+            // Glance()'s answer, empty until it is asked for after a write. Under _mtx.
+            mutable std::optional<QueueGlance> _glance;
         };
 
         mutable std::mutex _mtx;

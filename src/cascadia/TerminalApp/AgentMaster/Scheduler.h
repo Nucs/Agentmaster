@@ -271,6 +271,9 @@ namespace Agentmaster
                s.state != SessionState::Error && s.state != SessionState::Done;
     }
 
+    // ⚠ TWIN: WhyQueueHolds (QueueGlance.h, SIDE_PANEL.md §2l "By Queue") reads these gates, in this order, to tell the user whether a
+    // waiting queue goes by itself or stands still, and why. A gate added, dropped or moved here changes there too, or the side
+    // panel says "on its way" about a queue nobody sends; TestSidePanelQueue compares the two over a grid of sessions.
     inline AdvancePlan DecideAdvance(const SessionInfo& s,
                                      int64_t nowUnixMs,
                                      int64_t lastHumanInputUnixMs,

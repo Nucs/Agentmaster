@@ -619,6 +619,29 @@ namespace Agentmaster
     // status). Its `text` stays empty: this label is never typed into a session.
     inline constexpr std::wstring_view kTranscribingPromptLabel = L"\U0001F3A4 voice note (transcribing\x2026)";
 
+    // Agentmaster (SIDE_PANEL.md §2l "By Queue"): a session's Prompt Queue AT A GLANCE — what a list of a thousand sessions has to
+    // know of each queue, in a few numbers and flags: how many prompts wait, what kind of prompt goes next, how the last one
+    // fared. WHY: the queue holds every message of the session with its whole text (up to kMaxQueueHistoryEntries of them), so a
+    // list that copied or walked it for each session at each refresh would move thousands of prompts to show one number. The
+    // registry works it out once per write of the record (QueueGlanceOf, QueueGlance.h) and hands it out in place of the queue
+    // (SessionInfo::queueGlance).
+    // Plain values, no text: whoever shows the prompts themselves asks the registry for the whole record.
+    struct QueueGlance
+    {
+        uint32_t waiting{ 0 }; // the prompts that wait to be sent (Pending, and a legacy Held one)
+        // The prompt that goes next — the first waiting one in queue order. All false while nothing waits.
+        bool nextFromPhone{ false }; // it has the phone's pass (IsFreshRemotePrompt): neither the runner's pauses nor its budget hold it
+        bool nextSendNowOnly{ false }; // its gate is Manual: only Send now sends it
+        bool nextAnswersQuestion{ false }; // it goes out even while the session's last message asks something
+        bool nextTranscribing{ false }; // a voice note whose words are not in yet: it goes by itself once they are
+        // How the last one fared.
+        bool lastFailed{ false }; // the LAST message that went to the session is a queued prompt that did not arrive; anything sent or typed after it clears this
+        bool lastSent{ false }; // the last QUEUED prompt that went out was sent; false when none ever went out, or when it failed
+
+        // Field by field: a card is drawn again only when its queue's look changed.
+        bool operator==(const QueueGlance&) const = default;
+    };
+
     // Agentmaster (bounded queue history): the queue records EVERY message a session received
     // (PromptOrigin — Typed captures ride alongside Autorun prompts, by design), so on a long-lived
     // busy session it grew WITHOUT BOUND: each UserPromptSubmit / reconciler back-fill appended a
@@ -2406,6 +2429,13 @@ namespace Agentmaster
         std::wstring currentModel;
 
         std::vector<QueuedPrompt> queue; // the Auto Testing
+        // Agentmaster (SIDE_PANEL.md §2l "By Queue"): the queue at a glance, filled ONLY in the copies that leave `queue` out
+        // (SessionRegistry's GetWithoutQueue and its card copies: GetForCards, SnapshotLiveForCards, SharedLiveForCards,
+        // SnapshotArchivedForCards), so a card says "2 wait" without anybody copying two hundred prompts for it.
+        // ⚠ EMPTY in the registry's own record and in a full copy, whose queue says it all: read a glance through QueueGlanceFor
+        // (QueueGlance.h), never from this member, or a full copy with three prompts waiting reads as nothing queued.
+        // TRANSIENT: Persistence.cpp must not write it (it follows from the queue).
+        QueueGlance queueGlance;
         AutorunnerState autorunner{};
     };
 
@@ -2984,7 +3014,7 @@ namespace Agentmaster
     };
 
     // Agentmaster (SIDE_PANEL.md §2l "The sections remember"): the default of AppSettings::sidePanelFilterSections — Active within
-    // open, By State and By Tag folded (the user's request of 2026-12-04, "make Active within expanded by default"). The value is
+    // open, By State, By Queue and By Tag folded (the user's request of 2026-12-04, "make Active within expanded by default"). The value is
     // SidePanelFilters.h's SidePanelFacetBit(SidePanelFacet::Active), spelled as a number here because this header cannot
     // include that one (it includes this); SidePanelFilters.h static_asserts the two are equal, so a renumbered facet enum fails
     // the build instead of opening another section. Only the in-memory mask uses the number: settings.json stores tokens.
@@ -3796,13 +3826,14 @@ namespace Agentmaster
         // Agentmaster (SIDE_PANEL.md §2l "The sections remember"; the user's request of 2026-12-04, "make the expandable items in
         // the sidemenu's filter remember their collapsed/expanded state across all windows so if i open active it stays open for
         // all windows", and "make Active within expanded by default"): which SECTIONS of the funnel's filter panel are expanded —
-        // By State, By Tag, Active within. ONE state for every window and every start: a mask of SidePanelFilters.h's facet bits
-        // (SidePanelFacetBit of State / Tag / Active; every other bit is dropped on the way in and never stored). Written only by
+        // By State, By Queue, By Tag, Active within. ONE state for every window and every start: a mask of SidePanelFilters.h's facet
+        // bits (SidePanelFacetBit of State / Queued / Tag / Active; every other bit is dropped on the way in and never stored). Written only by
         // a section header's click (TerminalPage::_SidePanelToggleFilterSection), a freshest-disk read-modify-write of this ONE
         // field, then BROADCAST, so every window's panel opens as the user last left one; read at every open of a panel. Written
-        // OUTSIDE the cog form, so BOTH cog-Save preserve blocks restore it from disk. Stored as the sections' TOKENS ("state tag
-        // active", SidePanelFilterSectionTokens), never the number, so a renumbered facet keeps a saved choice; an unknown token
-        // is skipped. ⚠ The default (Active within open) reaches only a settings.json that LACKS the key — AppSettingsFromJson's
+        // OUTSIDE the cog form, so BOTH cog-Save preserve blocks restore it from disk. Stored as the sections' TOKENS ("state queue
+        // tag active", SidePanelFilterSectionTokens), never the number, so a renumbered facet keeps a saved choice; an unknown token
+        // is skipped (so a build from before By Queue folds that section at its next save: a fold, nothing the list depends on).
+        // ⚠ The default (Active within open) reaches only a settings.json that LACKS the key — AppSettingsFromJson's
         // absent-key fallback is the same kDefaultSidePanelFilterSections; a stored "" is the user's "every section folded" and
         // always wins.
         uint32_t sidePanelFilterSections{ kDefaultSidePanelFilterSections };
@@ -4806,6 +4837,18 @@ namespace Agentmaster
         // fork made later joins them and a restart needs nothing but these ids. Set from a card's (or a tab's) right-click
         // menu alone, like `branches`; several since 2026-11-28, like `branches` (saved as "forkFamilyOf" + "forkFamiliesOf").
         std::vector<std::wstring> forkFamiliesOf;
+        // By Queue (SIDE_PANEL.md §2l "By Queue"; the user's request of 2026-12-25, "I want filters about queue"; their picks the
+        // same day, from live mockups: a section of its own, "A line per number"): TWO filters in the one section, each with its
+        // chip, its switch and its ⊘ — picks inside each widen it (OR), the two narrow together (AND), so "on hold" + "2" lists the
+        // sessions with two prompts waiting that nobody sends.
+        // `queued` = HOW MANY prompts wait: SidePanelQueuedChoice bits (SidePanelQueue.h: 0 · 1 · 2 · 3 or more); a session is in
+        // exactly one. The panel's Queued row is the last three at once. 0 = no constraint.
+        // `queueStates` = HOW IT GOES: SidePanelQueueStateChoice bits (on hold · on its way · failed prompt · all sent · runner
+        // paused); a session can be in several (a failed prompt with others on hold behind it), or in none. 0 = no constraint.
+        // Saved under keys of their own ("queued", "queue"), their chips' switches in "queueOff": never as words in the older
+        // lists, which an older build writes again from the words it knows (SidePanelFiltersToJson).
+        uint32_t queued{ 0 };
+        uint32_t queueStates{ 0 };
         // ===== NOT: the picks that LEAVE sessions OUT (SIDE_PANEL.md §2l "NOT: leave out") ==================================
         // The user's request of 2026-12-05: "Suggest me via questions html tool how should we filter with a NOT, so we can NOT
         // active somehow". Their picks the same day (design-ask with live mockups): "⊘ beside each row" — every pick row of
@@ -4837,10 +4880,12 @@ namespace Agentmaster
         // ⊘ Fork family (a card's / tab's menu alone): the ids of the sessions whose fork families are hidden — the ANCHORS,
         // never the members, like `forkFamiliesOf`; the members are worked out again at every list update.
         std::vector<std::wstring> notForkFamiliesOf;
+        uint32_t notQueued{ 0 }; // ⊘ By Queue's numbers: the same bits as `queued`; hides the sessions with that many prompts waiting (⊘ Queued = all but 0: only sessions with nothing queued stay). Saved as "notQueued"
+        uint32_t notQueueStates{ 0 }; // ⊘ By Queue's statuses: the same bits as `queueStates`; hides the sessions in ANY of them, whatever else they are in. Saved as "notQueue"
         // The chips SWITCHED OFF one by one (a click on a chip — the user's "clicking each filter item with x toggle it",
         // 2026-11-12): SidePanelFacetBit bits (SidePanelFilters.h) of State, Tag, Draft, Unread, Pinned, Favorite, Active,
-        // Branch and ForkFamily, and of their NOT twins but NotFolder (kSidePanelOffFacetBits). A facet whose bit is set
-        // keeps its picks and its chip, dimmed, and constrains nothing.
+        // Branch, ForkFamily, Queued and QueueState, and of their NOT twins but NotFolder (kSidePanelOffFacetBits). A facet whose
+        // bit is set keeps its picks and its chip, dimmed, and constrains nothing.
         // By Folder and its NOT have a chip per folder (SidePanelFolderFilter::off); the typed text's switch is the panel's
         // own (TerminalPage::_sidePanelFilterTextOff: the text is not part of this record). Normalizing clears the bit of a
         // facet that holds no pick, so a pick made later in that facet starts on.

@@ -372,6 +372,13 @@ void TestSidePanelHistory();
 // unpicked circle counting what a click adds), which circles show and their rings and dimming (applied, paused, chip off),
 // the closed circle, the count's words and tooltip, and every circle's tooltip, name and status (tests_sidepanel.cpp)
 void TestSidePanelStats();
+// SidePanelQueue.h + QueueGlance.h (SIDE_PANEL.md §2l "By Queue"): the funnel's filters about the PROMPT QUEUE — the user's request
+// of 2026-12-25, "I want filters about queue", and their picks from live mockups (a section of its own, a line per number, five
+// statuses, a mark and a number on the card, a circle on the counts line, a line in the right-click menus): the numbers and
+// statuses with their stored words; a queue at a glance and the registry's copies that carry it; ON HOLD or ON ITS WAY held to the
+// scheduler's own DecideAdvance over a grid of sessions, reason by reason; the card's mark, its words and tooltip; and the two
+// facets as filters — edits, matcher, counts, chips, record, menu lines, closed sessions (tests_sidepanel.cpp)
+void TestSidePanelQueue();
 // SidePanelHeader.h (SIDE_PANEL.md §2w): the side panel's HEADER LINE — the user's requests of 2026-12-25 ("make the search bar on
 // the sidemenu can be hidden via a search icon", pictures on the buttons, "add the < > buttons to the sidemenu", "toggleable
 // visibility from menu … which persists across all windows"): the strip's items and their stored words (unknown words hide

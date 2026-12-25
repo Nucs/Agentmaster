@@ -269,7 +269,9 @@ AI_TITLES.md §13; no test written yet) · the side panel's header is a line of 
 counts and the chips, so only the cards remain, while what they filter keeps filtering (SP-23); Closed steps on from open sessions
 to open and closed, then to only closed ones (SP-24); a strip in the ⋯ menu shows or hides each button in every window, and ‹ ›
 stand by the terminal, going to the tab you were at or, by a setting they share with the tab row's pair, to the tab on the left or
-right (SP-25; SIDE_PANEL.md §2w, TAB_TRAIL.md *What a click on ‹ › does*).
+right (SP-25; SIDE_PANEL.md §2w, TAB_TRAIL.md *What a click on ‹ › does*) · a side-panel card says how many prompts wait in its
+session's queue and whether they go by themselves or stand still, and that the last one failed; the funnel's By Queue section, a ⏳
+circle on the counts line and the right-click menus filter by it (SP-26; SIDE_PANEL.md §2l *By Queue*; no test written yet).
 
 **The regression base** — older behaviors the recent releases build on, covered because every new feature leans on
 them: the /handover family (HND-01, HND-03, HND-04, HND-05, HND-07, HND-08), the Sessions browser (SES-01, SES-02,

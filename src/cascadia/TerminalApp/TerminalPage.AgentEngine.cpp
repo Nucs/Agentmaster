@@ -3679,9 +3679,10 @@ namespace winrt::TerminalApp::implementation
     }
 
     // Agentmaster (the GLOBAL PAUSE — DELIVERY.md §17): repaint everything THIS window shows of the shared
-    // scheduler's current pause state: its "Pause / Resume Prompt Queue Runner" toolbar button, and the
+    // scheduler's current pause state: its "Pause / Resume Prompt Queue Runner" toolbar button, the
     // mode button of every per-tab badge, which reads "<current> (Off globally)" while the pause is on
-    // (AgentTabOverlay::SetGlobalPauseShown). Called on this window's UI thread by the global-pause
+    // (AgentTabOverlay::SetGlobalPauseShown), and the side panel's cards, whose waiting prompts it puts
+    // on hold (SIDE_PANEL.md §2l "By Queue"). Called on this window's UI thread by the global-pause
     // listener's hop (engine init), for a change made in ANY window.
     // The state is RE-READ here, never passed in: the listener runs on the clicking thread and its hops
     // can reach this thread in any order, so a carried value could leave the button and the badges on
@@ -3734,6 +3735,17 @@ namespace winrt::TerminalApp::implementation
                 {
                     ::Agentmaster::AgentLogCaughtException(L"_ApplyGlobalPauseShown (tab badge)");
                 }
+            }
+            // The side panel (SIDE_PANEL.md §2l "By Queue"): Pause all puts every waiting prompt but the phone's on hold, which moves
+            // the cards' queue marks and what By Queue lists, and no session changed to say so. The throttled update; a panel nobody
+            // sees only notes that it is owed.
+            try
+            {
+                _SidePanelScheduleRebuild(/*force*/ false);
+            }
+            catch (...)
+            {
+                ::Agentmaster::AgentLogCaughtException(L"_ApplyGlobalPauseShown (side panel)"); // the marks follow at the panel's next update
             }
         }
         catch (...)

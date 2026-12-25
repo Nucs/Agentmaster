@@ -157,7 +157,8 @@ model's answer and its list of sessions instead of the session cards; the summar
 ## 2. TOP — the session cards (the Triage-Board integration, vertical)
 
 - **Data**: `SessionRegistry::SnapshotLiveForCards()` (both kinds — the live sessions without their
-  prompt queues and transcript texts, which no card shows; the unsent draft stays, for the dots),
+  prompt queues and transcript texts, which no card shows; the unsent draft stays, for the dots, and the
+  queue's numbers, for its mark: §2l *By Queue*),
   narrowed by the **card scope**:
   **LOCAL by default — only the sessions whose tab is hosted in THIS window**
   (`TerminalPage::_HostedSessionIds()`, the live `_claudeTabs` set — the SAME predicate the
@@ -247,7 +248,8 @@ model's answer and its list of sessions instead of the session cards; the summar
   (§2b), a **pushpin** at the band's right end while the card is pinned to the top (§2j), the **tab strip's status icon** (§2g — the state dot with the tab's unsent-draft 3 dots,
   red flash ring and cache-warm spark crown) + `StateLabel` in the shared `AgentStatusColors` palette, a
   teal `codex` pill, the timing line, and a dim
-  `leaf / branch` line.
+  `leaf / branch` line with the Prompt Queue's mark at its right end while prompts wait or the last one failed
+  (§2l *By Queue*, 2026-12-25, NOT BUILT yet).
 - **The timing line** (2026-10-05) reads `created 4d1h, active 2m4s ago` — the same text as the
   Triage Board's cards and the Explorer tree's rows, from one pure formatter
   (`AgentMaster/SessionTimingText.h`, `FormatSessionTimingLine`, harness-tested):
@@ -1952,7 +1954,7 @@ same, in the window that hosts the card's tab.
     strip of the window they were used in.
   - No `[exc] _SidePanelLaunchNextToTab` line in hooks.log.
 
-### 2l. The filters — the funnel, its panel, By Folder and the chips row (2026-11-08; in dev 0.0.1.44 and production 0.8.0.12) — By Folder's hover submenu (2026-11-10, NOT BUILT yet) — Pause filter, Resume filter and a chip's click (2026-11-12, NOT BUILT yet) — the card's Filter menu (2026-11-12, NOT BUILT yet) — the Folder line's own click and the tab menu's Filter (2026-11-14, NOT BUILT yet) — a pick from a card's or a tab's Filter menu ADDS to the filter (2026-11-28, NOT BUILT yet) — NOT: leave out, a ⊘ beside each row (2026-12-05, NOT BUILT yet) — Closed tabs, By State's seventh row (2026-12-24, NOT BUILT yet)
+### 2l. The filters — the funnel, its panel, By Folder and the chips row (2026-11-08; in dev 0.0.1.44 and production 0.8.0.12) — By Folder's hover submenu (2026-11-10, NOT BUILT yet) — Pause filter, Resume filter and a chip's click (2026-11-12, NOT BUILT yet) — the card's Filter menu (2026-11-12, NOT BUILT yet) — the Folder line's own click and the tab menu's Filter (2026-11-14, NOT BUILT yet) — a pick from a card's or a tab's Filter menu ADDS to the filter (2026-11-28, NOT BUILT yet) — NOT: leave out, a ⊘ beside each row (2026-12-05, NOT BUILT yet) — Closed tabs, By State's seventh row (2026-12-24, NOT BUILT yet) — By Queue, a section about the Prompt Queue (2026-12-25, NOT BUILT yet)
 
 The user's request: "In sidemenu, we need to introduce ability to filter, Filter by folder and even have like the +, but a
 button for FILTER and in it have menu appear on click and then By Folder -> <the picker of +>. The row below the filter with
@@ -1982,6 +1984,7 @@ both lines under it while the filters keep filtering):
       │      ✓  ● Running          2 │
       │      ✓  ● Waiting for you  3 │
       │         ● Needs approval   1 │   (and Error · Idle · Done, then ◐ Closed tabs: its own section below)
+      │ ›  ⏳ By Queue                │   ← how many prompts wait, how the queue goes (*By Queue* below)
       │ ›  🏷 By Tag                  │
       │ ›  ⏱ Active within      1 h  │
       │ ──────────────────────────── │
@@ -2032,7 +2035,8 @@ both lines under it while the filters keep filtering):
   the one field, then a broadcast of the struct just read), so every other window's panel opens the same way at its next
   open — a panel already open in another window keeps its rows until it reopens. Every fill reads the window's
   `_appSettings` (`_SidePanelFillFilterPanel`, `_SidePanelRefreshFilterPanel`); both cog-Save preserve blocks restore the
-  field from disk (the cog never edits it). Logs `[nav] sidepanel filter section <token> -> open|folded`. Tests:
+  field from disk (the cog never edits it). By Queue is a fourth section since 2026-12-25 (its token `queue`, between `state` and
+  `tag`; folded by default). Logs `[nav] sidepanel filter section <token> -> open|folded`. Tests:
   `TestSidePanelFilters` (the toggle, the tokens both ways, every mask's round trip) and `TestAppSettings` (both default
   paths, a stored `""`, a damaged value, the stored form).
 - **The counts** beside each row are faceted (`_SidePanelFilterCensus`): how many sessions of the panel's scope (LOCAL /
@@ -3010,6 +3014,129 @@ scale): the half dot's center is the state dots' in the row, and level with the 
 - Restart: the pick is back; `windows/<id>.json` holds `"closed": true`, and no `"states"` when it is the only pick.
 - hooks.log: `sidepanel filter state -> …`, `stats state`, `stats not state`; no `[exc]`.
 
+#### By Queue — how many prompts wait, how the queue goes, and the card's mark (2026-12-25, NOT BUILT yet)
+
+The user's request of 2026-12-25: *"I want filters about queue, suggest via html questions"*. Their answers the same day to five
+questions, asked with working mockups:
+
+| Question | Their answer | The others offered |
+|---|---|---|
+| Which filters (several could be picked) | **Queued · On hold · On its way · Failed prompt · All sent · Runner paused**, and in their own words *"Add 0/1/2 queued items ... sub to Queued i guess"* | From Telegram |
+| How 0, 1, 2 … look under Queued | **A line per number**: 0 · 1 · 2 · 3 or more | four small buttons in one line · a line for each number in use |
+| Where they sit in the funnel | **A By Queue section**, right under By State | a line each beside the flags · a submenu like By Folder's |
+| What a card shows about its queue | **A mark and a number**, at the end of its folder line | the next prompt's words · nothing, as before |
+| Where else | **Counts line + right-click menus** | the counts line alone · nowhere |
+
+```
+ ⌄ ⏳ By Queue           1 on, 1 not      ┌─ card ─────────────────────────────┐
+ ✓   ⏳ Queued                 8   ⊘      │ Fix the login                      │
+         0                 1358   ⊘      │ ● waiting for you   created 4d1h … │
+ ✓       1                    5   ⊘      │ app / main            ✕ failed ⏸ 3 │  ← ✕ failed (red) · ⏸ N on hold (amber)
+ ✓       2                    2   ⊘      └────────────────────────────────────┘    · ⏳ N on its way (light)
+ ✓       3 or more            1   ⊘
+     ⏸ On hold                8   ⊘      ● 2  ● 4  ◐ 3315  ⏳ 8   3321 sessions   ← the counts line's ⏳, last
+     ▶ On its way             0   ⊘
+ ⊘   ✕ Failed prompt          2   ⊘      [⏳ queued ✕] [✕ not failed prompt ✕]     ← the chips, after the states' chip
+     ✓ All sent             245   ⊘
+     ⏸ Runner paused        111   ⊘
+```
+
+**TWO FILTERS IN ONE SECTION**, because they answer two questions (`AgentMaster/SidePanelQueue.h`):
+
+- **How many prompts wait** (`SidePanelFacet::Queued`). Every session is in exactly one number, 0 · 1 · 2 · 3 or more. **Queued** is no
+  value of its own: it stands for the three that are not 0. It shows ✓ with all three picked and – with one or two; a click picks the
+  missing ones, the next one drops them all, and 0 is never touched. The section's "2 on" counts a full Queued as one pick.
+- **How the queue goes** (`SidePanelFacet::QueueState`): five statuses. A session can be in several (a failed prompt, two more on hold
+  behind it, a paused runner) or in none.
+
+Picks of one question add up (OR); the two narrow the list together (AND): 2 and On hold lists the sessions with two prompts waiting
+that nobody sends. Each row has its ⊘, and each question its chip, its switch and its NOT chip, by the rules of every other filter. A
+⊘ status hides every session in it, whatever else it is in, so a status row's count leaves out a session that ANOTHER ⊘ status still
+hides (`OtherNotQueueStateHides`).
+
+| Status | A session is in it when |
+|---|---|
+| **On hold** | a prompt waits, and nothing sends it until somebody acts |
+| **On its way** | a prompt waits and goes by itself: after the running turn, within a minute (the 40 s settle), or once its voice note is written out |
+| **Failed prompt** | the LAST message that went to the session is a queued prompt that did not arrive. Whatever is sent or typed after it clears it: whoever wrote that saw the session, and a failure nobody could clear would keep its card there for good. "Last" is by the time it went, not by its place (Send now can send the third prompt first) |
+| **All sent** | nothing waits, and the last queued prompt was sent; never for a session nobody queued for |
+| **Runner paused** | the session's own runner is Paused, whatever paused it (also a pause that ends by itself, shown elsewhere as "Paused → Auto"), with or without a prompt waiting. Not Pause all, and never a Codex session: it has no runner |
+
+**ON HOLD IS THE RUNNER'S OWN ANSWER** (`WhyQueueHolds`, `AgentMaster/QueueGlance.h`): the twin of the scheduler's `DecideAdvance`, in
+its order, so the reason a card gives is the first one the runner meets. A hold stays until somebody acts: Pause all, the runner's
+pause (named by its cause, DELIVERY.md §22), a closed tab, a tab that has not started, an approval or an answer the session waits
+for, an error, a Claude that has ended, the run's limit of prompts, an input box that is not on the screen, a prompt that only Send
+now sends, an open question. What passes by itself is none: the running turn, the settle, a prompt just sent, a delivery in flight,
+the user's typing, a voice note still being written out. ⚠ A new hold in `DecideAdvance` needs its place there, or a queue that
+stands still reads "on its way"; `TestSidePanelQueue` runs both over 23,040 sessions and fails when they part.
+
+**HOW A LIST KNOWS.** The panel judges up to a thousand sessions twice a second, and a queue holds up to 200 prompts with their whole
+texts, so no list copies or walks one. The registry works each queue out AT A GLANCE once per write of its record (`QueueGlanceOf`:
+how many wait, what kind of prompt goes next, how the last one fared; cached on the record, dropped by `Mut()`) and hands it out with
+every copy that leaves the queue out (`SessionInfo::queueGlance`: `GetWithoutQueue`, `GetForCards`, the three card snapshots). ⚠ Read
+it through `QueueGlanceFor`: the member is empty in a FULL copy, whose queue says it all. The closed list's worker counts its queued
+sessions itself (`AgentSidePanelHistoryResult::queued`), so the list update never walks thousands of closed rows.
+
+**THE CARD'S MARK** (`_SidePanelApplyCardQueue`, `am.side.queue.<key>`): at the right end of the folder line, `✕ failed` in red, then
+`⏸ N` in amber (on hold) or `⏳ N` in light gray (on its way). Both when both are true, the usual case: a failure pauses the runner, and
+the rest of the queue waits behind it. The folder's words give it room and end in "…"; the mark is never cut. A card with neither has
+no element for it. ⚠ Its line height is fixed (13 DIPs, under the folder line's own) whatever fonts its signs come from: the virtual
+list counts every card as one height (§2f). Resting on it lists the prompt that failed, how many wait, what holds them or when they
+go, and the first eight prompts (`SidePanelQueueTip`: the session's whole record, read once at the hover); meanwhile the card's own
+tooltip stays quiet, the tag strip's "+N" recipe (§2b), and a press still selects the card. Closed cards and the AI view's result
+cards wear it too.
+
+**THE COUNTS LINE'S ⏳** (§2s) comes last, after the closed circle, while something waits: the Queued row's number, its click the
+row's click, its right-click the row's ⊘. It answers to By Queue's numbers alone: ringed with all three picked, plain with one or two,
+dimmed when "0" alone is picked; a state pick never dims it. ⚠ A queued session is in its state's circle as well: the circles add up
+to the list WITHOUT the ⏳.
+
+**A CARD'S AND A TAB'S FILTER MENU** (*The card's Filter menu* above): one line after State, "Queue: on hold", for the ONE status that
+says most (failed prompt, on hold, on its way, runner paused, all sent, in that order; `SidePanelQueueMenuState`), and "Not on hold"
+under Leave out. No line for a session in none.
+
+**PAUSE ALL** puts every waiting prompt but the phone's on hold, and no session changes to say so: the pause's listener asks for a
+list update (`_ApplyGlobalPauseShown`), so the marks turn in every window.
+
+**Saved** under keys of its own (`"queued"`, `"queue"`, `"notQueued"`, `"notQueue"`: lists of the words `0 1 2 3+` and `hold way failed
+sent paused`; `"queueOff"`: its chips switched off), for the reason `"notOff"` has one: an older build writes the lists it knows again
+from the words it knows. The section's fold is the word `queue` in `sidePanelFilterSections` (*The sections remember* above), folded
+by default like By State.
+
+**Logs:** `[nav] sidepanel filter <queued | not queued | queue status | not queue status | stats queued | stats not queued> -> …`, and
+`queue status` in the card menu's and the tab menu's own lines.
+
+**UI Automation:** `am.side.filter.section.queue`; `am.side.filter.queued` and its numbers `am.side.filter.queued.<0|1|2|3+>` (named
+"2 queued"); `am.side.filter.queue.<hold|way|failed|sent|paused>`; each + `.not`. Queued's ItemStatus is `partly checked` with some of
+its numbers. The chips `am.side.chip.<queued|queue|notQueued|notQueue>`, the circle `am.side.stats.queued` ("Queued, 8 sessions"), the
+menu lines `<stem>.queue` and `<stem>.not.queue`, the mark `am.side.queue.<key>`; a card's ItemStatus says "queue: a prompt failed,
+3 prompts wait, on hold".
+
+**The fleet that day** (production, 1,366 open tabs): 8 with a prompt waiting, every one of them on hold; 111 runners Paused; 2 failed
+prompts with nothing sent since; 245 all sent.
+
+**Tests** — written, NOT run, and nothing compiled (the user's rule of 2026-12-24: no tests or builds unless asked):
+`TestSidePanelQueue` (`tests_sidepanel.cpp`): the tables and their stored words; the glance, and the registry's copies carrying it;
+the verdict against `DecideAdvance` over the grid, reason by reason, every reason met; the facts, the mark, its words and its whole
+tooltip; the edits, the matcher, each row's count held to what its click lists (96 records × 10 rows), the chips, the record's JSON
+over every set of values, the menus' line, a closed session. `TestSidePanelStats` gained the ⏳ circle, `TestSidePanelFilters` the four
+facets and the fourth section, `TestAppSettings` its word. Not written: an e2e test (flows/02 SP-26 is the spec).
+
+**Check after the build** (PURGE: `SessionModels.h`, `SessionRegistry.h` and `TerminalPage.h` gained data members):
+- Funnel: **By Queue** under By State, folded; open it: Queued with four numbers one level deeper, then five statuses with their signs.
+  0 + 1 + 2 + 3 or more = the sessions listed; the numbers start under the word "Queued".
+- Click Queued: the three numbers check, the chip reads "⏳ queued", the ⏳ circle is ringed. Click 2: Queued shows –, the chip reads
+  "1 or 3 or more queued", the ring goes. ⊘ on Failed prompt: the chip "**not** failed prompt" with the red edge.
+- Queue a prompt in a session whose runner is Paused: its card shows an amber `⏸ 1` at once. Set the runner to Auto while a turn runs:
+  `⏳ 1`. The card is as tall as before, and on a narrow panel the folder ends in "…" while the mark stays whole.
+- Rest on the mark: the reason and the prompts, and nothing else opens over it, with Sum on and off; a click there selects the card.
+- Pause Prompt Queue Runner on the Agent Manager: every ⏳ turns into an amber ⏸ in every window, and back.
+- The ⏳ circle: a click and a right-click do what the Queued row and its ⊘ do; ● Running picked leaves it undimmed.
+- A card's and a tab's right-click ▸ Filter: "Queue: …" under State, "Not …" under Leave out; none for a session without a queue.
+- Closed on: a closed session with a waiting prompt shows ⏸ and is counted. AI search: a result card of a queued session shows it too.
+- Restart: the picks are back; `windows/<id>.json` holds `"queued"` / `"queue"` in `sidePanelFilters`.
+- No `[exc] _SidePanelRefreshQueueTip`, `_SidePanelToggleStatsQueued` or `_ApplyGlobalPauseShown (side panel)` line in hooks.log.
+
 ### 2m. The collapsed strip hides itself — it floats in when the pointer comes within 40 DIPs (2026-11-12; in dev 0.0.1.45 and production 0.8.0.16)
 
 > **2026-11-20: the strip became the LEATHER CARD (§2q)** — 12 × 40 DIPs, 80 DIPs below the content's top, the whole card
@@ -3711,6 +3838,7 @@ filter(s) on` is logged. The circle's look follows the record:
 | Picked, the filter paused or its chip off | a faint ring, nothing dimmed (every state is listed) | drops the state |
 | Not picked beside held picks (paused / chip off) | plain | adds the state — with the held ones, never "only this one" |
 | Closed | the half-filled dot, in every look above | the same, for the funnel's **Closed tabs** row (§2l *Closed tabs*); it never moves the header's Closed toggle, which its tooltip names. Until 2026-12-24 it was no button |
+| The queue (2026-12-25, NOT BUILT yet) | ⏳ in place of a dot, last on the line; ringed with all of Queued's numbers picked, plain with some, dimmed by "0" alone, never by a state | the same, for the funnel's **Queued** row (§2l *By Queue*) |
 
 The clicks go through the chips row's double-click guard as toggles (`_SidePanelFilterRowClickAllowed`): a toggle moves the
 circles under the pointer, so the second click of a double-click is ignored. The circles are not tab stops (a click never takes
@@ -4302,7 +4430,7 @@ below).
 | what a click on **‹ ›** goes to (TAB_TRAIL.md) | — | `AppSettings::tabArrowsNeighbor` (false = **the tab you were at, the default**) — GLOBAL, broadcast live; also in the cog |
 | the Sess hover panel's scopes (§2r) | `WindowRecord::sidePanelHistoryScopes` (-1 = unset; written only when set, as TOKENS — `"paths prompts replies fuzzy"`, `""` = none chosen; a non-string value reads unset, an unknown token is skipped) | `AppSettings::sidePanelHistoryScopes` (no scope = **names, folders, branches, ids — the default**; stored as tokens) |
 | a card's **Pin to Top** (§2j) | — | — **per SESSION instead**: sessions.json's `SessionInfo::sidePanelPinnedAtUnixMs` (absent / 0 = not pinned), so the pin follows the session into every window's list and through a restart |
-| the card list's **filters** (the funnel, §2l) | `WindowRecord::sidePanelFilters` (the `"sidePanelFilters"` object; absent = no filter; written only while a filter is set; read back normalized — a malformed part reads as "not set"). The pause and the chips switched off (§2l *Pause filter, Resume filter and a chip's click*) ride in the same object — `"paused"`, `"off"` (facet tokens), a folder's `"off"` — each only while set; a malformed switch reads as ON. The two filters a card's menu sets (§2l *The card's Filter menu*) are `"branch"` (the branch's name) and `"forkFamilyOf"` (the id of the session the fork family is of — never its members, which are worked out at every update); since 2026-11-28 each may hold several values (§2l *A pick adds to the filter*): the first stays in that key, and two or more add the whole list as `"branches"` / `"forkFamiliesOf"`, trusted only while its first entry is that key's value. By State's Closed tabs is `"closed"` (its ⊘ `"notClosed"`), a flag beside the `"states"` list, never a word in it (§2l *Closed tabs*) | — **none by design**, like the scope: every new window starts unfiltered. The typed text of the filter box is not kept (the box starts empty, as before), and neither is its chip's switch |
+| the card list's **filters** (the funnel, §2l) | `WindowRecord::sidePanelFilters` (the `"sidePanelFilters"` object; absent = no filter; written only while a filter is set; read back normalized — a malformed part reads as "not set"). The pause and the chips switched off (§2l *Pause filter, Resume filter and a chip's click*) ride in the same object — `"paused"`, `"off"` (facet tokens), a folder's `"off"` — each only while set; a malformed switch reads as ON. The two filters a card's menu sets (§2l *The card's Filter menu*) are `"branch"` (the branch's name) and `"forkFamilyOf"` (the id of the session the fork family is of — never its members, which are worked out at every update); since 2026-11-28 each may hold several values (§2l *A pick adds to the filter*): the first stays in that key, and two or more add the whole list as `"branches"` / `"forkFamiliesOf"`, trusted only while its first entry is that key's value. By State's Closed tabs is `"closed"` (its ⊘ `"notClosed"`), a flag beside the `"states"` list, never a word in it (§2l *Closed tabs*); By Queue has five keys of its own, `"queued"`, `"queue"`, `"notQueued"`, `"notQueue"` and `"queueOff"` (§2l *By Queue*) | — **none by design**, like the scope: every new window starts unfiltered. The typed text of the filter box is not kept (the box starts empty, as before), and neither is its chip's switch |
 | the collapsed card's **reach** count (§2t) | `WindowRecord::sidePanelCardLastDay` (`"yyyy-mm-dd"`, the local day the count last moved) + `sidePanelCardDaysUnopened` (the distinct days of use with the panel collapsed since it was last open), written together and only once the count moved; absent or damaged = 0 days, the whole edge | — **none by design** (the user's "Each window its own"): a new window starts at 0 |
 
 - **The card scope is the one field with NO last-one-wins export**: `_SidePanelSetScope`
@@ -4415,6 +4543,15 @@ below).
 
 ## 6. Files
 
+- **By Queue (§2l):** `AgentMaster/SidePanelQueue.h` (new, pure: the numbers, the statuses, their words and signs, a session's queue
+  facts, the card's mark and its tooltip), `AgentMaster/QueueGlance.h` (new, pure: a queue at a glance, on hold or on its way and why),
+  `AgentMaster/SessionModels.h` (`QueueGlance`, `SessionInfo::queueGlance`, the record's four masks), `AgentMaster/SessionRegistry.{h,cpp}`
+  (`Record::Glance`, the copies that carry it), `AgentMaster/SidePanelFilters.h` (the four facets, the section, the edits, the matcher,
+  the chips, the JSON, the menu pick), `AgentMaster/SidePanelStats.h` (the ⏳ circle), `AgentMaster/SidePanelHistory.h` (a closed row's
+  queue), `TerminalPage.h` (the card model and view, the funnel's row kinds and counts, the declarations),
+  `TerminalPage.AgentSidePanel.cpp` (the rows, the counts, the chips, the circle, the menus' line, the mark and its tooltip),
+  `TerminalPage.AgentEngine.cpp` (Pause all's update), `TerminalAppLib.vcxproj` (the headers), `tests/tests_sidepanel.cpp`
+  (`TestSidePanelQueue`), `tests/tests_persistence.cpp`, `tests/m5_tests.{h,cpp}`.
 - **The header in pictures (§2w):** `AgentMaster/SidePanelHeader.h` (new, pure: the buttons, the items the strip hides and their
   stored words, every button's column in both docks, the widths, the strip's keys, the Search button's dot and words),
   `AgentSidePanelIcons.h` (new: the pictures as XAML shapes, their colors, the strokes that turn black on a lit button, the ✕ that

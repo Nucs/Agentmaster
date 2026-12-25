@@ -326,6 +326,9 @@ namespace Agentmaster
         bool favorite{ false }; // it carries the ★
         bool hasNote{ false }; // it has a session note (the band's note glyph)
         std::vector<std::wstring> tags; // its bookmark tags, in the order they were added
+        // Its Prompt Queue (SIDE_PANEL.md §2l "By Queue"): a closed session keeps what waited in it, on hold until its tab is back.
+        // From the registry's record; a session that was never a tab here has none, which is the default (nothing waits, no status).
+        SidePanelQueueFacts queue;
         uint8_t tier{ 0 }; // 0 = listed by its names or paths (or no text), 1 = found only in its conversation (the content scopes)
     };
 
@@ -392,8 +395,8 @@ namespace Agentmaster
     // A closed session has no live state: `closed` puts it in By State's Closed and in none of the session states, so ✓ Closed
     // keeps it, ⊘ Closed hides it, and a pick of session states alone hides it too. It is never unread (the census counts open
     // tabs) and never pinned (a pin orders the open cards; a closed session keeps its stamp for when it is resumed, but no
-    // pin applies below the divider), so those two flags hide it. Its draft, ★, tags, last activity, branch and folders are
-    // judged as an open card's are.
+    // pin applies below the divider), so those two flags hide it. Its draft, ★, tags, last activity, branch, folders and Prompt
+    // Queue are judged as an open card's are.
     //   row             - the closed session. `tags` points into it: the facts are valid only while the row lives.
     //   folderKeys      - fill the folder keys (By Folder or its ⊘ has a pick): a NormDirKey per folder costs a little, so
     //                     only then.
@@ -421,6 +424,7 @@ namespace Agentmaster
         f.branch = row.branch;
         f.inForkFamily = inForkFamily;
         f.inNotForkFamily = inNotForkFamily;
+        f.queue = row.queue;
         return f;
     }
 

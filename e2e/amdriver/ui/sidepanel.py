@@ -88,6 +88,14 @@ list is empty but for one line at its end, 'No closed tabs: Closed is off in the
 line's closed circle is this row's: named 'Closed, N sessions', a click checks the row, a right-click leaves it out, and its
 ItemStatus reads as a state circle's.
 
+BY QUEUE (SIDE_PANEL.md §2l "By Queue"; a build of 2026-12-25 or later — NOT BUILT on that day): a funnel section under By State,
+am.side.filter.section.queue: 'Queued' (am.side.filter.queued: ItemStatus 'checked' with its three numbers picked, 'partly checked'
+with some), the numbers .queued.<0|1|2|3+> (named '2 queued'), the statuses .queue.<hold|way|failed|sent|paused>, each + '.not';
+the chips am.side.chip.<queued|queue|notQueued|notQueue>. The stats line's last circle is the Queued row's ('am.side.stats.queued',
+'Queued, N sessions', absent while nothing waits): a queued session is counted in its state's circle too, so never add it to them.
+A card shows its queue at the right end of its folder line: the text am.side.queue.<key>, named 'Queue: 2 prompts wait, on hold'
+(QUEUE_MARK_ID_PREFIX), absent on a card with nothing waiting and no failed prompt; the card's ItemStatus says it too ('queue: …').
+
 PAUSE FILTER / RESUME FILTER and a chip's click (SIDE_PANEL.md §2l; a build of 2026-11-12 or later — NOT BUILT on that
 day): a filter can be OFF without being dropped. Each chip's body is a button, <chip id>.toggle (named 'Pause the filter
 <words>' / 'Resume the filter <words>'; ItemStatus 'paused' while that filter is off), and a link stands before Clear,
@@ -226,8 +234,13 @@ CHIP_PART_SUFFIXES = (".remove", ".toggle")
 STATS_ID_PREFIX = "am.side.stats."
 """The stats line's circles (SIDE_PANEL.md §2s; a build of 2026-11-26 or later): `<prefix><By State token>` a state's
 circle (a button: its click toggles the state in By State), `<prefix>closed` the closed sessions' circle (a button too since
-the Closed tabs row, a build of 2026-12-24 or later; before it a text: no click). A circle with no session is collapsed
-(absent from UI Automation), unless its state is picked or left out."""
+the Closed tabs row, a build of 2026-12-24 or later; before it a text: no click), `<prefix>queued` the queue's circle (By Queue's
+Queued row; a build of 2026-12-25 or later). A circle with no session is collapsed (absent from UI Automation), unless its value is
+picked or left out."""
+QUEUE_MARK_ID_PREFIX = "am.side.queue."
+"""The queue's mark on a card's folder line (SIDE_PANEL.md §2l "By Queue"; a build of 2026-12-25 or later): `<prefix><key>`, the key
+as in CARD_ID_PREFIX's ids; named 'Queue: ' + what the card shows ('2 prompts wait, on hold', 'a prompt failed, 3 prompts wait, on
+hold'). No element while nothing waits and the last prompt did not fail."""
 STATS_COUNT_ID = "am.side.filterRow.count"
 """The stats line's count after the circles: 'N sessions', or 'N of M' while a filter is picked or text is typed (the chips
 row's own count's id, kept: on a build before 2026-11-26 it shows only while the chips row does, always 'N of M')."""
@@ -900,8 +913,9 @@ class SidePanel:
         'checked' (picked, the state filter applying), 'checked; paused' (picked, the filter paused or its chip off), 'left
         out' / 'left out; paused' (its ⊘: a build of 2026-12-05 or later), 'not listed' (dimmed: the state filter applies and
         does not pick it) or ''. The closed circle's token is 'closed'; its status reads the same since the Closed tabs row (a
-        build of 2026-12-24 or later) and is always '' before it. A state with no session has no circle unless it is picked or
-        left out.
+        build of 2026-12-24 or later) and is always '' before it. The queue's circle ('queued', a build of 2026-12-25 or later)
+        counts sessions the other circles count too: leave it out of a sum. A state with no session has no circle unless it is
+        picked or left out.
 
         Returns:
             The circles in screen order (a dict keeps insertion order); a count that could not be read from the name is -1.
@@ -927,8 +941,9 @@ class SidePanel:
         more than the system's double-click time between two clicks on the row).
 
         Args:
-            token: The state's By State token ('running', 'waiting', 'approval', 'error', 'idle', 'done'), or 'closed' for the
-                closed sessions' circle (the Closed tabs row's: it never moves the header's Closed toggle).
+            token: The state's By State token ('running', 'waiting', 'approval', 'error', 'idle', 'done'), 'closed' for the
+                closed sessions' circle (the Closed tabs row's: it never moves the header's Closed toggle), or 'queued' for the
+                queue's (By Queue's Queued row).
         Returns:
             The button (its name '<State>, N sessions', its ItemStatus as stats_circles reads it).
         Raises:

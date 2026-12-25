@@ -407,6 +407,12 @@
          the four flags, Active within), the matcher, the edits, the chips and the window record's JSON (pure, header-only;
          TestSidePanelFilters). -->
     <ClInclude Include="AgentMaster\SidePanelFilters.h" />
+    <!-- Agentmaster (SIDE_PANEL.md section 2l, "By Queue"): the filters about a session's PROMPT QUEUE - how many prompts wait, how
+         the queue goes - and the queue's mark on a card, with its tooltip; and a queue AT A GLANCE, which the registry hands out with
+         every copy that leaves the queue out, with the verdict "on hold, and why" or "on its way" (both pure, header-only;
+         TestSidePanelQueue holds the verdict to Scheduler.h's DecideAdvance). -->
+    <ClInclude Include="AgentMaster\SidePanelQueue.h" />
+    <ClInclude Include="AgentMaster\QueueGlance.h" />
     <!-- Agentmaster (SIDE_PANEL.md sections 2m and 2q): the collapsed side panel's self-hiding card - when the pointer is near
          it (within 25 DIPs of the card) and the card's next state for one pointer event (pure, header-only;
          TestSidePanelStripReveal). -->

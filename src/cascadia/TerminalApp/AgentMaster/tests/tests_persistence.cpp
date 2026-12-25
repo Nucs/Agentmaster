@@ -1302,6 +1302,12 @@ void TestAppSettings()
         AppSettings stray;
         stray.sidePanelFilterSections = SidePanelFacetBit(SidePanelFacet::Draft) | tag; // a bit that is no section is never stored
         CHECK(DeserializeAppSettings(SerializeAppSettings(stray)).sidePanelFilterSections == tag, "settings sidePanelFilterSections stores section bits only");
+        // By Queue's section (SIDE_PANEL.md §2l "By Queue"), whose facet bit stands far from the other sections'.
+        AppSettings queue;
+        queue.sidePanelFilterSections = SidePanelFacetBit(SidePanelFacet::Queued) | tag;
+        const std::wstring queueText = SerializeAppSettings(queue);
+        CHECK(queueText.find(L"\"sidePanelFilterSections\":\"queue tag\"") != std::wstring::npos && DeserializeAppSettings(queueText).sidePanelFilterSections == queue.sidePanelFilterSections,
+              "settings sidePanelFilterSections: By Queue is stored as 'queue', in the panel's order, and comes back");
     }
 
     // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the setting is OFF on both load paths - the struct default (a

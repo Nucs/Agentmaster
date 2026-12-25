@@ -30,6 +30,12 @@
 // closed sessions at all (their "it stays working as today while filter is ontop of it filtering it"): with the toggle off
 // the circle counts 0 and shows only while Closed is picked or left out, so the pick can still be dropped from the row.
 //
+// THE QUEUE'S CIRCLE (SIDE_PANEL.md §2l "By Queue" — the user's pick of 2026-12-25, "Counts line + right-click menus"): last on
+// the line, the app's ⏳ in place of a dot, counting the sessions with at least one prompt waiting in their Prompt Queue. It
+// stands for the funnel's Queued row as a state's circle stands for its own: a click picks or drops every number but 0, a
+// right-click leaves the queued sessions out or brings them back. It is no state — a queued session is counted in its state's
+// circle as well —, so it answers to By Queue's numbers alone: they ring it and dim it, By State never does.
+//
 // THE COUNTS are the funnel's By State counts (faceted): a state's circle — the closed one too — counts the sessions in that
 // state that EVERY filter but By State and its ⊘ twin keeps — the typed text included. So with no state picked the circles
 // count exactly the cards the list shows (they add up to the N of "N of M"), and with states picked an unpicked circle says
@@ -41,6 +47,8 @@
 // state's circle leaves that state out (⊘ By State: TerminalPage::_SidePanelToggleStatsNotState, the funnel row's ⊘), or
 // brings it back. A ⊘ state's circle wears the NOT ring (bright while it applies, faint while paused) and a ⊘ mark before its
 // number, and keeps its count — how many a left-click would bring back as the state's ✓ pick (a ✓ lifts the ⊘).
+//
+// The queue's circle counts the same way with By Queue's numbers left out instead (SidePanelFacetPairBits(Queued)).
 //
 // WHAT lives here (no WinRT, no XAML, no IO): the counts one list update gathers (SidePanelStatsCounts), the circles the row
 // shows and how each looks (SidePanelStatsCircles), the count's words and tooltip, and every circle's tooltip, accessible
@@ -63,10 +71,12 @@ namespace Agentmaster
     // How many STATE circles the row can hold: one per By State entry, in the board's column order (Running · Waiting for you
     // · Needs approval · Error · Idle · Done — kSidePanelStateChoices).
     inline constexpr size_t kSidePanelStatsStateCount = std::size(kSidePanelStateChoices);
-    // How many circles the row can hold in all: the states, then the closed sessions' circle.
-    inline constexpr size_t kSidePanelStatsCircleCount = kSidePanelStatsStateCount + 1;
-    // The closed sessions' circle's place: LAST, as the closed cards come last in the list (below the open ones).
+    // How many circles the row can hold in all: the states, the closed sessions' circle, the queue's.
+    inline constexpr size_t kSidePanelStatsCircleCount = kSidePanelStatsStateCount + 2;
+    // The closed sessions' circle's place: last of By State's, as the closed cards come last in the list (below the open ones).
     inline constexpr size_t kSidePanelStatsClosedIndex = kSidePanelStatsStateCount;
+    // The queue's circle's place: after them all, because it counts sessions the circles before it have counted already.
+    inline constexpr size_t kSidePanelStatsQueuedIndex = kSidePanelStatsStateCount + 1;
     // The closed circle's id word (am.side.stats.closed): Closed's own word, as the state circles use their By State token
     // (am.side.stats.running).
     inline constexpr const wchar_t* kSidePanelStatsClosedToken = kSidePanelClosedToken;
@@ -98,6 +108,9 @@ namespace Agentmaster
         // shows of them — unless a state pick hides them (SidePanelStatesKeepClosed), and then it says what a click on the
         // circle would bring back. 0 while the header's Closed toggle is off: the filter alone never brings one.
         size_t closed{ 0 };
+        // The sessions with at least one prompt waiting, open or closed, that every filter but By Queue's numbers keeps: what a
+        // click on the queue's circle would list. Each is in a state's count (or in `closed`) as well: never add this to them.
+        size_t queued{ 0 };
 
         // Count one OPEN session in its state's circle (a closed one is `closed`'s, whatever state its record carries).
         //   state  - the session's state (a value no entry owns is counted nowhere — see SidePanelStatsStateIndex).
@@ -139,14 +152,19 @@ namespace Agentmaster
     {
         bool shown{ false }; // the circle takes its place in the row (a session counts in it, or its state is picked or left out)
         bool closed{ false }; // the closed sessions' circle: drawn as the tab's half-filled dot, and `state` means nothing on it
-        SessionState state{ SessionState::Idle }; // the state (a state circle; Idle for the closed circle, never read for it)
-        uint32_t bit{ 0 }; // its By State bit (SidePanelFilters::states; the closed circle's is kSidePanelClosedStateBit): what its two clicks toggle
-        const wchar_t* label{ L"" }; // the words the tooltip and the accessible name use ("Waiting for you", "Closed")
-        const wchar_t* token{ L"" }; // the id word (am.side.stats.<token>): the By State token, or "closed"
+        bool queued{ false }; // the queue's circle: drawn as the app's ⏳, and neither `state` nor By State means anything on it
+        SessionState state{ SessionState::Idle }; // the state (a state circle; Idle for the closed circle and the queue's, never read for them)
+        // What its two clicks toggle: its By State bit (SidePanelFilters::states; the closed circle's is kSidePanelClosedStateBit) —
+        // but on the queue's circle By Queue's NUMBERS (kSidePanelSomeQueuedBits, SidePanelFilters::queued). ⚠ Ask `queued` first:
+        // the two masks share their low bits, and the queue's would toggle session states.
+        uint32_t bit{ 0 };
+        const wchar_t* label{ L"" }; // the words the tooltip and the accessible name use ("Waiting for you", "Closed", "Queued")
+        const wchar_t* token{ L"" }; // the id word (am.side.stats.<token>): the By State token, "closed" or "queued"
         size_t count{ 0 }; // the number beside the dot
         SidePanelStatsPick pick{ SidePanelStatsPick::None }; // how the state is picked in By State or left out by its ⊘
-        // Its sessions are NOT listed: the state filter applies and does not pick this state. Never set on a ⊘ circle: its NOT
-        // ring and ⊘ mark say why its sessions are gone, and dimming them would fade the very marks that say it.
+        // Its sessions are NOT listed: the state filter applies and does not pick this state (the queue's circle: the numbers
+        // apply and are "0" alone). Never set on a ⊘ circle: its NOT ring and ⊘ mark say why its sessions are gone, and dimming
+        // them would fade the very marks that say it.
         bool dimmed{ false };
     };
 
@@ -154,9 +172,9 @@ namespace Agentmaster
     // rewrites it — no element is made or dropped per update).
     //   counts  - what the list update counted (SidePanelStatsCounts).
     //   filters - the window's filter record as it is (picked AND applied state: SidePanelFacetInEffect decides the latter).
-    //   returns - kSidePanelStatsCircleCount circles: the states in kSidePanelStateChoices order, then the closed circle.
-    //             Each shows while its count is non-zero, or its state is picked or left out (the user's "Only states with
-    //             sessions", with the dropped-pick escape).
+    //   returns - kSidePanelStatsCircleCount circles: the states in kSidePanelStateChoices order, then the closed circle, then
+    //             the queue's. Each shows while its count is non-zero, or its value is picked or left out (the user's "Only
+    //             states with sessions", with the dropped-pick escape).
     //   throws  - nothing.
     [[nodiscard]] inline std::array<SidePanelStatsCircle, kSidePanelStatsCircleCount> SidePanelStatsCircles(const SidePanelStatsCounts& counts, const SidePanelFilters& filters) noexcept
     {
@@ -203,6 +221,28 @@ namespace Agentmaster
         closed.label = kSidePanelClosedLabel;
         closed.token = kSidePanelStatsClosedToken;
         stand(closed, kSidePanelClosedStateBit, counts.closed);
+        // The queue's circle: the funnel's Queued row, which is three numbers at once. It is ringed only while ALL of them are
+        // picked (the row's own ✓). With one or two of them picked it stays plain, neither ringed nor dimmed: some of its
+        // sessions are listed, and a click adds the rest.
+        auto& queue = circles[kSidePanelStatsQueuedIndex];
+        queue.queued = true;
+        queue.label = kSidePanelQueuedLabel;
+        queue.token = kSidePanelQueuedToken;
+        queue.bit = kSidePanelSomeQueuedBits;
+        queue.count = counts.queued;
+        const SidePanelQueuedRowPick queuePicked = SidePanelQueuedRowPickOf(filters.queued);
+        const SidePanelQueuedRowPick queueLeftOut = SidePanelQueuedRowPickOf(filters.notQueued);
+        const bool numbersApply = SidePanelFacetInEffect(filters, SidePanelFacet::Queued);
+        if (queueLeftOut == SidePanelQueuedRowPick::All)
+        {
+            queue.pick = SidePanelFacetInEffect(filters, SidePanelFacet::NotQueued) ? SidePanelStatsPick::NotApplied : SidePanelStatsPick::NotOff;
+        }
+        else
+        {
+            queue.pick = queuePicked != SidePanelQueuedRowPick::All ? SidePanelStatsPick::None : (numbersApply ? SidePanelStatsPick::Applied : SidePanelStatsPick::Off);
+            queue.dimmed = numbersApply && queuePicked == SidePanelQueuedRowPick::None; // "0" alone: no queued session is listed
+        }
+        queue.shown = queue.count > 0 || queuePicked != SidePanelQueuedRowPick::None || queueLeftOut != SidePanelQueuedRowPick::None;
         return circles;
     }
 
@@ -244,16 +284,62 @@ namespace Agentmaster
                (scoped ? L" (Card scope in the \x22EF menu)." : L".");
     }
 
+    // The queue's circle's tooltip: what it counts, then what a click on it does NOW — the funnel's Queued row's click
+    // (SidePanelToggleQueued through the one writer) — and what a right-click does. SidePanelStatsCircleTip's words, about the
+    // queue filter instead of the state filter.
+    //   circle  - the queue's circle (SidePanelStatsCircles).
+    //   filters - the record the circles were computed from.
+    //   returns - the text.
+    //   throws  - std::bad_alloc.
+    [[nodiscard]] inline std::wstring SidePanelStatsQueueTip(const SidePanelStatsCircle& circle, const SidePanelFilters& filters)
+    {
+        const std::wstring head = std::wstring{ circle.label } + L" \x00B7 " + SidePanelStatsSessions(circle.count) + L" with a prompt waiting in the Prompt Queue";
+        const std::wstring rightClick = L" Right-click to leave the queued sessions out of the list.";
+        switch (circle.pick)
+        {
+        case SidePanelStatsPick::Applied:
+            return head + L", listed by the queue filter. Click to drop Queued from it." + rightClick;
+        case SidePanelStatsPick::Off:
+            return head + (filters.paused ? L". Queued is in the queue filter, which is paused." : L". Queued is in the queue filter, whose chip is switched off.") +
+                   L" Click to drop it from the filter." + rightClick;
+        case SidePanelStatsPick::NotApplied:
+            return head + L", left out of the list (not queued). Right-click to bring " + (circle.count == 1 ? L"it" : L"them") +
+                   L" back; click to list only the queued sessions instead.";
+        case SidePanelStatsPick::NotOff:
+            return head + (filters.paused ? L". They are left out by a filter that is paused." : L". They are left out by the \x201Cnot\x201D chip, which is switched off.") +
+                   L" Right-click to drop that; click to list the queued sessions instead.";
+        case SidePanelStatsPick::None:
+        default:
+            break;
+        }
+        if (circle.dimmed)
+        {
+            return head + L", not listed now: the queue filter lists the sessions with nothing queued. Click to add Queued to it." + rightClick;
+        }
+        // With one or two of the numbers picked, or a pick that is off, the click completes Queued: said with what it does to a
+        // paused row (a pick resumes it).
+        const std::wstring resumes = filters.paused ? L" The paused filters apply again with it." : L"";
+        if (filters.queued != 0)
+        {
+            return head + L". The queue filter holds " + SidePanelQueuedWords(filters.queued) + L": click to add every queued session to it." + resumes + rightClick;
+        }
+        return head + L". Click to list only the queued sessions." + resumes + rightClick;
+    }
+
     // A circle's tooltip: its state and count, then what a click on it does NOW — the same edit as the funnel's By State row
     // (TerminalPage::_SidePanelToggleStatsState: SidePanelToggleState through the one writer, which resumes a paused row
     // when the click ADDS a state). The closed circle says it in the same words, and ends with what no state needs to say:
     // that the header's Closed toggle, not this circle, brings the closed sessions into the list.
-    //   circle  - the circle (SidePanelStatsCircles).
+    //   circle  - the circle (SidePanelStatsCircles). The queue's answers with SidePanelStatsQueueTip.
     //   filters - the record the circles were computed from (whether any state is picked, whether the row is paused).
     //   returns - the text.
     //   throws  - std::bad_alloc.
     [[nodiscard]] inline std::wstring SidePanelStatsCircleTip(const SidePanelStatsCircle& circle, const SidePanelFilters& filters)
     {
+        if (circle.queued)
+        {
+            return SidePanelStatsQueueTip(circle, filters);
+        }
         const std::wstring head = std::wstring{ circle.label } + L" \x00B7 " + SidePanelStatsSessions(circle.count) + (circle.closed ? L" open in no tab" : L"");
         const std::wstring label{ circle.label };
         // The closed circle's last words: a click here filters, the header's toggle lists — so a circle at 0 with Closed picked

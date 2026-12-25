@@ -85,6 +85,16 @@
 //   - it is saved under keys of its own ("closed", "notClosed"), never as a word in "states": an older build rewrites
 //     "states" from the words it knows at every save, and would drop it there.
 //
+// BY QUEUE (the user's request of 2026-12-25: "I want filters about queue, suggest via html questions"; their picks the same
+// day, from live mockups, are at the head of SidePanelQueue.h, which holds the numbers, the statuses and every word): one
+// SECTION of the panel holding TWO facets — Queued, how many prompts wait, and QueueState, how the queue goes —, each with its
+// ⊘ twin, its chip and its switch like any other:
+//   - every session is in exactly ONE number, so Queued behaves like By State; a session can be in SEVERAL statuses (or none),
+//     so QueueState behaves like By Tag: a row's count must leave out a session that another ⊘ status still hides
+//     (SidePanelFilterMatcher::OtherNotQueueStateHides);
+//   - the panel's Queued row and the counts line's circle stand for three numbers at once: one click, and one pick in the counts;
+//   - a card's (or a tab's) Filter menu offers its session's most telling status alone (SidePanelQueueMenuState).
+//
 // WHAT lives here (no WinRT, no XAML, no file IO): the facets and their bits, the six states, Closed, the four "active within"
 // windows the panel offers, the filter record and its edits, the per-session facts the predicate reads, the compiled
 // matcher (folder keys and tag names folded once per list update), the chips the row shows and what each chip's ✕ leaves,
@@ -112,6 +122,7 @@
 #include "SessionFolderFilter.h" // FolderKeyCovers / IsAbsoluteFolderPath / TrimFolderPath (+ NormDirKey through Persistence.h)
 #include "SessionModels.h" // SessionState — the By State facet
 #include "SessionStore.h" // NormalizeTagName / FoldTagName — a tag's identity is its folded name (TAGS.md)
+#include "SidePanelQueue.h" // By Queue: the numbers and the statuses, their bits, words and stored tokens
 
 namespace Agentmaster
 {
@@ -119,9 +130,9 @@ namespace Agentmaster
 
     // One kind of filter. Each facet is one bit of a facet mask (SidePanelFacetBit): the matcher answers with the mask of the
     // facets a session passes, so the funnel's panel can count "how many would be listed if this were picked" for one facet
-    // with every OTHER facet applied (SidePanelPassesAllBut). The first nine are in the chips row's order; Branch and
-    // ForkFamily were added after them and keep the END of the enum, so no value moved — in the ROW their chips stand right
-    // after the folders' (SidePanelFilterChips decides the row's order, never the enum's).
+    // with every OTHER facet applied (SidePanelPassesAllBut). The first nine are in the chips row's order; what came later was
+    // added at the END of the enum, so no value moved — in the ROW a branch's and a fork family's chips stand right after the
+    // folders', and By Queue's after the states' (SidePanelFilterChips decides the row's order, never the enum's).
     enum class SidePanelFacet : uint8_t
     {
         Folder, // By Folder (the "+" card in pick mode): the session works in a picked folder (or under it)
@@ -148,9 +159,14 @@ namespace Agentmaster
         NotActive, // ⊘ Active within (the user's "NOT active"): the session was NOT active in the ⊘ window (quiet longer)
         NotBranch, // ⊘ By Branch (a card's menu): the session is on none of the ⊘ branches
         NotForkFamily, // ⊘ Fork family (a card's menu): the session belongs to none of the ⊘ fork families
+        // ===== By Queue (SIDE_PANEL.md §2l "By Queue"; the user's picks of 2026-12-25): two facets, each with its twin =====
+        Queued, // how many prompts wait: the session's queue is in a picked number (0 · 1 · 2 · 3 or more)
+        QueueState, // how the queue goes: the session is in a picked status (on hold, on its way, failed prompt, all sent, runner paused)
+        NotQueued, // ⊘ the numbers: the session's queue is in none of the ⊘ ones
+        NotQueueState, // ⊘ the statuses: the session is in NONE of the ⊘ ones, whatever else it is in
     };
-    // How many facets there are (the enum's size); the all-pass mask has this many bits. 21 bits: a uint32_t mask holds them.
-    inline constexpr uint32_t kSidePanelFacetCount = 21;
+    // How many facets there are (the enum's size); the all-pass mask has this many bits. 25 bits: a uint32_t mask holds them.
+    inline constexpr uint32_t kSidePanelFacetCount = 25;
 
     // The bit of one facet in a facet mask.
     //   facet   - the facet.
@@ -189,12 +205,14 @@ namespace Agentmaster
 
     // Is a facet one of the NOT twins — a facet of ⊘ picks, which hide what they match?
     //   facet   - the facet.
-    //   returns - true for NotFolder … NotForkFamily.
+    //   returns - true for NotFolder … NotForkFamily, NotQueued and NotQueueState.
     //   throws  - nothing.
     [[nodiscard]] constexpr bool SidePanelIsNotFacet(SidePanelFacet facet) noexcept
     {
-        return static_cast<uint32_t>(facet) >= static_cast<uint32_t>(SidePanelFacet::NotFolder) &&
-               static_cast<uint32_t>(facet) < kSidePanelFacetCount;
+        // By Queue's pair stands after the others' run (the enum only grows at its end), so it is asked by name.
+        return (static_cast<uint32_t>(facet) >= static_cast<uint32_t>(SidePanelFacet::NotFolder) &&
+                static_cast<uint32_t>(facet) <= static_cast<uint32_t>(SidePanelFacet::NotForkFamily)) ||
+               facet == SidePanelFacet::NotQueued || facet == SidePanelFacet::NotQueueState;
     }
 
     // The TWIN of a facet: a ✓ facet's ⊘ facet (State -> NotState) and a ⊘ facet's ✓ facet (NotState -> State) — the pair
@@ -226,6 +244,10 @@ namespace Agentmaster
             return SidePanelFacet::NotBranch;
         case SidePanelFacet::ForkFamily:
             return SidePanelFacet::NotForkFamily;
+        case SidePanelFacet::Queued:
+            return SidePanelFacet::NotQueued;
+        case SidePanelFacet::QueueState:
+            return SidePanelFacet::NotQueueState;
         case SidePanelFacet::NotFolder:
             return SidePanelFacet::Folder;
         case SidePanelFacet::NotState:
@@ -246,6 +268,10 @@ namespace Agentmaster
             return SidePanelFacet::Branch;
         case SidePanelFacet::NotForkFamily:
             return SidePanelFacet::ForkFamily;
+        case SidePanelFacet::NotQueued:
+            return SidePanelFacet::Queued;
+        case SidePanelFacet::NotQueueState:
+            return SidePanelFacet::QueueState;
         case SidePanelFacet::Text:
         default:
             return SidePanelFacet::Text;
@@ -263,33 +289,34 @@ namespace Agentmaster
     }
 
     // ===== The panel's sections: which are expanded (SIDE_PANEL.md §2l "The sections remember") ========================
-    // The funnel's panel shows By State, By Tag and Active within as SECTIONS: a header row whose click expands or folds the
-    // rows under it. Which ones are expanded is ONE app-wide memory, AppSettings::sidePanelFilterSections (the user's request of
-    // 2026-12-04): a mask of the three sections' facet bits, stored in settings.json as tokens.
+    // The funnel's panel shows By State, By Queue, By Tag and Active within as SECTIONS: a header row whose click expands or folds
+    // the rows under it. Which ones are expanded is ONE app-wide memory, AppSettings::sidePanelFilterSections (the user's request
+    // of 2026-12-04): a mask of the sections' facet bits, stored in settings.json as tokens.
 
     // One section of the panel: its facet (whose bit marks it expanded) and the token settings.json stores for it.
     struct SidePanelFilterSectionChoice
     {
-        SidePanelFacet facet; // the section's facet: State, Tag or Active
+        SidePanelFacet facet; // the section's facet: State, Queued (for By Queue, which holds two: its first names it), Tag or Active
         const wchar_t* token; // its stored word ("state"); never the label, so a renamed section keeps a saved choice
     };
-    // The three sections, in the panel's order (the stored form lists them in this order too).
+    // The four sections, in the panel's order (the stored form lists them in this order too).
     inline constexpr SidePanelFilterSectionChoice kSidePanelFilterSectionChoices[] = {
         { SidePanelFacet::State, L"state" },
+        { SidePanelFacet::Queued, L"queue" },
         { SidePanelFacet::Tag, L"tag" },
         { SidePanelFacet::Active, L"active" },
     };
     // The bits a section mask may hold: every other bit is dropped on the way in, so a stray bit can never be stored.
-    inline constexpr uint32_t kSidePanelFilterSectionBits = SidePanelFacetBit(SidePanelFacet::State) | SidePanelFacetBit(SidePanelFacet::Tag) |
-                                                            SidePanelFacetBit(SidePanelFacet::Active);
+    inline constexpr uint32_t kSidePanelFilterSectionBits = SidePanelFacetBit(SidePanelFacet::State) | SidePanelFacetBit(SidePanelFacet::Queued) |
+                                                            SidePanelFacetBit(SidePanelFacet::Tag) | SidePanelFacetBit(SidePanelFacet::Active);
     // SessionModels.h spells the default (Active within open) as a number, because it cannot include this header: the two must
     // agree, or a renumbered facet would silently open another section by default.
     static_assert(kDefaultSidePanelFilterSections == SidePanelFacetBit(SidePanelFacet::Active),
                   "AppSettings::sidePanelFilterSections' default must be Active within's facet bit");
 
-    // Is `facet`'s section a section at all (State, Tag or Active)?
+    // Is `facet`'s section a section at all (State, Queued, Tag or Active)?
     //   facet   - the facet.
-    //   returns - true for the three section facets.
+    //   returns - true for the four section facets.
     //   throws  - nothing.
     [[nodiscard]] constexpr bool SidePanelIsFilterSection(SidePanelFacet facet) noexcept
     {
@@ -662,7 +689,7 @@ namespace Agentmaster
     {
         return !filters.notFolders.empty() || filters.notStates != 0 || !filters.notTags.empty() || filters.notUntagged || filters.notDraft ||
                filters.notUnread || filters.notPinned || filters.notFavorite || filters.notActiveWithinMinutes != 0 ||
-               !filters.notBranches.empty() || !filters.notForkFamiliesOf.empty();
+               !filters.notBranches.empty() || !filters.notForkFamiliesOf.empty() || filters.notQueued != 0 || filters.notQueueStates != 0;
     }
 
     // Does the record hold any MENU pick? (The typed text is the caller's to add: it is not part of the record.)
@@ -675,7 +702,7 @@ namespace Agentmaster
     {
         return !filters.folders.empty() || filters.states != 0 || !filters.tags.empty() || filters.untagged || filters.draft ||
                filters.unread || filters.pinned || filters.favorite || filters.activeWithinMinutes != 0 || !filters.branches.empty() ||
-               !filters.forkFamiliesOf.empty() || SidePanelFiltersHaveNot(filters);
+               !filters.forkFamiliesOf.empty() || filters.queued != 0 || filters.queueStates != 0 || SidePanelFiltersHaveNot(filters);
     }
 
     // The mask of the facets that hold a pick (a facet with none is left out). ⚠ PICKED, not applied — see
@@ -709,6 +736,11 @@ namespace Agentmaster
         mask |= filters.notActiveWithinMinutes == 0 ? 0u : SidePanelFacetBit(SidePanelFacet::NotActive);
         mask |= filters.notBranches.empty() ? 0u : SidePanelFacetBit(SidePanelFacet::NotBranch);
         mask |= filters.notForkFamiliesOf.empty() ? 0u : SidePanelFacetBit(SidePanelFacet::NotForkFamily);
+        // By Queue's two facets and their twins. A bit no row owns is no pick (a record is cut to the known ones on load).
+        mask |= (filters.queued & kSidePanelAllQueuedBits) == 0 ? 0u : SidePanelFacetBit(SidePanelFacet::Queued);
+        mask |= (filters.queueStates & kSidePanelAllQueueStateBits) == 0 ? 0u : SidePanelFacetBit(SidePanelFacet::QueueState);
+        mask |= (filters.notQueued & kSidePanelAllQueuedBits) == 0 ? 0u : SidePanelFacetBit(SidePanelFacet::NotQueued);
+        mask |= (filters.notQueueStates & kSidePanelAllQueueStateBits) == 0 ? 0u : SidePanelFacetBit(SidePanelFacet::NotQueueState);
         return mask;
     }
 
@@ -733,7 +765,9 @@ namespace Agentmaster
                                                        SidePanelFacetBit(SidePanelFacet::NotTag) | SidePanelFacetBit(SidePanelFacet::NotDraft) |
                                                        SidePanelFacetBit(SidePanelFacet::NotUnread) | SidePanelFacetBit(SidePanelFacet::NotPinned) |
                                                        SidePanelFacetBit(SidePanelFacet::NotFavorite) | SidePanelFacetBit(SidePanelFacet::NotActive) |
-                                                       SidePanelFacetBit(SidePanelFacet::NotBranch) | SidePanelFacetBit(SidePanelFacet::NotForkFamily);
+                                                       SidePanelFacetBit(SidePanelFacet::NotBranch) | SidePanelFacetBit(SidePanelFacet::NotForkFamily) |
+                                                       SidePanelFacetBit(SidePanelFacet::Queued) | SidePanelFacetBit(SidePanelFacet::QueueState) |
+                                                       SidePanelFacetBit(SidePanelFacet::NotQueued) | SidePanelFacetBit(SidePanelFacet::NotQueueState);
 
     // One facet of kSidePanelOffFacetBits and the token the window record stores for it in "off" (never a bit number: the
     // enum may grow, a saved switch must keep its meaning). The tokens are the chips' own id words (am.side.chip.<token>).
@@ -742,7 +776,8 @@ namespace Agentmaster
         SidePanelFacet facet; // the facet whose chip is switched off
         const wchar_t* token; // the window record's stable token ("state")
     };
-    // Every ✓ facet of kSidePanelOffFacetBits, in the enum's order (the order the "off" array is written in).
+    // Every ✓ facet of kSidePanelOffFacetBits but By Queue's (kSidePanelQueueOffFacetTokens), in the enum's order (the order the
+    // "off" array is written in).
     inline constexpr SidePanelOffFacetToken kSidePanelOffFacetTokens[] = {
         { SidePanelFacet::State, L"state" },
         { SidePanelFacet::Tag, L"tag" },
@@ -754,7 +789,7 @@ namespace Agentmaster
         { SidePanelFacet::Branch, L"branch" },
         { SidePanelFacet::ForkFamily, L"family" },
     };
-    // Every ⊘ facet of kSidePanelOffFacetBits, in the enum's order: the tokens of the record's "notOff" array (the NOT chips
+    // Every ⊘ facet of kSidePanelOffFacetBits but By Queue's, in the enum's order: the tokens of the record's "notOff" array (the NOT chips
     // switched off), which are also the NOT chips' id words (am.side.chip.<token>). A key of their OWN, never more tokens in
     // "off": an older build rewrites "off" from the tokens it knows at every save (it would drop these), but keeps a key it
     // never reads as residue (StateCompat.h) — so a NOT chip switched off stays off across a run of an older build.
@@ -768,6 +803,15 @@ namespace Agentmaster
         { SidePanelFacet::NotActive, L"notActive" },
         { SidePanelFacet::NotBranch, L"notBranch" },
         { SidePanelFacet::NotForkFamily, L"notFamily" },
+    };
+    // By Queue's four facets: the tokens of the record's "queueOff" array (its chips switched off), which are also those chips' id
+    // words (am.side.chip.<token>). A key of their own, ✓ and ⊘ together, for the reason "notOff" has one: a build from before By
+    // Queue knows "off" and "notOff", and writes both again without a word it does not know.
+    inline constexpr SidePanelOffFacetToken kSidePanelQueueOffFacetTokens[] = {
+        { SidePanelFacet::Queued, L"queued" },
+        { SidePanelFacet::QueueState, L"queue" },
+        { SidePanelFacet::NotQueued, L"notQueued" },
+        { SidePanelFacet::NotQueueState, L"notQueue" },
     };
 
     // Does the record hold a pick in one facet? (Picked, whether or not it applies.)
@@ -939,6 +983,10 @@ namespace Agentmaster
         {
             out.notForkFamiliesOf = filters.notForkFamiliesOf;
         }
+        out.queued = on(SidePanelFacet::Queued) ? filters.queued : 0u;
+        out.queueStates = on(SidePanelFacet::QueueState) ? filters.queueStates : 0u;
+        out.notQueued = on(SidePanelFacet::NotQueued) ? filters.notQueued : 0u;
+        out.notQueueStates = on(SidePanelFacet::NotQueueState) ? filters.notQueueStates : 0u;
         return out;
     }
 
@@ -1129,6 +1177,71 @@ namespace Agentmaster
             filters.states &= ~bit; // left out now: its ✓ goes
         }
         return true;
+    }
+
+    // Toggle SEVERAL values of a mask as ONE row — By Queue's edits, whose Queued row stands for three numbers: with every one of
+    // them in, they all go; else the missing ones come in, and all of them leave the twin (a value is ✓ or ⊘, never both). So a
+    // click on a half-picked Queued completes it, and the next one empties it.
+    //   picks   - the mask the click edits (the ✓ picks, or the ⊘ ones).
+    //   twins   - its twin's mask.
+    //   bits    - the row's values, cut to the mask's own by the caller.
+    //   returns - true when a value moved; false for a row of no values.
+    //   throws  - nothing.
+    inline bool SidePanelToggleBits(uint32_t& picks, uint32_t& twins, uint32_t bits) noexcept
+    {
+        if (bits == 0)
+        {
+            return false;
+        }
+        if ((picks & bits) == bits)
+        {
+            picks &= ~bits;
+        }
+        else
+        {
+            picks |= bits;
+            twins &= ~bits;
+        }
+        return true;
+    }
+
+    // Toggle a row of By Queue's HOW MANY: one number, or Queued (every number but 0, at once).
+    //   filters - the record to edit.
+    //   bits    - one SidePanelQueuedChoice::bit, or kSidePanelSomeQueuedBits for the Queued row; an unknown bit is ignored.
+    //   returns - true when the record changed.
+    //   throws  - nothing.
+    inline bool SidePanelToggleQueued(SidePanelFilters& filters, uint32_t bits) noexcept
+    {
+        return SidePanelToggleBits(filters.queued, filters.notQueued, bits & kSidePanelAllQueuedBits);
+    }
+
+    // Toggle the ⊘ of a row of HOW MANY (the row's ⊘, a right-click on the counts line's ⏳): leave its sessions out, or bring them
+    // back. ⊘ Queued keeps the sessions with nothing queued.
+    //   filters, bits - as for SidePanelToggleQueued.
+    //   returns       - true when the record changed.
+    //   throws        - nothing.
+    inline bool SidePanelToggleNotQueued(SidePanelFilters& filters, uint32_t bits) noexcept
+    {
+        return SidePanelToggleBits(filters.notQueued, filters.queued, bits & kSidePanelAllQueuedBits);
+    }
+
+    // Toggle one status of By Queue's HOW IT GOES.
+    //   filters - the record to edit.
+    //   bit     - a SidePanelQueueStateChoice::bit; an unknown one is ignored.
+    //   returns - true when the record changed.
+    //   throws  - nothing.
+    inline bool SidePanelToggleQueueState(SidePanelFilters& filters, uint32_t bit) noexcept
+    {
+        return SidePanelToggleBits(filters.queueStates, filters.notQueueStates, bit & kSidePanelAllQueueStateBits);
+    }
+
+    // Toggle the ⊘ of one status: leave out the sessions in it, whatever else they are in, or bring them back.
+    //   filters, bit - as for SidePanelToggleQueueState.
+    //   returns      - true when the record changed.
+    //   throws       - nothing.
+    inline bool SidePanelToggleNotQueueState(SidePanelFilters& filters, uint32_t bit) noexcept
+    {
+        return SidePanelToggleBits(filters.notQueueStates, filters.queueStates, bit & kSidePanelAllQueueStateBits);
     }
 
     // Take one tag out of a tag list by its folded name.
@@ -1356,6 +1469,9 @@ namespace Agentmaster
         // session is in Closed and in no session state, so a pick of session states alone hides it. False for every open card
         // (the default), which keeps their verdicts exactly as they were.
         bool closed{ false };
+        // The session's queue (SidePanelQueueFactsOf): how many prompts wait and the statuses it is in. Read by By Queue's facets
+        // alone; cheap enough to fill always (its card's mark needs it anyway). The default is a session nobody ever queued for.
+        SidePanelQueueFacts queue;
     };
 
     // The ONE By State value a session is in — what the State facet and its ⊘ judge: Closed for a session with no open tab,
@@ -1458,6 +1574,19 @@ namespace Agentmaster
             });
         }
 
+        // For By Queue's per-status COUNTS: does a ⊘ status OTHER than `bit` hide the session? A status row's ✓ click lifts that
+        // status's own ⊘ but no other, and a session can be in several: one that is on hold AND has a failed prompt stays hidden
+        // by ⊘ Failed prompt whatever On hold's row does, so that row must not count it. (The numbers need no such question: a
+        // queue is in one number alone.)
+        //   facts   - the session's facts (its queue).
+        //   bit     - the row's status.
+        //   returns - true when another ⊘ status holds the session.
+        //   throws  - nothing.
+        [[nodiscard]] bool OtherNotQueueStateHides(const SidePanelFilterFacts& facts, uint32_t bit) const noexcept
+        {
+            return (_notQueueStates & facts.queue.states & ~bit) != 0;
+        }
+
         // The mask of the facets a session passes (an inactive facet always passes).
         //   facts  - the session's facts (see SidePanelFilterFacts for what each facet reads).
         //   textOk - the typed text's verdict for this session (true when the box is empty).
@@ -1496,6 +1625,13 @@ namespace Agentmaster
             passed |= (_notActiveMinutes == 0 || !SidePanelActiveWithin(facts.lastActivityMs, _nowMs, _notActiveMinutes)) ? SidePanelFacetBit(SidePanelFacet::NotActive) : 0u;
             passed |= (_notBranches.empty() || std::find(_notBranches.begin(), _notBranches.end(), facts.branch) == _notBranches.end()) ? SidePanelFacetBit(SidePanelFacet::NotBranch) : 0u;
             passed |= (!_notFamily || !facts.inNotForkFamily) ? SidePanelFacetBit(SidePanelFacet::NotForkFamily) : 0u;
+            // BY QUEUE: the one number the queue is in, and the statuses the session is in (several, or none — a session with no
+            // status matches no status pick, ✓ or ⊘).
+            const uint32_t queuedBit = SidePanelQueuedBit(facts.queue.waiting);
+            passed |= (_queued == 0 || (_queued & queuedBit) != 0) ? SidePanelFacetBit(SidePanelFacet::Queued) : 0u;
+            passed |= (_queueStates == 0 || (_queueStates & facts.queue.states) != 0) ? SidePanelFacetBit(SidePanelFacet::QueueState) : 0u;
+            passed |= (_notQueued & queuedBit) == 0 ? SidePanelFacetBit(SidePanelFacet::NotQueued) : 0u;
+            passed |= (_notQueueStates & facts.queue.states) == 0 ? SidePanelFacetBit(SidePanelFacet::NotQueueState) : 0u;
             return passed;
         }
 
@@ -1555,7 +1691,11 @@ namespace Agentmaster
             _notFavorite{ filters.notFavorite },
             _notActiveMinutes{ filters.notActiveWithinMinutes > kSidePanelActiveMaxMinutes ? 0u : filters.notActiveWithinMinutes },
             _notBranches{ filters.notBranches },
-            _notFamily{ !filters.notForkFamiliesOf.empty() }
+            _notFamily{ !filters.notForkFamiliesOf.empty() },
+            _queued{ filters.queued & kSidePanelAllQueuedBits },
+            _queueStates{ filters.queueStates & kSidePanelAllQueueStateBits },
+            _notQueued{ filters.notQueued & kSidePanelAllQueuedBits },
+            _notQueueStates{ filters.notQueueStates & kSidePanelAllQueueStateBits }
         {
             // A folder list compiled: each folder's key and its choice (a folder that is not absolute is skipped).
             const auto compileFolders = [](const std::vector<SidePanelFolderFilter>& from, std::vector<Folder>& to) {
@@ -1659,6 +1799,10 @@ namespace Agentmaster
         uint32_t _notActiveMinutes{ 0 }; // ⊘ Active within (0 = none)
         std::vector<std::wstring> _notBranches; // ⊘ By Branch
         bool _notFamily{ false }; // at least one ⊘ fork family: its members are hidden (the facts say who is one)
+        uint32_t _queued{ 0 }; // By Queue's numbers
+        uint32_t _queueStates{ 0 }; // By Queue's statuses
+        uint32_t _notQueued{ 0 }; // ⊘ the numbers
+        uint32_t _notQueueStates{ 0 }; // ⊘ the statuses
     };
 
     // ===== The chips row ================================================================================================
@@ -1689,6 +1833,11 @@ namespace Agentmaster
         NotActive, // the ⊘ Active within window (the user's "not active in 1 h")
         NotBranch, // the ⊘ git branches
         NotForkFamily, // the ⊘ fork families
+        // By Queue (after the states in the row; at the enum's end so no value moved).
+        Queued, // the numbers ("queued", "1 or 2 queued")
+        QueueState, // the statuses ("on hold or failed prompt")
+        NotQueued, // the ⊘ numbers
+        NotQueueState, // the ⊘ statuses
     };
 
     // One chip of the row: its kind, the folder it stands for, its words, its tooltip and whether it applies. The glyph and
@@ -1707,8 +1856,8 @@ namespace Agentmaster
         bool off{ false };
     };
 
-    // The facet a chip stands for (a Folder chip: By Folder, of which it is one folder). The two enums list the same eleven
-    // things in the same order; this spells the pairing out, so a reorder of either cannot silently cross them.
+    // The facet a chip stands for (a Folder chip: By Folder, of which it is one folder). The two enums list the same things in the
+    // same order; this spells the pairing out, so a reorder of either cannot silently cross them.
     //   kind    - the chip's kind.
     //   returns - its facet.
     //   throws  - nothing.
@@ -1756,6 +1905,14 @@ namespace Agentmaster
             return SidePanelFacet::NotBranch;
         case SidePanelChipKind::NotForkFamily:
             return SidePanelFacet::NotForkFamily;
+        case SidePanelChipKind::Queued:
+            return SidePanelFacet::Queued;
+        case SidePanelChipKind::QueueState:
+            return SidePanelFacet::QueueState;
+        case SidePanelChipKind::NotQueued:
+            return SidePanelFacet::NotQueued;
+        case SidePanelChipKind::NotQueueState:
+            return SidePanelFacet::NotQueueState;
         case SidePanelChipKind::Text:
         default:
             return SidePanelFacet::Text;
@@ -1764,7 +1921,7 @@ namespace Agentmaster
 
     // Is a chip a ⊘ (NOT) chip — drawn with "not" in front and the NOT edge (the user's pick "“not” + red edge")?
     //   kind    - the chip's kind.
-    //   returns - true for NotFolder … NotForkFamily.
+    //   returns - true for the chip of a NOT facet (SidePanelIsNotFacet).
     //   throws  - nothing.
     [[nodiscard]] constexpr bool SidePanelChipIsNot(SidePanelChipKind kind) noexcept
     {
@@ -1842,7 +1999,8 @@ namespace Agentmaster
     }
 
     // The chips the row shows, in the row's order: one per folder, one for the branches, one for the fork families, one for
-    // the states, one for the tags, one per flag, one for the window, one for the typed text — each ✓ chip followed by its
+    // the states, two for By Queue (its numbers, its statuses), one for the tags, one per flag, one for the window, one for the
+    // typed text — each ✓ chip followed by its
     // ⊘ twin's (one per ⊘ folder; SIDE_PANEL.md §2l "NOT: leave out"), so a pick and its NOT sit side by side. A pick that
     // is OFF keeps its chip (SidePanelFilterChip::off): the row shows what is picked, dimmed where it does not apply — so a
     // paused row is still the row, and never hides. A facet that holds several picks is ONE chip naming them all ("Running
@@ -1981,6 +2139,25 @@ namespace Agentmaster
                                                L"Leaves out the sessions that are " + sessionStates + L" now, and the closed tabs: " + closedMeans + L".";
             chips.push_back(std::move(chip));
         }
+        // By Queue: its numbers, then its statuses, each followed by its ⊘ — where the panel has its section, after the states.
+        const auto queueChip = [&](SidePanelChipKind kind, std::wstring words, std::wstring tip) {
+            if (!words.empty()) // "" = nothing picked in it (the words name at least one value of every pick)
+            {
+                SidePanelFilterChip chip;
+                chip.kind = kind;
+                chip.text = std::move(words);
+                chip.tip = std::move(tip);
+                chips.push_back(std::move(chip));
+            }
+        };
+        queueChip(SidePanelChipKind::Queued, SidePanelQueuedWords(filters.queued),
+                  L"Sessions with " + SidePanelQueuedMeaning(filters.queued) + L" waiting in their Prompt Queue.");
+        queueChip(SidePanelChipKind::NotQueued, SidePanelQueuedWords(filters.notQueued),
+                  L"Leaves out the sessions with " + SidePanelQueuedMeaning(filters.notQueued) + L" waiting in their Prompt Queue.");
+        queueChip(SidePanelChipKind::QueueState, SidePanelQueueStateWords(filters.queueStates),
+                  L"Sessions " + SidePanelQueueStateMeaning(filters.queueStates) + L".");
+        queueChip(SidePanelChipKind::NotQueueState, SidePanelQueueStateWords(filters.notQueueStates),
+                  L"Leaves out the sessions " + SidePanelQueueStateMeaning(filters.notQueueStates) + L".");
         if (!filters.tags.empty() || filters.untagged)
         {
             SidePanelFilterChip chip;
@@ -2170,6 +2347,18 @@ namespace Agentmaster
             break;
         case SidePanelChipKind::NotForkFamily:
             filters.notForkFamiliesOf.clear();
+            break;
+        case SidePanelChipKind::Queued:
+            filters.queued = 0;
+            break;
+        case SidePanelChipKind::QueueState:
+            filters.queueStates = 0;
+            break;
+        case SidePanelChipKind::NotQueued:
+            filters.notQueued = 0;
+            break;
+        case SidePanelChipKind::NotQueueState:
+            filters.notQueueStates = 0;
             break;
         case SidePanelChipKind::Text:
         default:
@@ -2443,6 +2632,23 @@ namespace Agentmaster
         {
             switchOn(SidePanelFacet::NotForkFamily);
         }
+        // By Queue: a number or a status that was not in its mask before, ✓ or ⊘.
+        if ((after.queued & ~before.queued & kSidePanelAllQueuedBits) != 0)
+        {
+            switchOn(SidePanelFacet::Queued);
+        }
+        if ((after.queueStates & ~before.queueStates & kSidePanelAllQueueStateBits) != 0)
+        {
+            switchOn(SidePanelFacet::QueueState);
+        }
+        if ((after.notQueued & ~before.notQueued & kSidePanelAllQueuedBits) != 0)
+        {
+            switchOn(SidePanelFacet::NotQueued);
+        }
+        if ((after.notQueueStates & ~before.notQueueStates & kSidePanelAllQueueStateBits) != 0)
+        {
+            switchOn(SidePanelFacet::NotQueueState);
+        }
         if (added)
         {
             after.paused = false;
@@ -2642,6 +2848,11 @@ namespace Agentmaster
             notFoldedAnchors.push_back(std::move(f));
             out.notForkFamiliesOf.push_back(std::move(id));
         }
+        // By Queue: cut to the values its rows own, and a ⊘ of a value also picked ✓ goes (the ✓ wins, as for every kind).
+        out.queued = filters.queued & kSidePanelAllQueuedBits;
+        out.queueStates = filters.queueStates & kSidePanelAllQueueStateBits;
+        out.notQueued = filters.notQueued & kSidePanelAllQueuedBits & ~out.queued;
+        out.notQueueStates = filters.notQueueStates & kSidePanelAllQueueStateBits & ~out.queueStates;
         // After the picks: only a facet that holds one can have its chip switched off.
         out.offFacets = filters.offFacets & kSidePanelOffFacetBits & SidePanelActiveFacets(out, false);
         out.paused = filters.paused;
@@ -2803,6 +3014,27 @@ namespace Agentmaster
         }
         writeList(L"notBranches", filters.notBranches);
         writeList(L"notForkFamiliesOf", filters.notForkFamiliesOf);
+        // BY QUEUE (SIDE_PANEL.md §2l "By Queue"): each mask as the list of its values' tokens, under four NEW keys. ⚠ As for the
+        // ⊘ keys: a build from before By Queue applies none of them and keeps them as residue — but a record that holds nothing
+        // else is "no filter" to it, and its save drops the whole object.
+        const auto writeBits = [&](const wchar_t* key, uint32_t bits, const auto& choices) {
+            json::Value arr = json::Value::MkArr();
+            for (const auto& choice : choices)
+            {
+                if ((bits & choice.bit) != 0)
+                {
+                    arr.Push(json::Value::MkStr(choice.token)); // tokens, never bit numbers: a value may join the table later
+                }
+            }
+            if (!arr.arr.empty())
+            {
+                o.Set(key, std::move(arr));
+            }
+        };
+        writeBits(L"queued", filters.queued, kSidePanelQueuedChoices);
+        writeBits(L"queue", filters.queueStates, kSidePanelQueueStateChoices);
+        writeBits(L"notQueued", filters.notQueued, kSidePanelQueuedChoices);
+        writeBits(L"notQueue", filters.notQueueStates, kSidePanelQueueStateChoices);
         // The switches, only beside a pick (see the contract above: no pick = an empty object).
         if (SidePanelFiltersActive(filters))
         {
@@ -2810,8 +3042,8 @@ namespace Agentmaster
             const uint32_t off = filters.offFacets & kSidePanelOffFacetBits & SidePanelActiveFacets(filters, false);
             if (off != 0)
             {
-                // The ✓ chips' switches in "off", the ⊘ chips' in "notOff" (kSidePanelNotOffFacetTokens says why apart);
-                // each array written only when it holds a token.
+                // The ✓ chips' switches in "off", the ⊘ chips' in "notOff" (kSidePanelNotOffFacetTokens says why apart), By
+                // Queue's in "queueOff"; each array written only when it holds a token.
                 const auto writeOff = [&](const wchar_t* key, const auto& tokens) {
                     json::Value arr = json::Value::MkArr();
                     for (const auto& entry : tokens)
@@ -2828,6 +3060,7 @@ namespace Agentmaster
                 };
                 writeOff(L"off", kSidePanelOffFacetTokens);
                 writeOff(L"notOff", kSidePanelNotOffFacetTokens);
+                writeOff(L"queueOff", kSidePanelQueueOffFacetTokens);
             }
             if (filters.paused)
             {
@@ -3010,6 +3243,25 @@ namespace Agentmaster
         }
         raw.notBranches = readList(L"notBranches");
         raw.notForkFamiliesOf = readList(L"notForkFamiliesOf");
+        // BY QUEUE: each list's known tokens (an unknown one — a newer build's value, a hand edit — picks nothing).
+        const auto readBits = [&](const wchar_t* key, const auto& choices) {
+            uint32_t bits = 0;
+            for (const auto& token : readList(key))
+            {
+                for (const auto& choice : choices)
+                {
+                    if (token == choice.token)
+                    {
+                        bits |= choice.bit;
+                    }
+                }
+            }
+            return bits;
+        };
+        raw.queued = readBits(L"queued", kSidePanelQueuedChoices);
+        raw.queueStates = readBits(L"queue", kSidePanelQueueStateChoices);
+        raw.notQueued = readBits(L"notQueued", kSidePanelQueuedChoices);
+        raw.notQueueStates = readBits(L"notQueue", kSidePanelQueueStateChoices);
         // The chips switched off one by one: the tokens of their facets (normalizing drops a switch whose facet has no pick).
         if (const auto* off = v.Find(L"off"); off && off->type == json::Value::Type::Arr)
         {
@@ -3037,6 +3289,17 @@ namespace Agentmaster
                     {
                         raw.offFacets |= SidePanelFacetBit(entry.facet);
                     }
+                }
+            }
+        }
+        // ...and By Queue's, ✓ and ⊘ together, from theirs.
+        for (const auto& token : readList(L"queueOff"))
+        {
+            for (const auto& entry : kSidePanelQueueOffFacetTokens)
+            {
+                if (token == entry.token)
+                {
+                    raw.offFacets |= SidePanelFacetBit(entry.facet);
                 }
             }
         }
@@ -3188,6 +3451,7 @@ namespace Agentmaster
         Untagged, // "Untagged": offered by a card that carries no tag
         Branch, // the card's git branch
         ForkFamily, // the card's fork family
+        QueueState, // the most telling status of the card's Prompt Queue ("Queue: on hold"; SidePanelQueueMenuState)
     };
 
     // One line of the card's Filter menu: the one pick its click adds to the filter (or takes out). Plain values, so the
@@ -3196,10 +3460,10 @@ namespace Agentmaster
     {
         SidePanelCardPickKind kind{ SidePanelCardPickKind::State };
         // Folder: the folder's path. Tag: the tag's name. Branch: the branch's name. ForkFamily: the id of the session the
-        // family is of — the card's own id, the anchor a click ADDS. Unused by State and Untagged.
+        // family is of — the card's own id, the anchor a click ADDS. Unused by State, Untagged and QueueState.
         std::wstring value;
         bool includeSubfolders{ true }; // Folder only: the folder and everything under it (false = exactly that folder)
-        uint32_t stateBit{ 0 }; // State only: the state's SidePanelStateChoice::bit
+        uint32_t stateBit{ 0 }; // State: the state's SidePanelStateChoice::bit; QueueState: the status's SidePanelQueueStateChoice::bit; 0 for every other kind
         // ForkFamily only: the ids the window's record ALREADY names this card's family by — every anchor of
         // SidePanelFilters::forkFamiliesOf whose family holds the card, worked out by the menu builder from the card's
         // family (a family is one, whichever of its sessions names it: picked from one fork, it is the family of every other
@@ -3214,8 +3478,8 @@ namespace Agentmaster
         // takes these out of that list (a family is ✓ or ⊘, never both), with the card's own id; empty = none names it.
         std::vector<std::wstring> twinFamilyAnchors;
         // true: a line of the menu's LEAVE OUT group (SIDE_PANEL.md §2l "NOT: leave out"; the user's pick "+ menu + stats
-        // circles", 2026-12-05) — "Not in <folder>", "Not <state>", "Not tagged <tag>", "Not untagged", "Not on branch
-        // <branch>", "Not this fork family": the same value as its ✓ line, put into (or taken out of) the record's ⊘ twin.
+        // circles", 2026-12-05) — "Not in <folder>", "Not <state>", "Not on hold", "Not tagged <tag>", "Not untagged", "Not on
+        // branch <branch>", "Not this fork family": the same value as its ✓ line, put into (or taken out of) the record's ⊘ twin.
         bool negated{ false };
     };
 
@@ -3236,6 +3500,8 @@ namespace Agentmaster
             return SidePanelFacet::Branch;
         case SidePanelCardPickKind::ForkFamily:
             return SidePanelFacet::ForkFamily;
+        case SidePanelCardPickKind::QueueState:
+            return SidePanelFacet::QueueState;
         case SidePanelCardPickKind::State:
         default:
             return SidePanelFacet::State;
@@ -3285,6 +3551,9 @@ namespace Agentmaster
             case SidePanelCardPickKind::ForkFamily:
                 only.notForkFamiliesOf.push_back(pick.value);
                 break;
+            case SidePanelCardPickKind::QueueState:
+                (void)SidePanelToggleNotQueueState(only, pick.stateBit); // from no status: the bit is left out
+                break;
             default:
                 break;
             }
@@ -3309,6 +3578,9 @@ namespace Agentmaster
             break;
         case SidePanelCardPickKind::ForkFamily:
             only.forkFamiliesOf.push_back(pick.value);
+            break;
+        case SidePanelCardPickKind::QueueState:
+            (void)SidePanelToggleQueueState(only, pick.stateBit); // from no status: the bit is switched on
             break;
         default:
             break;
@@ -3429,6 +3701,8 @@ namespace Agentmaster
                     return std::find(ids.begin(), ids.end(), SidePanelFoldId(anchor)) != ids.end();
                 });
             }
+            case SidePanelCardPickKind::QueueState:
+                return (filters.notQueueStates & only.notQueueStates) != 0;
             case SidePanelCardPickKind::State:
             default:
                 return (filters.notStates & only.notStates) != 0;
@@ -3454,6 +3728,8 @@ namespace Agentmaster
                 return std::find(ids.begin(), ids.end(), SidePanelFoldId(anchor)) != ids.end();
             });
         }
+        case SidePanelCardPickKind::QueueState:
+            return (filters.queueStates & only.queueStates) != 0;
         case SidePanelCardPickKind::State:
         default:
             return (filters.states & only.states) != 0;
@@ -3570,6 +3846,9 @@ namespace Agentmaster
                     std::erase_if(filters.notForkFamiliesOf, [&](const std::wstring& anchor) { return std::find(ids.begin(), ids.end(), SidePanelFoldId(anchor)) != ids.end(); });
                     break;
                 }
+                case SidePanelCardPickKind::QueueState:
+                    filters.notQueueStates &= ~only.notQueueStates;
+                    break;
                 case SidePanelCardPickKind::State:
                 default:
                     filters.notStates &= ~only.notStates;
@@ -3607,6 +3886,10 @@ namespace Agentmaster
                     std::erase_if(filters.forkFamiliesOf, [&](const std::wstring& anchor) { return std::find(ids.begin(), ids.end(), SidePanelFoldId(anchor)) != ids.end(); });
                     break;
                 }
+                case SidePanelCardPickKind::QueueState:
+                    filters.notQueueStates |= only.notQueueStates;
+                    filters.queueStates &= ~only.notQueueStates;
+                    break;
                 case SidePanelCardPickKind::State:
                 default:
                     filters.notStates |= only.notStates;
@@ -3661,6 +3944,9 @@ namespace Agentmaster
                 std::erase_if(filters.forkFamiliesOf, [&](const std::wstring& anchor) { return std::find(ids.begin(), ids.end(), SidePanelFoldId(anchor)) != ids.end(); });
                 break;
             }
+            case SidePanelCardPickKind::QueueState:
+                filters.queueStates &= ~only.queueStates;
+                break;
             case SidePanelCardPickKind::State:
             default:
                 filters.states &= ~only.states;
@@ -3702,6 +3988,10 @@ namespace Agentmaster
                 std::erase_if(filters.notForkFamiliesOf, [&](const std::wstring& anchor) { return std::find(ids.begin(), ids.end(), SidePanelFoldId(anchor)) != ids.end(); });
                 break;
             }
+            case SidePanelCardPickKind::QueueState:
+                filters.queueStates |= only.queueStates;
+                filters.notQueueStates &= ~only.queueStates;
+                break;
             case SidePanelCardPickKind::State:
             default:
                 filters.states |= only.states;
@@ -3781,7 +4071,7 @@ namespace Agentmaster
     }
 
     // The UI Automation id of the menu's Filter line, which is also the STEM of its lines' ids ("<stem>.folder",
-    // "<stem>.folder.<N>", "<stem>.folder.exact", "<stem>.state", "<stem>.tag.<folded name>", "<stem>.untagged",
+    // "<stem>.folder.<N>", "<stem>.folder.exact", "<stem>.state", "<stem>.queue", "<stem>.tag.<folded name>", "<stem>.untagged",
     // "<stem>.branch", "<stem>.family", "<stem>.pause", "<stem>.clear"; E2E_TESTING.md §6.3). A card's menu keeps the ids it
     // had ("am.side.cardFilter"); a tab's is "am.tabmenu.filter". ⚠ The e2e driver finds the lines by these ids: add a stem,
     // never rename one.

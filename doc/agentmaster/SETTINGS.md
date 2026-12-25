@@ -451,8 +451,8 @@ Every color surface — tabs, board bands, Sessions chips, the pending dots — 
   toggle write it). No `off`: every request at off fails on Claude Code 2.1.310; a stored `off` (the default until
   2026-11-01) runs as `low` until the next click writes a level (SESSIONS.md 9.1).
 - The side panel: `sidePanelOnLeft` (true), `sidePanelScrollToSelectedTab` (true), `sidePanelFilterSections`
-  (`"active"` when the key is absent: which sections of the funnel's filter panel are open — By State, By Tag, Active
-  within —, stored as tokens `state tag active`, `""` = all folded; ONE memory for every window, written by a section
+  (`"active"` when the key is absent: which sections of the funnel's filter panel are open — By State, By Queue, By Tag,
+  Active within —, stored as tokens `state queue tag active`, `""` = all folded; ONE memory for every window, written by a section
   header's click and broadcast, SIDE_PANEL.md §2l *The sections remember*), and the seeds for new
   windows `sidePanelWidthFraction` (0.22), `sidePanelSplitFraction` (0.5), `sidePanelCollapsed` (false),
   `sidePanelSummaryHidden` (false), `sidePanelAiMode` (false: the filter box's AI toggle, SIDE_PANEL.md §2h),

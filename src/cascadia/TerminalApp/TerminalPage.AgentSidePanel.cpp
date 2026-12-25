@@ -113,6 +113,7 @@
 #include "AgentMaster/ProcessInspect.h" // ExternalClaudeRow (the Internal.h MakeSortKey overload's parameter type)
 #include "AgentMaster/ProcessObserver.h" // Activity() — the folder the Fleet Observer read for a shell tab: where the launcher opens over it (TAB_STRIP.md "The + button: the launcher")
 #include "AgentMaster/ProfileBootstrap.h" // (Internal.h convention — harmless here, keeps the include set board-identical)
+#include "AgentMaster/Scheduler.h" // GlobalPaused — a queue that Pause all holds is on hold (SIDE_PANEL.md §2l "By Queue")
 #include "AgentMaster/SessionRegistry.h" // SnapshotLiveForCards / Get
 #include "AgentMaster/SessionSearch.h" // ParseSessionQuery / MatchesQueryText / MatchesPathQuery — the Sessions grammar, reused
 #include "AgentMaster/SessionSearchAgent.h" // SharedSessionSearchAgent / SessionSearchEvent / LoadSessionIndexEntryById — the side panel's AI search, a view of the process's one search conversation (SIDE_PANEL.md §2h)
@@ -120,6 +121,7 @@
 #include "AgentMaster/SidePanelAiCopy.h" // SidePanelAiRefillText / SidePanelAiCopyExchanges / BuildSidePanelAiCopyText — ⊘ and the copy button under it (SIDE_PANEL.md §2h)
 #include "AgentMaster/SidePanelPins.h" // CompareSidePanelPins / NextSidePanelPinStamp / IsSidePanelPinStamp — Pin to Top: pinned cards first, the newest pin on top (SIDE_PANEL.md §2j)
 #include "AgentMaster/SidePanelFilters.h" // the funnel's FILTERS: the facets, the matcher, the chips, the record's edits (SIDE_PANEL.md §2l)
+#include "AgentMaster/SidePanelQueue.h" // BY QUEUE: the numbers and statuses, a session's queue facts, the card's mark and its tooltip (SIDE_PANEL.md §2l)
 #include "AgentMaster/SidePanelHeader.h" // the HEADER LINE: where each button stands in both docks, which the user hid, the panel's narrowest width, the Search button's words (SIDE_PANEL.md §2w)
 #include "AgentMaster/SidePanelHistory.h" // the closed sessions: the three views, their scopes, text rule, facts, order, ranges and divider geometry (SIDE_PANEL.md §2r, §2w)
 #include "AgentMaster/SidePanelStats.h" // the STATS ROW under the filter box: the per-state counts, the circles and how each looks, the count's words, every circle's texts (SIDE_PANEL.md §2s)
@@ -521,6 +523,9 @@ namespace
     // The font that holds the branch symbol and the state's dot as plain (never color-emoji) glyphs. Named explicitly: left
     // to font fallback, a symbol that the emoji font also has could be drawn as an emoji.
     constexpr const wchar_t* kSidePanelSymbolFont = L"Segoe UI Symbol";
+    // The font the ⏳ of a queued prompt is drawn from (SIDE_PANEL.md §2l "By Queue"). Named for the opposite reason: it IS the color
+    // emoji the tab badge shows, and font fallback could pick Segoe UI Symbol's plain one.
+    constexpr const wchar_t* kSidePanelEmojiFont = L"Segoe UI Emoji";
     // How long the session index may go unasked while a fork family filters the list (ms): a fork made in a "+" tab, or
     // one whose registry link the panel never saw (it was collapsed, or behind the AI view), is known to the index alone,
     // and the index refreshes only when asked. FIVE MINUTES, not seconds: a refresh is not free — it lists every transcript
@@ -535,6 +540,27 @@ namespace
     constexpr double kSidePanelFilterPanelWidth = 248.0;
     // A section's rows are indented by this much under its header (DIPs), so they read as the section's, like a submenu's.
     constexpr double kSidePanelFilterIndentPx = 14.0;
+    // The numbers under By Queue's Queued stand one level deeper than their section's rows and have no icon: this much more indent,
+    // and an icon column just wide enough to part the check from the number (DIPs), so their words start under "Queued".
+    constexpr double kSidePanelFilterNumberIndentPx = 18.0;
+    constexpr double kSidePanelFilterNumberIconPx = 4.0;
+    // The size of By Queue's signs in the panel's rows (DIPs): the ⏳ and the icon font's ⏸ ▶ ✕ ✓.
+    constexpr double kSidePanelFilterQueueSignPx = 11.0;
+    // THE QUEUE MARK on a card's folder line (SIDE_PANEL.md §2l "By Queue"; the user's pick of 2026-12-25, "A mark and a number").
+    // Its word and number are the folder line's own size; its signs a little smaller, because an icon fills its box where a
+    // digit does not.
+    constexpr double kSidePanelQueueMarkFontSize = 10.0;
+    constexpr double kSidePanelQueueMarkGlassSize = 9.5; // ⏳, from the emoji font
+    constexpr double kSidePanelQueueMarkSignSize = 8.5; // ⏸ and ✕, from the icon font
+    // The mark's line height, fixed whatever fonts its signs come from, and a hair under the folder line's own (Segoe UI at 10
+    // DIPs: 13.3). ⚠ The virtual list counts every card as ONE height: a mark whose emoji made its line taller would put every
+    // row below it out of place.
+    constexpr double kSidePanelQueueMarkLineHeight = 13.0;
+    constexpr double kSidePanelQueueMarkGapPx = 6.0; // the air between the folder's words (which end in "…") and the mark
+    // The mark's inks on a card's dark body: a failure's red, a shade lighter than the funnel row's sign so its word reads at 10
+    // DIPs, and the light gray of a number that is on its way (the on-hold amber is the status table's own).
+    constexpr Color kSidePanelQueueFailedInk{ 0xFF, 0xFF, 0x8F, 0x86 };
+    constexpr Color kSidePanelQueueWayInk{ 0xFF, 0xE8, 0xE8, 0xE8 };
     // The half-filled dot of the Closed tabs row and of a chip that names Closed alone (SIDE_PANEL.md §2l "Closed tabs"): the
     // stats line's closed circle, smaller (DIPs). Larger than the state rows' ● (text: a disc of 4.7 DIPs at their 11 px),
     // because its hollow half must still read as hollow; EVEN, so the edge between the halves falls on a whole pixel at 100%.
@@ -703,6 +729,39 @@ namespace
     {
         auto t = Text(glyph, size, false, opacity);
         t.FontFamily(winrt::Windows::UI::Xaml::Media::FontFamily{ kSidePanelFluentFont });
+        return t;
+    }
+
+    // An opaque color from 0xRRGGBB: the pure tables name their colors without WinRT's type (SidePanelQueueStateChoice::rgb).
+    //   rgb     - the color.
+    //   returns - it, opaque.
+    //   throws  - nothing.
+    Color SidePanelRgb(uint32_t rgb) noexcept
+    {
+        return Color{ 0xFF, static_cast<uint8_t>(rgb >> 16), static_cast<uint8_t>(rgb >> 8), static_cast<uint8_t>(rgb) };
+    }
+
+    // The app's sign of a queued prompt, ⏳ (SIDE_PANEL.md §2l "By Queue"): the By Queue section and its Queued row, the queued
+    // chip, the counts line's circle.
+    //   size    - its font size (DIPs).
+    //   returns - the element, vertically centered like every Text.
+    //   throws  - hresult_error from creating it (the callers' builds contain it).
+    TextBlock SidePanelHourglass(double size)
+    {
+        auto t = Text(::Agentmaster::kSidePanelQueuedGlyph, size, false, 1.0);
+        t.FontFamily(winrt::Windows::UI::Xaml::Media::FontFamily{ kSidePanelEmojiFont });
+        return t;
+    }
+
+    // One queue status's sign in its color (⏸ on hold, ▶ on its way, ✕ failed prompt, ✓ all sent, a gray ⏸ runner paused).
+    //   choice  - the status (SidePanelQueue.h's table).
+    //   size    - its font size (DIPs).
+    //   returns - the element.
+    //   throws  - hresult_error from creating it (the callers' builds contain it).
+    TextBlock SidePanelQueueStateSign(const ::Agentmaster::SidePanelQueueStateChoice& choice, double size)
+    {
+        auto t = SidePanelFluentGlyph(choice.glyph, size, 1.0);
+        t.Foreground(SolidColorBrush{ SidePanelRgb(choice.rgb) });
         return t;
     }
 
@@ -973,8 +1032,8 @@ namespace
     // §2l "NOT: leave out")? What lights the row's ⊘ button, draws its words in the NOT color and puts ⊘ in its check column.
     //   row     - the row (what it stands for).
     //   filters - the window's record.
-    //   returns - true for a state, tag, Untagged, flag or Active within window the record leaves out; false for every other
-    //             row (By Folder…, a section, "Any time", Clear).
+    //   returns - true for a state, queue number, queue status, tag, Untagged, flag or Active within window the record leaves
+    //             out — for Queued, all of its numbers —; false for every other row (By Folder…, a section, "Any time", Clear).
     //   throws  - std::bad_alloc (a tag fold).
     bool SidePanelFilterRowLeftOut(const winrt::TerminalApp::implementation::AgentSidePanelFilterRowView& row, const ::Agentmaster::SidePanelFilters& filters)
     {
@@ -984,6 +1043,10 @@ namespace
         {
         case Kind::State:
             return (filters.notStates & row.stateBit) != 0;
+        case Kind::Queued:
+            return (filters.notQueued & row.stateBit) == row.stateBit; // a number: its one bit; Queued: every one of its three
+        case Kind::QueueState:
+            return (filters.notQueueStates & row.stateBit) != 0;
         case Kind::Tag:
         {
             const std::wstring folded = ::Agentmaster::FoldTagName(row.tag);
@@ -1013,7 +1076,8 @@ namespace
     }
 
     // The two texts one row of the funnel's panel shows from the record and the census: its CHECK column (a pick row: "✓",
-    // "⊘" while its value is left out, or nothing; an Active within row: "●" for the window in effect, "⊘" for the window left
+    // "⊘" while its value is left out, or nothing; By Queue's Queued also "–" while only some of its numbers are picked; an
+    // Active within row: "●" for the window in effect, "⊘" for the window left
     // out, "○" for the others; a section header: "⌄" expanded, "›" folded) and its COUNT column (how many sessions would be
     // listed with that pick, every other facet as it is — the row's own ⊘ lifted, as its ✓ click lifts it; a section header:
     // what is picked in it, and what is left out). By Folder… and Clear show neither. One function for the build and the
@@ -1058,6 +1122,13 @@ namespace
                 const auto notN = std::popcount(filters.notStates & ::Agentmaster::kSidePanelAllStateBits);
                 picked = summary(static_cast<size_t>(n), static_cast<size_t>(notN));
             }
+            else if (row.facet == SidePanelFacet::Queued)
+            {
+                // By Queue's two questions in one count; Queued picked whole is one pick, as it was one click.
+                const auto statuses = [](uint32_t bits) { return static_cast<size_t>(std::popcount(bits & ::Agentmaster::kSidePanelAllQueueStateBits)); };
+                picked = summary(::Agentmaster::SidePanelQueuedPickCount(filters.queued) + statuses(filters.queueStates),
+                                 ::Agentmaster::SidePanelQueuedPickCount(filters.notQueued) + statuses(filters.notQueueStates));
+            }
             else if (row.facet == SidePanelFacet::Tag)
             {
                 const size_t n = filters.tags.size() + (filters.untagged ? 1u : 0u);
@@ -1096,6 +1167,31 @@ namespace
                 }
             }
             return { mark((filters.states & row.stateBit) != 0), std::wstring{} };
+        }
+        case Kind::Queued:
+        {
+            // The sessions of every number the row stands for: one number's own, or — a queue being in exactly one of them — the
+            // sum of Queued's three.
+            size_t count = 0;
+            for (size_t i = 0; i < std::size(::Agentmaster::kSidePanelQueuedChoices); ++i)
+            {
+                count += (row.stateBit & ::Agentmaster::kSidePanelQueuedChoices[i].bit) != 0 ? census.queued[i] : 0u;
+            }
+            const uint32_t held = filters.queued & row.stateBit;
+            if (held != 0 && held != row.stateBit && !leftOut)
+            {
+                return { L"\x2013", std::to_wstring(count) }; // – : some of Queued's numbers, not all (a click picks the rest)
+            }
+            return { mark(held != 0), std::to_wstring(count) };
+        }
+        case Kind::QueueState:
+        {
+            size_t count = 0;
+            for (size_t i = 0; i < std::size(::Agentmaster::kSidePanelQueueStateChoices); ++i)
+            {
+                count = ::Agentmaster::kSidePanelQueueStateChoices[i].bit == row.stateBit ? census.queueStates[i] : count;
+            }
+            return { mark((filters.queueStates & row.stateBit) != 0), std::to_wstring(count) };
         }
         case Kind::Tag:
         {
@@ -1149,7 +1245,7 @@ namespace
     }
 
     // Can a row of the funnel's panel be LEFT OUT — does it get a ⊘ (SIDE_PANEL.md §2l "NOT: leave out"; the user's pick "⊘
-    // beside each row")? Every row that stands for a value: a state, a tag, Untagged, a flag, an Active within window. Not By
+    // beside each row")? Every row that stands for a value: a state, a queue number or status, a tag, Untagged, a flag, an Active within window. Not By
     // Folder… (its submenu's lines have their own ⊘), a section header, "Any time" (no value) or Clear.
     //   row     - the row.
     //   returns - true when the row gets a ⊘.
@@ -1157,8 +1253,23 @@ namespace
     bool SidePanelFilterRowCanBeLeftOut(const winrt::TerminalApp::implementation::AgentSidePanelFilterRowView& row) noexcept
     {
         using Kind = winrt::TerminalApp::implementation::AgentSidePanelFilterRowView::Kind;
-        return row.kind == Kind::State || row.kind == Kind::Tag || row.kind == Kind::Untagged || row.kind == Kind::Flag ||
-               (row.kind == Kind::Active && row.minutes != 0);
+        return row.kind == Kind::State || row.kind == Kind::Queued || row.kind == Kind::QueueState || row.kind == Kind::Tag ||
+               row.kind == Kind::Untagged || row.kind == Kind::Flag || (row.kind == Kind::Active && row.minutes != 0);
+    }
+
+    // What a pick row of the funnel's panel says to UI Automation, whose checks and colors are pixels only: one wording for the fill
+    // and the in-place refresh.
+    //   leftOut - the row's value is left out (⊘).
+    //   check   - the row's check column, as SidePanelFilterRowTexts wrote it.
+    //   returns - "left out"; "checked" (✓, or ● for the window in effect); "partly checked" (–, Queued with some of its numbers
+    //             picked); "" otherwise. A view of a literal.
+    //   throws  - nothing.
+    std::wstring_view SidePanelFilterRowStatus(bool leftOut, std::wstring_view check) noexcept
+    {
+        return leftOut                                     ? std::wstring_view{ L"left out" } :
+               check == L"\x2713" || check == L"\x25CF" ? std::wstring_view{ L"checked" } :
+               check == L"\x2013"                        ? std::wstring_view{ L"partly checked" } :
+                                                             std::wstring_view{};
     }
 
     // Are two colors the same, channel by channel (the projected struct's own comparison is not relied on)?
@@ -1341,8 +1452,41 @@ namespace
         return view.open ? StateColor(view.base.model.state) : kSidePanelAiClosedColor;
     }
 
+    // The queue mark a card's model asks for (SIDE_PANEL.md §2l "By Queue"), in the pure rules' own type. The model holds it as
+    // plain values because TerminalPage.h does not know that type.
+    //   model   - the card's model.
+    //   returns - the mark.
+    //   throws  - nothing.
+    ::Agentmaster::SidePanelQueueMark SidePanelQueueMarkOfModel(const winrt::TerminalApp::implementation::AgentSidePanelCardModel& model) noexcept
+    {
+        return ::Agentmaster::SidePanelQueueMark{ model.queueFailed, model.queueWaiting, model.queueOnHold };
+    }
+
+    // Put a session's queue mark into its card's model: one way for the open cards, the closed ones and the AI view's results.
+    //   model   - the model to write.
+    //   queue   - the session's queue facts (SidePanelQueueFactsOf).
+    //   throws  - nothing.
+    void SidePanelSetModelQueueMark(winrt::TerminalApp::implementation::AgentSidePanelCardModel& model, const ::Agentmaster::SidePanelQueueFacts& queue) noexcept
+    {
+        const auto mark = ::Agentmaster::SidePanelQueueMarkOf(queue);
+        model.queueFailed = mark.failed;
+        model.queueWaiting = mark.waiting;
+        model.queueOnHold = mark.onHold;
+    }
+
+    // A card's queue mark as one facet of its ITEM STATUS: "queue: 2 prompts wait, on hold". One function, so a session card and an
+    // AI result card of the same session never read differently.
+    //   model   - the card's model.
+    //   returns - the words; "" while the card has no mark (AgentItemStatus::Add skips an empty facet).
+    //   throws  - std::bad_alloc.
+    std::wstring SidePanelQueueStatusWords(const winrt::TerminalApp::implementation::AgentSidePanelCardModel& model)
+    {
+        const std::wstring words = ::Agentmaster::SidePanelQueueMarkWords(SidePanelQueueMarkOfModel(model));
+        return words.empty() ? words : L"queue: " + words;
+    }
+
     // A RESULT card's ITEM STATUS (E2E_TESTING.md §6.3), written on its title like a session card's: the state word — or
-    // "closed" for a session with no tab — then its tags, then "selected". The session card's own composer
+    // "closed" for a session with no tab — then its queue, its tags, then "selected". The session card's own composer
     // (SidePanelApplyCardItemStatus) would read a closed session as "idle", which is not what the card shows.
     //   view     - the result card; a card with no title yet is skipped.
     //   selected - the card's session is the side panel's selected session.
@@ -1364,6 +1508,7 @@ namespace
         status.Add(view.open ? impl::AgentStateWord(view.base.model.state) : std::wstring_view{ L"closed" })
             .Add(impl::kAgentStatusCodex, view.base.model.codex)
             .Add(impl::kAgentStatusPinnedToTop, view.base.model.pinned) // SIDE_PANEL.md §2j: the band's pushpin, in words
+            .Add(SidePanelQueueStatusWords(view.base.model)) // SIDE_PANEL.md §2l "By Queue": the folder line's mark, in words
             .Add(impl::kAgentStatusBeingRenamed, view.base.model.titleWriting) // AI_TITLES.md §13: the title's pulse, in words
             .Add(tags)
             .Add(impl::kAgentStatusSelected, selected);
@@ -1546,7 +1691,7 @@ namespace
     // Agentmaster (accessibility, E2E_TESTING.md §6.3, 2026-10-23): a card's ITEM STATUS, the words for what its status
     // icon, its border and its tag strip show — written on its TITLE, because the card itself (a Grid over childless
     // Borders) has no automation peer. Called by every path that changes one of them: the model apply (state, draft,
-    // unread ring, warm cache, tags) and the selection restyle (the border). AgentAutomation.h's words in its order, so
+    // unread ring, warm cache, queue, tags) and the selection restyle (the border). AgentAutomation.h's words in its order, so
     // the card reads like the same session's tab and board card: "running; unsent draft; tags: release; selected".
     // Before, the side panel showed all of it as pixels only, and the e2e suite read the selection from its effects.
     //   view     - the card; a card with no title yet is skipped.
@@ -1576,6 +1721,7 @@ namespace
             .Add(impl::kAgentStatusCacheWarm, model.cacheWarm)
             .Add(impl::kAgentStatusPinnedToTop, model.pinned) // SIDE_PANEL.md §2j: the band's pushpin, in words
             .Add(impl::kAgentStatusNote, model.hasNote) // SESSION_NOTES.md §4c: the band's note glyph, in words
+            .Add(SidePanelQueueStatusWords(model)) // SIDE_PANEL.md §2l "By Queue": the folder line's mark, in words
             .Add(impl::kAgentStatusBeingRenamed, model.titleWriting) // AI_TITLES.md §13: the title's pulse, in words
             .Add(tags)
             .Add(impl::kAgentStatusSelected, selected);
@@ -1762,6 +1908,7 @@ namespace
         uint32_t cacheMinutes{ 5 }; // the server cache's lifetime (AppSettings::serverCacheMinutes, 0 -> 5 — the tab strip's and the board's normalization)
         int64_t nowMs{ 0 }; // the registry's clock (system-clock ms) the warmth is judged at
         uint32_t cacheWarmArgb{ 0 }; // the crown's fire color over the card body, 0xAARRGGBB (CacheWarmSparkColorFor)
+        bool runnerPausedForAll{ false }; // Pause all is on: every waiting prompt but the phone's is on hold (the queue mark, SIDE_PANEL.md §2l "By Queue")
     };
 
     // The cache-warm crown's color on a card: the tab strip's fire pair (CacheWarmSparkColorFor) picked against the card
@@ -1774,16 +1921,18 @@ namespace
     }
 
     // Read the per-update indicator inputs (see SidePanelIndicatorInputs).
-    //   settings — this window's settings copy (serverCacheMinutes).
-    //   returns  — the inputs.
-    //   throws   — std::bad_alloc only (the census copy); CurrentUnreadSessionIds itself never throws.
-    SidePanelIndicatorInputs SidePanelReadIndicatorInputs(const ::Agentmaster::AppSettings& settings)
+    //   settings           — this window's settings copy (serverCacheMinutes).
+    //   runnerPausedForAll — Pause all, as the page reads it (_SidePanelRunnerPausedForAll).
+    //   returns            — the inputs.
+    //   throws             — std::bad_alloc only (the census copy); CurrentUnreadSessionIds itself never throws.
+    SidePanelIndicatorInputs SidePanelReadIndicatorInputs(const ::Agentmaster::AppSettings& settings, bool runnerPausedForAll)
     {
         SidePanelIndicatorInputs in;
         in.unreadIds = ::Agentmaster::CurrentUnreadSessionIds();
         in.cacheMinutes = settings.serverCacheMinutes ? settings.serverCacheMinutes : 5;
         in.nowMs = NowMs();
         in.cacheWarmArgb = SidePanelCacheWarmArgb();
+        in.runnerPausedForAll = runnerPausedForAll;
         return in;
     }
 
@@ -1791,7 +1940,7 @@ namespace
     // this update's shared lookups — a plain record that _SidePanelApplyCardModel compares, value by value,
     // with the one the card shows now.
     //   s                 — the session (its queue and transcript texts are empty in the lean copy; nothing
-    //                       here reads them).
+    //                       here reads them: the queue mark comes from its glance, QueueGlanceFor).
     //   mode              — the GLOBAL tab-color mode (the band color and the effective working dir).
     //   tags              — the session's bookmark tags in add order (the card's tag cache).
     //   tagColors         — this tags epoch's LoadAllTagColors() (empty when no rendered card is tagged).
@@ -1859,6 +2008,7 @@ namespace
         {
             m.dirLine += L" / " + s.branch;
         }
+        SidePanelSetModelQueueMark(m, ::Agentmaster::SidePanelQueueFactsOf(s, indicators.runnerPausedForAll)); // the folder line's right end
         m.tags = tags;
         m.tagArgb.reserve(tags.size());
         for (const auto& tag : tags)
@@ -2238,6 +2388,9 @@ namespace winrt::TerminalApp::implementation
         std::vector<AgentSidePanelCardModel> models; // parallel to `order`: each listed row's card model (closed, dimmed)
         std::unordered_map<std::wstring, uint32_t> indexById; // a candidate's id -> its index (a gesture's facts)
         size_t inScope{ 0 }; // every closed session before the text and the filters: the chips row's "of M" adds it
+        // The closed sessions with a prompt waiting that every filter but By Queue's numbers (and By State, as for `order`) keeps:
+        // their part of the counts line's ⏳. Counted here, on the worker: the list update must not judge thousands of rows for it.
+        size_t queued{ 0 };
         std::unordered_set<std::wstring> openExtraIds; // OPEN sessions whose text only the touched-paths scope matched (the open cards OR it in)
         bool catalogReady{ false }; // the session index had published a catalog when the query ran
         bool catalogComplete{ false }; // ...holding every session on disk (SessionCatalog::Complete)
@@ -2507,6 +2660,7 @@ namespace winrt::TerminalApp::implementation
             {
                 m.dirLine += L" / " + row.branch;
             }
+            SidePanelSetModelQueueMark(m, row.queue); // what waited when its tab closed, on hold
             m.tags = row.tags;
             m.tagArgb.reserve(row.tags.size());
             std::wstring tagsLine;
@@ -2669,6 +2823,10 @@ namespace winrt::TerminalApp::implementation
                 row.known = rec != nullptr;
                 row.hasMessages = e.stats.userPrompts > 0 || (rec && (rec->turnStartUnixMs > 0 || rec->convLastActivityUnixMs > 0));
                 row.draft = rec && !rec->pendingInput.empty();
+                if (rec)
+                {
+                    row.queue = SidePanelQueueFactsOf(*rec, /*globalPause*/ false); // Pause all changes nothing for a closed session: its prompts wait either way
+                }
                 return row;
             };
             // A row from a registry record alone (a session closed since the index's last read, or one the index has not reached).
@@ -2692,6 +2850,7 @@ namespace winrt::TerminalApp::implementation
                 row.known = true;
                 row.hasMessages = true;
                 row.draft = !s.pendingInput.empty();
+                row.queue = SidePanelQueueFactsOf(s, /*globalPause*/ false); // as above
                 return row;
             };
             // The session store's per-row facts, shared by both kinds of row.
@@ -2794,15 +2953,22 @@ namespace winrt::TerminalApp::implementation
             for (uint32_t i = 0; i < static_cast<uint32_t>(out.candidates.size()); ++i)
             {
                 out.indexById.emplace(out.candidates[i].id, i);
+                const bool waits = out.candidates[i].queue.waiting != 0;
                 if (matcher)
                 {
                     const std::wstring foldedId = SidePanelFoldId(out.candidates[i].id);
                     const bool inFamily = in.forkFamilyApplies && in.forkFamily.count(foldedId) != 0;
                     const bool inNotFamily = in.notForkFamilyApplies && in.notForkFamily.count(foldedId) != 0;
-                    if (!matcher->Matches(SidePanelHistoryFactsOf(out.candidates[i], folderKeys, inFamily, inNotFamily), /*textOk*/ true))
+                    const uint32_t passed = matcher->Passed(SidePanelHistoryFactsOf(out.candidates[i], folderKeys, inFamily, inNotFamily), /*textOk*/ true);
+                    out.queued += waits && SidePanelPassesAllButMask(passed, SidePanelFacetPairBits(SidePanelFacet::Queued)) ? 1u : 0u;
+                    if (passed != kSidePanelAllFacets)
                     {
                         continue;
                     }
+                }
+                else
+                {
+                    out.queued += waits ? 1u : 0u;
                 }
                 out.order.push_back(i);
             }
@@ -7109,7 +7275,7 @@ namespace winrt::TerminalApp::implementation
             _sidePanelForkFamilyListSize = onlyNotFamilies ? _sidePanelNotForkFamilyIndexSize : _sidePanelForkFamilyIndexSize;
             // The status icon's per-update inputs (SIDE_PANEL.md §2g) — read here, before the rows, because the Unread filter
             // (SIDE_PANEL.md §2l) judges membership by the same census the rings show.
-            const SidePanelIndicatorInputs indicators = SidePanelReadIndicatorInputs(_appSettings);
+            const SidePanelIndicatorInputs indicators = SidePanelReadIndicatorInputs(_appSettings, _SidePanelRunnerPausedForAll());
             // The FILTERS (SIDE_PANEL.md §2l): compiled once per update (folder keys, folded tag names, this update's clock). An
             // unfiltered window builds no matcher and judges nothing beyond the typed text — the list as before the feature.
             // ONLY WHAT APPLIES narrows ("Pause filter, Resume filter and a chip's click"): the matcher compiles the record
@@ -7199,6 +7365,11 @@ namespace winrt::TerminalApp::implementation
                     {
                         stats.Note(s.state);
                     }
+                    // The queue's circle, by the same rule with ITS facet left out (SIDE_PANEL.md §2l "By Queue").
+                    if (facts.queue.waiting != 0 && ::Agentmaster::SidePanelPassesAllButMask(passed, ::Agentmaster::SidePanelFacetPairBits(::Agentmaster::SidePanelFacet::Queued)))
+                    {
+                        ++stats.queued;
+                    }
                     if (passed != ::Agentmaster::kSidePanelAllFacets)
                     {
                         continue; // a filter hides it
@@ -7207,6 +7378,7 @@ namespace winrt::TerminalApp::implementation
                 else
                 {
                     stats.Note(s.state); // nothing narrows past the typed text (judged above): listed, so counted
+                    stats.queued += ::Agentmaster::QueueGlanceFor(s).waiting != 0 ? 1u : 0u;
                 }
                 rows.push_back(CardRow{ MakeSortKey(s), &s });
             }
@@ -7443,6 +7615,8 @@ namespace winrt::TerminalApp::implementation
                     // The closed circle's count, faceted like every state's: what the query found, By State left out — so while a
                     // state pick hides these rows, the dimmed circle still says how many a click on it brings back.
                     stats.closed = history->order.size();
+                    // The queue's circle counts the closed sessions that a click on it would list: none while By State hides them.
+                    stats.queued += ::Agentmaster::SidePanelStatesKeepClosed(_sidePanelFilters) ? history->queued : 0u;
                 }
             }
 
@@ -7981,10 +8155,23 @@ namespace winrt::TerminalApp::implementation
         v.stateLine.Children().Append(v.stateRow);
         body.Children().Append(v.stateLine);
 
-        // Dir/branch line: "<leaf>[ / <branch>]", dim — the card's place at a glance (the full path rides the tooltip).
+        // Folder line: [ dir / branch * ][ queue mark Auto ]. The words "<leaf>[ / <branch>]", dim — the card's place at a glance
+        // (the full path rides the tooltip) — take the star column and end in "…" where the mark needs the room; the mark
+        // (SIDE_PANEL.md §2l "By Queue") is added by the model, and an empty Auto column takes no width.
+        v.dirRow = Grid{};
+        v.dirRow.Margin(ThicknessHelper::FromLengths(6, 0, 6, 4));
+        {
+            ColumnDefinition dirCol{};
+            dirCol.Width(GridLengthHelper::FromValueAndType(1, GridUnitType::Star));
+            ColumnDefinition markCol{};
+            markCol.Width(GridLengthHelper::FromValueAndType(0, GridUnitType::Auto));
+            v.dirRow.ColumnDefinitions().Append(dirCol);
+            v.dirRow.ColumnDefinitions().Append(markCol);
+        }
         v.dirLine = Text(L"", 10, false, 0.55);
-        v.dirLine.Margin(ThicknessHelper::FromLengths(6, 0, 6, 4));
-        body.Children().Append(v.dirLine);
+        Grid::SetColumn(v.dirLine, 0);
+        v.dirRow.Children().Append(v.dirLine);
+        body.Children().Append(v.dirRow);
 
         v.card.Children().Append(body); // second: over the background
         return v;
@@ -9134,6 +9321,10 @@ namespace winrt::TerminalApp::implementation
         {
             view.dirLine.Text(winrt::hstring{ model.dirLine });
         }
+        if (fresh || SidePanelQueueMarkOfModel(model) != SidePanelQueueMarkOfModel(shown))
+        {
+            _SidePanelApplyCardQueue(view, model, id);
+        }
         if ((fresh || model.tipTitle != shown.tipTitle || model.tipText != shown.tipText) && !_sidePanelSummaryHidden)
         {
             // On an element that already has a tip, AgentSetTitledTip only updates the recorded text (no
@@ -9392,6 +9583,132 @@ namespace winrt::TerminalApp::implementation
         if (const auto icon = view.noteGlyph.Child().try_as<FontIcon>())
         {
             icon.Foreground(model.darkInk ? Fill(0xFF, 0x10, 0x10, 0x10) : Fill(0xFF, 0xF0, 0xF0, 0xF0));
+        }
+    }
+
+    void TerminalPage::_SidePanelApplyCardQueue(AgentSidePanelCardView& view, const AgentSidePanelCardModel& model, const std::wstring& id)
+    {
+        namespace docs = winrt::Windows::UI::Xaml::Documents;
+        if (!view.dirRow)
+        {
+            return;
+        }
+        const auto mark = SidePanelQueueMarkOfModel(model);
+        if (!mark.Shown())
+        {
+            if (view.queueMark)
+            {
+                // Its tooltip may be up, or about to open: an element taken out from under the pointer need not raise its
+                // PointerExited, and the shared tip would then stay over the card.
+                AgentCloseTipsIn(view.queueMark);
+                SidePanelRemoveChild(view.dirRow, view.queueMark);
+                view.queueMark = nullptr;
+            }
+            return;
+        }
+        if (!view.queueMark)
+        {
+            auto text = Text(L"", kSidePanelQueueMarkFontSize, false, 1.0);
+            text.TextTrimming(TextTrimming::None); // it is a sign and a number: the folder's words give way, never these
+            text.LineHeight(kSidePanelQueueMarkLineHeight);
+            text.LineStackingStrategy(LineStackingStrategy::BlockLineHeight); // the emoji font's taller box must not grow the line
+            // Padding, not margin, for part of the gap: the pointer finds the mark a little before its first sign.
+            text.Margin(ThicknessHelper::FromLengths(kSidePanelQueueMarkGapPx / 2.0, 0, 0, 0));
+            text.Padding(ThicknessHelper::FromLengths(kSidePanelQueueMarkGapPx / 2.0, 0, 0, 0));
+            AgentSetAutomationId(text, AgentAutomationIdFor(L"am.side.queue.", id));
+            // ⚠ A TOOLTIP ZONE OF ITS OWN on the card (the tag strip's "+N" recipe, _SidePanelMakeTagStrip): the card's tip covers
+            // all of it and pointer events bubble, so the mark's entry must arm ITS tip and stop there. The order of these
+            // handlers is the point: first the tip's text is rewritten, then the tip helper (hooked by AgentSetTip) arms it, then
+            // the last one keeps the event from the card. They hold the page and the card weakly — the mark lives inside the
+            // card — and the session id by value.
+            const auto weakThis = get_weak();
+            const auto cardWeak = winrt::make_weak(view.card);
+            text.PointerEntered([weakThis, id](const IInspectable& sender, const PointerRoutedEventArgs&) {
+                const auto self = weakThis.get();
+                const auto el = sender.try_as<UIElement>();
+                if (self && el)
+                {
+                    self->_SidePanelRefreshQueueTip(id, el); // noexcept
+                }
+            });
+            AgentSetTip(text, winrt::hstring{ ::Agentmaster::SidePanelQueueMarkWords(mark) }); // opens soon after the pointer rests: the mark is small, and resting on it is a question
+            text.PointerEntered([weakThis, cardWeak, id](const IInspectable&, const PointerRoutedEventArgs& e) {
+                if (const auto c = cardWeak.get())
+                {
+                    AgentCloseTipOn(c); // the card's tip alone: AgentCloseTipsIn would also cancel the mark's, armed just now
+                }
+                e.Handled(true);
+                if (const auto self = weakThis.get())
+                {
+                    self->_SidePanelSuspendCardToolTip(id); // "Sum" off: the rich session card would open over the mark's tip (a no-op otherwise)
+                }
+            });
+            text.PointerMoved([](const IInspectable&, const PointerRoutedEventArgs& e) {
+                e.Handled(true); // a move reaching the card would arm its tip again (the tip helper has seen the move already)
+            });
+            Grid::SetColumn(text, 1);
+            view.dirRow.Children().Append(text);
+            view.queueMark = text;
+        }
+        // The signs and words, written afresh: two or three runs, and only when the mark changed.
+        const auto runs = view.queueMark.Inlines();
+        runs.Clear();
+        const auto run = [&runs](const std::wstring& words, const wchar_t* font, double size, const Color& ink) {
+            docs::Run r{};
+            r.Text(winrt::hstring{ words });
+            if (font)
+            {
+                r.FontFamily(winrt::Windows::UI::Xaml::Media::FontFamily{ font });
+            }
+            r.FontSize(size);
+            r.Foreground(SolidColorBrush{ ink });
+            runs.Append(r);
+        };
+        if (mark.failed)
+        {
+            const auto* const failed = ::Agentmaster::SidePanelQueueStateChoiceOf(::Agentmaster::kSidePanelQueueFailedBit); // a table entry: never null
+            run(failed->glyph, kSidePanelFluentFont, kSidePanelQueueMarkSignSize, kSidePanelQueueFailedInk);
+            run(std::wstring{ L" " } + ::Agentmaster::kSidePanelQueueFailedWord + (mark.waiting != 0 ? L"   " : L""), nullptr, kSidePanelQueueMarkFontSize, kSidePanelQueueFailedInk);
+        }
+        if (mark.waiting != 0)
+        {
+            const auto* const hold = ::Agentmaster::SidePanelQueueStateChoiceOf(::Agentmaster::kSidePanelQueueHoldBit);
+            const Color ink = mark.onHold ? SidePanelRgb(hold->rgb) : kSidePanelQueueWayInk;
+            if (mark.onHold)
+            {
+                run(hold->glyph, kSidePanelFluentFont, kSidePanelQueueMarkSignSize, ink);
+            }
+            else
+            {
+                run(::Agentmaster::kSidePanelQueuedGlyph, kSidePanelEmojiFont, kSidePanelQueueMarkGlassSize, ink);
+            }
+            run(L" " + std::to_wstring(mark.waiting), nullptr, kSidePanelQueueMarkFontSize, ink);
+        }
+        // Its signs name nothing by themselves; a hover rewrites the tooltip with the prompts, this keeps it true until then.
+        const std::wstring words = ::Agentmaster::SidePanelQueueMarkWords(mark);
+        AgentSetAccessibleName(view.queueMark, L"Queue: " + words);
+        AgentSetTip(view.queueMark, winrt::hstring{ words });
+    }
+
+    void TerminalPage::_SidePanelRefreshQueueTip(const std::wstring& id, const UIElement& mark) noexcept
+    {
+        try
+        {
+            // The FULL record: the prompts' words are in no card copy. One session, once per hover.
+            const auto session = _sessionRegistry ? _sessionRegistry->Get(id) : std::nullopt;
+            if (!session || !mark)
+            {
+                return; // gone since its card was drawn: the text it had stands until the card goes
+            }
+            const std::wstring tip = ::Agentmaster::SidePanelQueueTip(*session, _SidePanelRunnerPausedForAll());
+            if (!tip.empty())
+            {
+                AgentSetTip(mark, winrt::hstring{ tip });
+            }
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"_SidePanelRefreshQueueTip"); // the tooltip says how many wait, without the prompts
         }
     }
 
@@ -12655,6 +12972,11 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
+    bool TerminalPage::_SidePanelRunnerPausedForAll() const noexcept
+    {
+        return _scheduler && _scheduler->GlobalPaused();
+    }
+
     ::Agentmaster::SidePanelFilterFacts TerminalPage::_SidePanelFilterFactsOf(const ::Agentmaster::SessionInfo& s, bool needTags, bool needFavorite, const std::vector<std::wstring>& unreadSorted)
     {
         ::Agentmaster::SidePanelFilterFacts f;
@@ -12666,6 +12988,7 @@ namespace winrt::TerminalApp::implementation
             f.inferredKey = s.inferredWorkingDir.empty() ? std::wstring{} : ::Agentmaster::NormDirKey(s.inferredWorkingDir);
         }
         f.state = s.state;
+        f.queue = ::Agentmaster::SidePanelQueueFactsOf(s, _SidePanelRunnerPausedForAll()); // from the copy's glance: a few comparisons, no prompt is read
         f.tags = needTags ? &_SidePanelTagsOf(s.id) : nullptr; // valid until the cache drops the entry (after the caller's loop)
         f.draft = !s.pendingInput.empty(); // the lean snapshot keeps the draft (the cards' 3 dots)
         f.unread = std::binary_search(unreadSorted.begin(), unreadSorted.end(), s.id); // the census the rings show
@@ -12749,6 +13072,32 @@ namespace winrt::TerminalApp::implementation
         const uint32_t statePair = ::Agentmaster::SidePanelFacetPairBits(SidePanelFacet::State);
         const uint32_t tagPair = ::Agentmaster::SidePanelFacetPairBits(SidePanelFacet::Tag);
         const uint32_t activePair = ::Agentmaster::SidePanelFacetPairBits(SidePanelFacet::Active);
+        // BY QUEUE (SIDE_PANEL.md §2l "By Queue"), for an open and a closed session alike: the one number its queue is in, and each
+        // status it is in that no OTHER ⊘ status still hides (a session on hold with a failed prompt, under ⊘ Failed prompt, is not
+        // what On hold's click would bring).
+        static_assert(std::size(::Agentmaster::kSidePanelQueuedChoices) == std::extent_v<decltype(AgentSidePanelFilterCensus::queued)> &&
+                          std::size(::Agentmaster::kSidePanelQueueStateChoices) == std::extent_v<decltype(AgentSidePanelFilterCensus::queueStates)>,
+                      "AgentSidePanelFilterCensus counts one number per By Queue row");
+        const uint32_t queuedPair = ::Agentmaster::SidePanelFacetPairBits(SidePanelFacet::Queued);
+        const uint32_t queueStatePair = ::Agentmaster::SidePanelFacetPairBits(SidePanelFacet::QueueState);
+        const auto countQueue = [&](const ::Agentmaster::SidePanelFilterFacts& facts, uint32_t passed) {
+            if (::Agentmaster::SidePanelPassesAllButMask(passed, queuedPair))
+            {
+                const uint32_t number = ::Agentmaster::SidePanelQueuedBit(facts.queue.waiting);
+                for (size_t i = 0; i < std::size(::Agentmaster::kSidePanelQueuedChoices); ++i)
+                {
+                    census.queued[i] += ::Agentmaster::kSidePanelQueuedChoices[i].bit == number ? 1u : 0u;
+                }
+            }
+            if (::Agentmaster::SidePanelPassesAllButMask(passed, queueStatePair))
+            {
+                for (size_t i = 0; i < std::size(::Agentmaster::kSidePanelQueueStateChoices); ++i)
+                {
+                    const uint32_t bit = ::Agentmaster::kSidePanelQueueStateChoices[i].bit;
+                    census.queueStates[i] += (facts.queue.states & bit) != 0 && !matcher.OtherNotQueueStateHides(facts, bit) ? 1u : 0u;
+                }
+            }
+        };
         // Does an Active within window `minutes` keep a session, the ⊘ window counted as the ✓ click would leave it (kept
         // only while SHORTER than the window: SidePanelSetActiveWithin drops one that is not)?
         const auto activeRowKeeps = [&](int64_t lastActivityMs, uint32_t minutes) {
@@ -12791,6 +13140,7 @@ namespace winrt::TerminalApp::implementation
                     }
                 }
             }
+            countQueue(facts, passed);
             if (::Agentmaster::SidePanelPassesAllButMask(passed, tagPair))
             {
                 if (!facts.tags || facts.tags->empty())
@@ -12855,6 +13205,7 @@ namespace winrt::TerminalApp::implementation
                 {
                     ++census.closed; // what ✓ Closed tabs would list, its own ⊘ lifted — a state row's count, for By State's seventh
                 }
+                countQueue(facts, passed);
                 if (::Agentmaster::SidePanelPassesAllButMask(passed, tagPair))
                 {
                     if (row.tags.empty())
@@ -13393,12 +13744,16 @@ namespace winrt::TerminalApp::implementation
         //   tip     - the row's tooltip ("" = none).
         //   autoId  - its AutomationId.
         const auto addRow = [&](AgentSidePanelFilterRowView view, const FrameworkElement& icon, const std::wstring& text, bool indent, const std::wstring& tip, const std::wstring& autoId) {
+            // One number of By Queue's how many (SIDE_PANEL.md §2l "By Queue"): a level under Queued, with no icon. Its row reads "1",
+            // which names nothing by itself, so what is said about it (its name, its ⊘'s tooltip) says "1 queued".
+            const bool isNumber = view.kind == Kind::Queued && view.stateBit != ::Agentmaster::kSidePanelSomeQueuedBits;
+            const std::wstring name = isNumber ? ::Agentmaster::SidePanelQueuedWords(view.stateBit) : text;
             Grid line{};
-            line.Margin(ThicknessHelper::FromLengths(indent ? kSidePanelFilterIndentPx : 0.0, 0, 0, 0));
+            line.Margin(ThicknessHelper::FromLengths((indent ? kSidePanelFilterIndentPx : 0.0) + (isNumber ? kSidePanelFilterNumberIndentPx : 0.0), 0, 0, 0));
             ColumnDefinition cCheck{};
             cCheck.Width(GridLengthHelper::FromPixels(16));
             ColumnDefinition cIcon{};
-            cIcon.Width(GridLengthHelper::FromPixels(20));
+            cIcon.Width(GridLengthHelper::FromPixels(isNumber ? kSidePanelFilterNumberIconPx : 20.0));
             ColumnDefinition cText{};
             cText.Width(GridLengthHelper::FromValueAndType(1, GridUnitType::Star));
             ColumnDefinition cCount{};
@@ -13456,9 +13811,9 @@ namespace winrt::TerminalApp::implementation
             if (canBeLeftOut)
             {
                 const size_t notIndex = _sidePanelFilterRows.size();
-                view.notButton = SidePanelMakeNotButton(L"Leave " + text + L" out of the list (NOT): the cards then list every session but these. Click again, or the \x2212 key on this row, to bring them back.");
+                view.notButton = SidePanelMakeNotButton(L"Leave " + name + L" out of the list (NOT): the cards then list every session but these. Click again, or the \x2212 key on this row, to bring them back.");
                 AgentSetAutomationId(view.notButton, autoId + L".not");
-                AgentSetAccessibleName(view.notButton, L"Leave out " + text);
+                AgentSetAccessibleName(view.notButton, L"Leave out " + name);
                 view.notButton.Click([weakThis, notIndex](const IInspectable&, const RoutedEventArgs&) {
                     const auto self = weakThis.get();
                     if (!self)
@@ -13503,7 +13858,7 @@ namespace winrt::TerminalApp::implementation
                 AgentSetTip(btn, winrt::hstring{ tip }, kSidePanelButtonTipDelay); // opens after 3 s of rest: the rows are crossed on the way to a pick
             }
             AgentSetAutomationId(btn, autoId);
-            AgentSetAccessibleName(btn, text);
+            AgentSetAccessibleName(btn, name);
             const size_t index = _sidePanelFilterRows.size();
             btn.Click([weakThis, index](const IInspectable&, const RoutedEventArgs&) {
                 const auto self = weakThis.get();
@@ -13656,6 +14011,44 @@ namespace winrt::TerminalApp::implementation
                        std::wstring{ L"am.side.filter.state." } + ::Agentmaster::kSidePanelClosedToken);
             }
         }
+        // 2b. By Queue ▸ (SIDE_PANEL.md §2l "By Queue" — the user's request of 2026-12-25, "I want filters about queue", and their
+        //     pick of its place, "A By Queue section") — how many prompts wait: Queued, then "A line per number" under it; then how
+        //     the queue goes: the five statuses.
+        {
+            AgentSidePanelFilterRowView view;
+            view.kind = Kind::Section;
+            view.facet = SidePanelFacet::Queued;
+            addRow(std::move(view), SidePanelHourglass(kSidePanelFilterQueueSignPx), L"By Queue", false,
+                   L"Show what to pick from about the sessions' Prompt Queues: how many prompts wait, and how the queue goes. Numbers add up, and so do the lines under them; a number and one of those lines narrow together: 2 and On hold lists the sessions with two prompts waiting that nobody sends.",
+                   L"am.side.filter.section.queue");
+            if (SidePanelHasFacet(_appSettings.sidePanelFilterSections, SidePanelFacet::Queued))
+            {
+                AgentSidePanelFilterRowView queued;
+                queued.kind = Kind::Queued;
+                queued.stateBit = ::Agentmaster::kSidePanelSomeQueuedBits;
+                addRow(std::move(queued), SidePanelHourglass(kSidePanelFilterQueueSignPx), ::Agentmaster::kSidePanelQueuedLabel, true,
+                       L"Sessions with at least one prompt waiting in their Prompt Queue: every number below but 0, picked and dropped together.",
+                       std::wstring{ L"am.side.filter." } + ::Agentmaster::kSidePanelQueuedToken);
+                for (const auto& choice : ::Agentmaster::kSidePanelQueuedChoices)
+                {
+                    AgentSidePanelFilterRowView row;
+                    row.kind = Kind::Queued;
+                    row.stateBit = choice.bit;
+                    addRow(std::move(row), nullptr, choice.label, true,
+                           L"Sessions with " + ::Agentmaster::SidePanelQueuedMeaning(choice.bit) + L" waiting in their Prompt Queue.",
+                           std::wstring{ L"am.side.filter.queued." } + choice.token);
+                }
+                for (const auto& choice : ::Agentmaster::kSidePanelQueueStateChoices)
+                {
+                    AgentSidePanelFilterRowView row;
+                    row.kind = Kind::QueueState;
+                    row.stateBit = choice.bit;
+                    addRow(std::move(row), SidePanelQueueStateSign(choice, kSidePanelFilterQueueSignPx), choice.label, true,
+                           std::wstring{ L"Sessions " } + choice.means + L".",
+                           std::wstring{ L"am.side.filter.queue." } + choice.token);
+                }
+            }
+        }
         // 3. By Tag ▸ — every tag of the counted sessions (most carried first), then Untagged.
         {
             AgentSidePanelFilterRowView view;
@@ -13759,7 +14152,7 @@ namespace winrt::TerminalApp::implementation
             }
             if (row.button && row.kind != Kind::ByFolder && row.kind != Kind::Section && row.kind != Kind::Clear)
             {
-                AgentSetItemStatus(row.button, leftOut ? L"left out" : (check == L"\x2713" || check == L"\x25CF" ? L"checked" : L""));
+                AgentSetItemStatus(row.button, SidePanelFilterRowStatus(leftOut, check));
             }
         }
     }
@@ -13854,7 +14247,7 @@ namespace winrt::TerminalApp::implementation
                 }
                 if (row.button && row.kind != Kind::ByFolder && row.kind != Kind::Section && row.kind != Kind::Clear)
                 {
-                    AgentSetItemStatus(row.button, leftOut ? L"left out" : (check == L"\x2713" || check == L"\x25CF" ? L"checked" : L"")); // change-gated inside
+                    AgentSetItemStatus(row.button, SidePanelFilterRowStatus(leftOut, check)); // change-gated inside
                 }
             }
             // By Folder's open submenu: its checks follow the record, and its counts every other filter and the typed text
@@ -13909,6 +14302,15 @@ namespace winrt::TerminalApp::implementation
             case Kind::State:
                 ::Agentmaster::SidePanelToggleState(next, row.stateBit);
                 _SidePanelSetFilters(std::move(next), L"state");
+                return;
+            case Kind::Queued:
+                // One number, or Queued's three at once: a half-picked Queued is completed, a full one emptied.
+                (void)::Agentmaster::SidePanelToggleQueued(next, row.stateBit);
+                _SidePanelSetFilters(std::move(next), L"queued");
+                return;
+            case Kind::QueueState:
+                (void)::Agentmaster::SidePanelToggleQueueState(next, row.stateBit);
+                _SidePanelSetFilters(std::move(next), L"queue status");
                 return;
             case Kind::Tag:
                 ::Agentmaster::SidePanelToggleTag(next, row.tag);
@@ -13973,6 +14375,14 @@ namespace winrt::TerminalApp::implementation
             {
             case Kind::State:
                 (void)::Agentmaster::SidePanelToggleNotState(next, row.stateBit);
+                break;
+            case Kind::Queued:
+                (void)::Agentmaster::SidePanelToggleNotQueued(next, row.stateBit);
+                what = L"not queued";
+                break;
+            case Kind::QueueState:
+                (void)::Agentmaster::SidePanelToggleNotQueueState(next, row.stateBit);
+                what = L"not queue status";
                 break;
             case Kind::Tag:
                 (void)::Agentmaster::SidePanelToggleNotTag(next, row.tag);
@@ -14383,6 +14793,9 @@ namespace winrt::TerminalApp::implementation
             case SidePanelCardPickKind::ForkFamily:
                 kind = L"fork family";
                 break;
+            case SidePanelCardPickKind::QueueState:
+                kind = L"queue status";
+                break;
             case SidePanelCardPickKind::State:
             default:
                 break;
@@ -14451,7 +14864,7 @@ namespace winrt::TerminalApp::implementation
         filterIcon.FontFamily(winrt::Windows::UI::Xaml::Media::FontFamily{ kSidePanelFluentFont });
         filterIcon.Glyph(kSidePanelFilterGlyph);
         filterSub.Icon(filterIcon);
-        AgentSetTip(filterSub, L"Filter the cards to sessions like this one: its folder, its state, a tag, its branch or its fork family \x2014 or, under Leave out, hide the sessions like it. A pick is added to the filters already set \x2014 a second pick of one kind widens the filter (\x201CRunning or Waiting for you\x201D), a pick of another kind narrows it. A checked line is a filter in effect: click it to take it out.");
+        AgentSetTip(filterSub, L"Filter the cards to sessions like this one: its folder, its state, its queue, a tag, its branch or its fork family \x2014 or, under Leave out, hide the sessions like it. A pick is added to the filters already set \x2014 a second pick of one kind widens the filter (\x201CRunning or Waiting for you\x201D), a pick of another kind narrows it. A checked line is a filter in effect: click it to take it out.");
         AgentSetAutomationId(filterSub, ::Agentmaster::SidePanelFilterMenuAutomationStem(::Agentmaster::SidePanelFilterMenu::Card));
         if (_SidePanelFillFilterLines(filterSub.Items(), id, ::Agentmaster::SidePanelFilterMenu::Card, menu))
         {
@@ -14470,7 +14883,8 @@ namespace winrt::TerminalApp::implementation
         {
             return false;
         }
-        // The session as it is NOW (the menu is being filled at its open): a lean read — no line needs the queue.
+        // The session as it is NOW (the menu is being filled at its open): a lean read — the Queue line needs the queue's glance,
+        // which it carries, and no line needs a prompt's words.
         const auto lean = _sessionRegistry->GetWithoutQueue(id);
         if (!lean || !lean->live)
         {
@@ -14608,6 +15022,19 @@ namespace winrt::TerminalApp::implementation
             dot.Foreground(SolidColorBrush{ StateColor(choice.state) });
             addPick(lines, std::wstring{ L"State: " } + choice.label, dot, std::wstring{}, pick, std::wstring{ L"the sessions that are " } + choice.label + L" now", idStem + L".state");
             break;
+        }
+
+        // 2b. Queue (SIDE_PANEL.md §2l "By Queue"): the ONE status of the session's Prompt Queue that says most, with its sign — "Queue:
+        //     on hold". No line for a session in none of them (nothing was ever queued there, and its runner is on Auto).
+        const auto* const queueState = ::Agentmaster::SidePanelQueueMenuState(::Agentmaster::SidePanelQueueFactsOf(*lean, _SidePanelRunnerPausedForAll()).states);
+        if (queueState)
+        {
+            SidePanelCardPick pick;
+            pick.kind = SidePanelCardPickKind::QueueState;
+            pick.stateBit = queueState->bit;
+            auto sign = fontIcon(kSidePanelFluentFont, queueState->glyph);
+            sign.Foreground(SolidColorBrush{ SidePanelRgb(queueState->rgb) });
+            addPick(lines, std::wstring{ L"Queue: " } + queueState->words, sign, std::wstring{}, pick, std::wstring{ L"the sessions " } + queueState->means, idStem + L".queue");
         }
 
         // 3. Tags: one line per tag the card carries; a card with none offers "Untagged". A copy of the tags: the cache
@@ -14790,6 +15217,15 @@ namespace winrt::TerminalApp::implementation
                         idStem + L".not.state");
                 break;
             }
+            // Not on hold (or whichever status the Queue line above names), left out.
+            if (queueState)
+            {
+                SidePanelCardPick pick;
+                pick.kind = SidePanelCardPickKind::QueueState;
+                pick.stateBit = queueState->bit;
+                pick.negated = true;
+                addPick(lines, queueState->leaveOut, notIcon(), std::wstring{}, pick, std::wstring{ L"leaving out the sessions " } + queueState->means, idStem + L".not.queue");
+            }
             // Not tagged <tag> per tag the card carries; "Not untagged" for a card with none.
             for (const auto& tag : tags)
             {
@@ -14905,7 +15341,7 @@ namespace winrt::TerminalApp::implementation
                 // Set at the fill, not when the tab was made: the strip holds hundreds of tabs, and a tab whose menu never
                 // opens should carry no tooltip state (AgentSetTip writes its text again at each open; the hover handlers are
                 // hooked once).
-                AgentSetTip(filterLine, L"Filter the side panel's cards to sessions like this tab's: its folder, its state, a tag, its branch or its fork family. A pick is added to the filters already set (a checked line is a filter in effect: click it to take it out) and brings the cards on screen: a collapsed panel expands, and the AI search view goes back to the cards (unless its box holds a request you have not sent).");
+                AgentSetTip(filterLine, L"Filter the side panel's cards to sessions like this tab's: its folder, its state, its queue, a tag, its branch or its fork family. A pick is added to the filters already set (a checked line is a filter in effect: click it to take it out) and brings the cards on screen: a collapsed panel expands, and the AI search view goes back to the cards (unless its box holds a request you have not sent).");
                 AgentSetAutomationId(filterLine, ::Agentmaster::SidePanelFilterMenuAutomationStem(::Agentmaster::SidePanelFilterMenu::Tab));
             }
             filterLine.Visibility(filled ? Visibility::Visible : Visibility::Collapsed);
@@ -16898,6 +17334,10 @@ namespace winrt::TerminalApp::implementation
                         return ChipKind::Branch;
                     case ChipKind::NotForkFamily:
                         return ChipKind::ForkFamily;
+                    case ChipKind::NotQueued:
+                        return ChipKind::Queued;
+                    case ChipKind::NotQueueState:
+                        return ChipKind::QueueState;
                     default:
                         return kind;
                     }
@@ -16974,10 +17414,30 @@ namespace winrt::TerminalApp::implementation
                 case ::Agentmaster::SidePanelChipKind::ForkFamily:
                     glyph = SidePanelFluentGlyph(kSidePanelForkGlyph, 9, 0.9); // the session menu's "Fork session" icon
                     break;
+                case ::Agentmaster::SidePanelChipKind::Queued:
+                    glyph = SidePanelHourglass(9);
+                    break;
+                case ::Agentmaster::SidePanelChipKind::QueueState:
+                {
+                    const uint32_t chipQueue = isNot ? _sidePanelFilters.notQueueStates : _sidePanelFilters.queueStates;
+                    for (const auto& choice : ::Agentmaster::kSidePanelQueueStateChoices)
+                    {
+                        if ((chipQueue & choice.bit) != 0)
+                        {
+                            glyph = SidePanelQueueStateSign(choice, 9); // the first picked status's, as a state chip wears its first state's dot
+                            break;
+                        }
+                    }
+                    break;
+                }
                 case ::Agentmaster::SidePanelChipKind::Text:
                 default:
                     glyph = SidePanelFluentGlyph(kSidePanelSearchGlyph, 9, 0.85);
                     break;
+                }
+                if (!glyph)
+                {
+                    glyph = SidePanelHourglass(9); // belt: a queue chip whose record holds no known status (normalizing never leaves one); a null child would throw
                 }
                 if (const auto fe = glyph.try_as<FrameworkElement>())
                 {
@@ -17188,6 +17648,19 @@ namespace winrt::TerminalApp::implementation
                 case ::Agentmaster::SidePanelChipKind::NotForkFamily:
                     id += L"notFamily";
                     break;
+                // By Queue's four: their "queueOff" tokens (kSidePanelQueueOffFacetTokens).
+                case ::Agentmaster::SidePanelChipKind::Queued:
+                    id += L"queued";
+                    break;
+                case ::Agentmaster::SidePanelChipKind::QueueState:
+                    id += L"queue";
+                    break;
+                case ::Agentmaster::SidePanelChipKind::NotQueued:
+                    id += L"notQueued";
+                    break;
+                case ::Agentmaster::SidePanelChipKind::NotQueueState:
+                    id += L"notQueue";
+                    break;
                 case ::Agentmaster::SidePanelChipKind::Text:
                 default:
                     id += L"text";
@@ -17380,6 +17853,7 @@ namespace winrt::TerminalApp::implementation
         {
             AgentSidePanelStatsCellView view;
             view.closed = place.closed;
+            view.queued = place.queued;
             view.stateBit = place.bit;
             view.cell = Grid{};
             view.cell.VerticalAlignment(VerticalAlignment::Center);
@@ -17406,6 +17880,14 @@ namespace winrt::TerminalApp::implementation
             if (place.closed)
             {
                 dot = SidePanelMakeClosedDot(kSidePanelStatsDotPx);
+            }
+            else if (place.queued)
+            {
+                // The queue's circle (SIDE_PANEL.md §2l "By Queue") is no state, so it wears no dot: the app's ⏳.
+                dot = Grid{};
+                dot.VerticalAlignment(VerticalAlignment::Center);
+                dot.IsHitTestVisible(false);
+                dot.Children().Append(SidePanelHourglass(kSidePanelStatsDotPx));
             }
             else
             {
@@ -17449,7 +17931,7 @@ namespace winrt::TerminalApp::implementation
             // THE BODY: a flat, borderless, square, transparent Button over the pill — never a rounded one (a composition
             // node) — whose padding is the pill's air, so the whole pill takes the click (the chips' body recipe). EVERY circle
             // has one, the closed sessions' too: it stands for By State's Closed tabs row (SIDE_PANEL.md §2l "Closed tabs"),
-            // so its two clicks are that row's click and its ⊘.
+            // so its two clicks are that row's click and its ⊘. And so has the queue's: By Queue's Queued row.
             Button body{};
             body.Content(face);
             body.Padding(ThicknessHelper::FromLengths(kSidePanelStatsPadLeftPx, 1, kSidePanelStatsPadRightPx, 1));
@@ -17470,7 +17952,8 @@ namespace winrt::TerminalApp::implementation
             // pointer (a count's digits change, a dimmed circle lights, a picked one with no session leaves), so the second
             // click of a double-click could land on a neighbour — it is ignored, and the first click toggles once.
             const uint32_t bit = place.bit;
-            body.Click([weakThis, bit](const IInspectable&, const RoutedEventArgs&) {
+            const bool isQueue = place.queued; // its value is By Queue's Queued, not a state: the two clicks go to its own toggle
+            body.Click([weakThis, bit, isQueue](const IInspectable&, const RoutedEventArgs&) {
                 const auto self = weakThis.get();
                 if (!self || !self->_SidePanelFilterRowClickAllowed(/*toggle*/ true))
                 {
@@ -17480,10 +17963,10 @@ namespace winrt::TerminalApp::implementation
                 {
                     // On a clean tick, like every click of the row: the update this triggers rewrites the cells, and the
                     // clicked button must not be edited inside its own Click.
-                    self->Dispatcher().RunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Normal, [weakThis, bit]() {
+                    self->Dispatcher().RunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Normal, [weakThis, bit, isQueue]() {
                         if (const auto page = weakThis.get())
                         {
-                            page->_SidePanelToggleStatsState(bit); // noexcept
+                            isQueue ? page->_SidePanelToggleStatsQueued(/*leaveOut*/ false) : page->_SidePanelToggleStatsState(bit); // noexcept, both
                         }
                     });
                 }
@@ -17497,7 +17980,7 @@ namespace winrt::TerminalApp::implementation
             // gesture raises (a mouse's right button, a pen's barrel, a finger's press-and-hold), and marking it handled keeps
             // any menu an ancestor holds from opening over the circle. Behind the same double-click guard as the click; on a
             // clean tick; the bit by value, the page weakly.
-            body.ContextRequested([weakThis, bit](const IInspectable&, const winrt::Windows::UI::Xaml::Input::ContextRequestedEventArgs& e) {
+            body.ContextRequested([weakThis, bit, isQueue](const IInspectable&, const winrt::Windows::UI::Xaml::Input::ContextRequestedEventArgs& e) {
                 e.Handled(true);
                 const auto self = weakThis.get();
                 if (!self || !self->_SidePanelFilterRowClickAllowed(/*toggle*/ true))
@@ -17506,10 +17989,10 @@ namespace winrt::TerminalApp::implementation
                 }
                 try
                 {
-                    self->Dispatcher().RunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Normal, [weakThis, bit]() {
+                    self->Dispatcher().RunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Normal, [weakThis, bit, isQueue]() {
                         if (const auto page = weakThis.get())
                         {
-                            page->_SidePanelToggleStatsNotState(bit); // noexcept
+                            isQueue ? page->_SidePanelToggleStatsQueued(/*leaveOut*/ true) : page->_SidePanelToggleStatsNotState(bit); // noexcept, both
                         }
                     });
                 }
@@ -17523,7 +18006,7 @@ namespace winrt::TerminalApp::implementation
             view.cell.PointerEntered([tint](const IInspectable& sender, const PointerRoutedEventArgs&) { tint(sender, kSidePanelStatsHoverTint); });
             view.cell.PointerExited([tint](const IInspectable& sender, const PointerRoutedEventArgs&) { tint(sender, Colors::Transparent()); });
             view.cell.PointerCanceled([tint](const IInspectable& sender, const PointerRoutedEventArgs&) { tint(sender, Colors::Transparent()); });
-            // Ids: am.side.stats.<By State token, or "closed"> on the BUTTON (what a reader invokes); its name, help text and
+            // Ids: am.side.stats.<By State token, "closed" or "queued"> on the BUTTON (what a reader invokes); its name, help text and
             // item status are the update's (they carry the count).
             AgentSetAutomationId(body, std::wstring{ L"am.side.stats." } + place.token);
             view.body = body;
@@ -17607,7 +18090,7 @@ namespace winrt::TerminalApp::implementation
             {
                 view.dimmed = circle.dimmed;
                 // The whole cell fades as one — dot, number, pill — like a chip whose filter is off (the same opacity, so
-                // "not applied" reads alike across the row). At most seven cells, and only while a state filter applies: the
+                // "not applied" reads alike across the row). At most eight cells, and only while a state or queue filter applies: the
                 // group opacity's composition node is no per-row cost.
                 view.cell.Opacity(circle.dimmed ? kSidePanelChipOffOpacity : 1.0);
             }
@@ -17685,6 +18168,28 @@ namespace winrt::TerminalApp::implementation
         {
             // The NOT is lost; the line shows the record as it is. Recorded (Rule #18).
             ::Agentmaster::AgentLogCaughtException(L"_SidePanelToggleStatsNotState");
+        }
+    }
+
+    void TerminalPage::_SidePanelToggleStatsQueued(bool leaveOut) noexcept
+    {
+        try
+        {
+            // The funnel's Queued row's own edits (_SidePanelOnFilterRowClick / _SidePanelOnFilterRowNot, Kind::Queued): every number
+            // but 0 at once, through the one writer, which resumes a paused row when the click adds something.
+            auto next = _sidePanelFilters;
+            const bool moved = leaveOut ? ::Agentmaster::SidePanelToggleNotQueued(next, ::Agentmaster::kSidePanelSomeQueuedBits) :
+                                          ::Agentmaster::SidePanelToggleQueued(next, ::Agentmaster::kSidePanelSomeQueuedBits);
+            if (!moved)
+            {
+                return; // never: the bits are the table's own
+            }
+            _SidePanelSetFilters(std::move(next), leaveOut ? L"stats not queued" : L"stats queued");
+        }
+        catch (...)
+        {
+            // The pick is lost; the line shows the record as it is. Recorded (Rule #18).
+            ::Agentmaster::AgentLogCaughtException(L"_SidePanelToggleStatsQueued");
         }
     }
 
@@ -18946,6 +19451,10 @@ namespace winrt::TerminalApp::implementation
         {
             m.dirLine += L" / " + branch;
         }
+        if (lean)
+        {
+            SidePanelSetModelQueueMark(m, ::Agentmaster::SidePanelQueueFactsOf(*lean, _SidePanelRunnerPausedForAll())); // a result card is the session's card: the same mark (SIDE_PANEL.md §2l "By Queue")
+        }
         m.tags = tags;
         m.tagArgb.reserve(tags.size());
         for (const auto& tag : tags)
@@ -19219,6 +19728,10 @@ namespace winrt::TerminalApp::implementation
         if (fresh || model.dirLine != shown.dirLine)
         {
             b.dirLine.Text(winrt::hstring{ model.dirLine });
+        }
+        if (fresh || SidePanelQueueMarkOfModel(model) != SidePanelQueueMarkOfModel(shown))
+        {
+            _SidePanelApplyCardQueue(b, model, id);
         }
         if (fresh || model.tipTitle != shown.tipTitle || model.tipText != shown.tipText)
         {

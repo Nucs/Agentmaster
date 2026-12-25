@@ -27,7 +27,8 @@ over the chips; the header's Sess reads **Closed** (SP-21). 2026-12-01 (NOT BUIL
 soft white (#DCDCDC) on every state, no longer its state color (SP-02). 2026-12-25 (NOT BUILT): every button of the header is a
 picture, and there are three more: a magnifier that hides the filter box and the rows under it, so only the cards remain, while
 the filters keep filtering (SP-23), and ‹ › by the terminal; Closed steps through a third view, only closed sessions (SP-24); a
-strip in the ⋯ menu shows or hides each button in every window, and ‹ › go back, or to the tab beside (SP-25).
+strip in the ⋯ menu shows or hides each button in every window, and ‹ › go back, or to the tab beside (SP-25). The same day (NOT
+BUILT): the funnel filters by the Prompt Queue, and a card shows how many prompts wait and whether they go (SP-26).
 
 ## Lifecycle model
 
@@ -1127,6 +1128,51 @@ at, or, set in the same menu, to the tab on the left or right.
 - **E7 The cog's box** (Tabs & Overlay ▸ TAB STRIP ▸ "A click on the ‹ › arrows goes to", `am.settings.tabArrows`) and the ⋯ menu
   show the same choice, and the tab row's ‹ › follow it too; Alt+[ goes back along the trail in both settings.
 - **E8 No hooks.log `[exc]` line** for any of it.
+
+---
+
+### SP-26 · By Queue: how many prompts wait and how the queue goes, on the card and in the filters
+
+> **Since** 2026-12-25 (NOT BUILT) · **P1** · **Needs** F-S2 (two open sessions, A and B, nothing ever queued in either) ·
+> **Spec** SIDE_PANEL.md §2l *By Queue*, DELIVERY.md §22
+
+**Promise.** A card shows at the end of its folder line how many prompts wait in its session's Prompt Queue and whether they go by
+themselves (`⏳ N`) or stand still until somebody acts (`⏸ N`), and that the last one did not arrive (`✕ failed`). The funnel's By Queue
+section lists or leaves out sessions by those very facts; a ⏳ circle on the counts line and a line in the right-click menus do the same.
+
+**Phases**
+1. **Nothing queued.** *Expect:* no `am.side.queue.*` on either card, no `am.side.stats.queued`.
+2. **On hold.** *Do:* A's runner Paused; queue two prompts in A. *Expect:* A's card shows `⏸ 2` ("Queue: 2 prompts wait, on hold") and
+   is as tall as B's; `stats_circles()["queued"]` counts 1; resting on the mark says "On hold: the runner is Paused." over the two
+   prompts, and the card's own tooltip stays closed.
+3. **The funnel.** *Do:* funnel ▸ By Queue. *Expect:* Queued 1, 0 → 1, 2 → 1, On hold 1, Runner paused as many as are paused. *Do:*
+   click Queued. *Expect:* only A listed; 1, 2 and 3 or more "checked", 0 not; one chip "queued" (`am.side.chip.queued`); the ⏳ circle
+   "checked", no state circle ringed or dimmed. *Do:* click the row 2. *Expect:* Queued "partly checked", the chip "1 or 3 or more
+   queued", no card.
+4. **Two questions.** *Do:* Clear; pick 2, then On its way. *Expect:* no card (A is on hold); two chips. *Do:* pick On hold too.
+   *Expect:* A; the chip "on hold or on its way".
+5. **Left out.** *Do:* Clear; click On hold's ⊘. *Expect:* B alone; the chip's words "not on hold". *Do:* right-click the ⏳ circle past
+   the double-click time. *Expect:* the chip "not queued" beside it, the circle "left out".
+6. **On its way, then sent.** *Do:* Clear; start a long turn in A and set its runner to Auto. *Expect:* `⏳ 2` ("on its way"), the tip
+   "On its way: after the running turn." *Do:* let both prompts go. *Expect:* `⏳ 1`, then no mark; All sent lists A and not B.
+7. **Pause all.** *Do:* queue one more in A during a turn; Pause Prompt Queue Runner on the Agent Manager. *Expect:* `⏳ 1` turns into
+   `⏸ 1` within a list update, with no change in the session; Resume turns it back.
+8. **A failed prompt.** *Do:* make a delivery fail (PQR's lost send) with one more queued behind it. *Expect:* `✕ failed ⏸ 1`; Failed
+   prompt lists A. *Do:* type a message into A's terminal. *Expect:* the failure is gone from the card and from the row.
+9. **The menus.** *Do:* right-click A's card ▸ Filter, and A's tab ▸ Filter. *Expect:* "Queue: on hold" under State and "Not on hold"
+   under Leave out, in both; none on B. A click adds the pick, a second click takes it out.
+10. **Restart.** *Do:* with Queued and ⊘ Failed prompt picked, close and reopen the window. *Expect:* both chips are back;
+    `windows/<id>.json` has `"queued"` and `"notQueue"` in `sidePanelFilters`; A's mark says on hold (its tab has not started).
+
+**Edge cases**
+- **E1 A narrow panel** → the folder's words end in "…"; the mark is whole.
+- **E2 Sum off** → the mark's list opens beside no rich card; leaving the mark, the next hover of the card opens the rich card again.
+- **E3 A press on the mark** → selects the card, like a press on the folder line.
+- **E4 Closed on** → a closed session with a waiting prompt shows `⏸ N` ("its tab is closed") and is counted in the ⏳ circle; a state
+  pick that hides the closed sessions takes them out of that count.
+- **E5 A phone prompt** → passes a paused runner and Pause all: `⏳ 1`, never ⏸, while its session is at rest or running.
+- **E6 A Codex session** → never in Runner paused.
+- **E7 No hooks.log `[exc]` line** for any of it.
 
 ---
 

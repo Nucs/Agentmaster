@@ -12,6 +12,7 @@
 #include "BackgroundSessions.h" // FollowBackgroundSessionName (OBSERVER.md §21: a detached background session's title)
 #include "ClaudeSpawn.h" // AppendStateLog (the --fork-session source-id-echo suppression trace)
 #include "ProcessInspect.h" // ProcessAlive + ProcessStartUnixMs (HOOKS.md "Nested claudes": does the tab's own claude still run)
+#include "QueueGlance.h" // QueueGlanceOf — what the queue-less copies carry in place of the queue (SIDE_PANEL.md §2l "By Queue")
 #include "Persistence.h" // DeriveForkTitle (OBSERVER.md §21: a `/branch` keeps the tab's name as a fork title)
 #include "SessionStore.h" // CarryNoteIntoFork (SESSION_NOTES.md §5: a `/branch` starts with its origin's note, "a fork of <id8>" on top)
 #include "TranscriptStore.h" // IsNoiseUserPrompt — keep teammate/control protocol out of the Typed record
@@ -236,6 +237,23 @@ namespace
         return copy; // the guard restores the stored members after the return value is built
     }
 
+    // Agentmaster (SIDE_PANEL.md §2l "By Queue"): CopyLeanSessionLocked for the copies that leave the queue out ALTOGETHER, with
+    // the queue's glance in its place (SessionInfo::queueGlance), so a card can say how many prompts wait. Every such copy goes
+    // through here: one made without it would show a waiting queue as an empty one.
+    // Not for the Scan kind, whose copy holds the open prompts themselves. A template because the registry's Record is a private
+    // type this file's helpers cannot name.
+    //   rec     — the registry's stored record (SessionRegistry::Record). The caller holds the registry mutex.
+    //   kind    — WithoutQueue or Cards.
+    //   returns — the lean copy with its glance.
+    //   throws  — std::bad_alloc; the stored record is intact (see CopyLeanSessionLocked).
+    template<typename StoredRecord>
+    Agentmaster::SessionInfo CopyWithGlanceLocked(const StoredRecord& rec, LeanCopyKind kind)
+    {
+        Agentmaster::SessionInfo copy = CopyLeanSessionLocked(rec.Info(), kind);
+        copy.queueGlance = rec.Glance(); // after the copy: the queue is parked out of the record while it is made
+        return copy;
+    }
+
     // Agentmaster: a session's CONVERSATION-activity freshness — the newest of its real activity
     // signals (an authoritative hook, the transcript mtime, the hook-driven activity anchor).
     // Deliberately EXCLUDES lastObservedUnixMs (which only means "the survey looked at it just now",
@@ -259,6 +277,15 @@ namespace
 
 namespace Agentmaster
 {
+    const QueueGlance& SessionRegistry::Record::Glance() const noexcept
+    {
+        if (!_glance)
+        {
+            _glance = QueueGlanceOf(_info.queue);
+        }
+        return *_glance;
+    }
+
     void SessionRegistry::SetRecordChangeSink(RecordChangeSink sink)
     {
         std::lock_guard guard{ _mtx };
@@ -479,7 +506,7 @@ namespace Agentmaster
         {
             return std::nullopt;
         }
-        return CopyLeanSessionLocked(it->second.Info(), LeanCopyKind::WithoutQueue);
+        return CopyWithGlanceLocked(it->second, LeanCopyKind::WithoutQueue);
     }
 
     std::optional<SessionInfo> SessionRegistry::GetForCards(const std::wstring& id) const
@@ -493,7 +520,7 @@ namespace Agentmaster
         // The card list's copy kind (LeanCopyKind::Cards), for one record: the parking guard inside
         // CopyLeanSessionLocked moves the queue and the three transcript texts out of the stored record for the
         // length of the copy and puts them back, also when the copy throws.
-        return CopyLeanSessionLocked(it->second.Info(), LeanCopyKind::Cards);
+        return CopyWithGlanceLocked(it->second, LeanCopyKind::Cards);
     }
 
     std::optional<AgentKind> SessionRegistry::GetKind(const std::wstring& id) const
@@ -658,7 +685,7 @@ namespace Agentmaster
             const auto it = _sessions.find(id);
             if (it != _sessions.end() && it->second.Info().live)
             {
-                out.push_back(CopyLeanSessionLocked(it->second.Info(), LeanCopyKind::Cards));
+                out.push_back(CopyWithGlanceLocked(it->second, LeanCopyKind::Cards));
             }
         }
         return out;
@@ -704,7 +731,7 @@ namespace Agentmaster
             if (!rec._cardsCopy)
             {
                 // As SharedLiveForScan, in the SnapshotLiveForCards shape (CopyLeanSessionLocked, Cards).
-                rec._cardsCopy = std::make_shared<const SessionInfo>(CopyLeanSessionLocked(rec.Info(), LeanCopyKind::Cards));
+                rec._cardsCopy = std::make_shared<const SessionInfo>(CopyWithGlanceLocked(rec, LeanCopyKind::Cards));
             }
             out.push_back(rec._cardsCopy);
         }
@@ -733,7 +760,7 @@ namespace Agentmaster
             const auto it = _sessions.find(id);
             if (it != _sessions.end() && !it->second.Info().live)
             {
-                out.push_back(CopyLeanSessionLocked(it->second.Info(), LeanCopyKind::Cards)); // the card copy: no queue, no transcript texts
+                out.push_back(CopyWithGlanceLocked(it->second, LeanCopyKind::Cards)); // the card copy: no queue but its glance, no transcript texts
             }
         }
         return out;

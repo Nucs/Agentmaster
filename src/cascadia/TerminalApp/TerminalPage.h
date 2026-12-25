@@ -213,6 +213,13 @@ namespace winrt::TerminalApp::implementation
         bool animationsEnabled{ true }; // Windows' "Animation effects" at this update: a change re-decides the icon's motions (the crown's has no other model field that would move)
         std::wstring timing; // the "created 4d1h, active 2m4s ago" line (FormatSessionTiming; "" = no timing text yet)
         std::wstring dirLine; // "<leaf>[ / <branch>]"
+        // SIDE_PANEL.md §2l "By Queue" (the user's pick of 2026-12-25, "A mark and a number"): the QUEUE MARK at the right end of the
+        // folder line — "✕ failed" when the last prompt did not arrive, then the sign and the number of what waits. Never the
+        // prompts' words: resting on the mark reads them fresh (_SidePanelRefreshQueueTip). Plain values, the twin of
+        // AgentMaster/SidePanelQueue.h's SidePanelQueueMark (that header stays out of this one: every TerminalApp unit includes it).
+        bool queueFailed{ false }; // "✕ failed", in red
+        uint32_t queueWaiting{ 0 }; // how many prompts wait; 0 = no number (and with !queueFailed, no mark at all)
+        bool queueOnHold{ false }; // the number's sign: ⏸ in amber (nothing sends it), else ⏳ (it goes by itself)
         std::vector<std::wstring> tags; // the bookmark tags, in the order they were added
         std::vector<uint32_t> tagArgb; // each tag's resolved display color (ResolveTagDisplayColor), 0xAARRGGBB, parallel to `tags`
         bool pinned{ false }; // SIDE_PANEL.md §2j: the card is pinned to the top (SessionInfo::sidePanelPinnedAtUnixMs > 0) — the band's pushpin, in the title's ink, right of the tag strip. The ORDER of the pins is the row order's business (_SidePanelRebuildCards), not the card's
@@ -309,7 +316,15 @@ namespace winrt::TerminalApp::implementation
         winrt::Windows::UI::Xaml::Controls::TextBlock stateText{ nullptr };
         winrt::Windows::UI::Xaml::Controls::TextBlock codexPill{ nullptr }; // null unless a Codex session
         winrt::Windows::UI::Xaml::Controls::TextBlock timing{ nullptr }; // the state line's star column; null until the session has a creation time
+        // The folder line's row: [ dirLine * ][ queueMark Auto ]. Every card has the Grid (one element on the few dozen realized
+        // cards), so a mark that comes or goes moves nothing: the folder's words give it room and end in "…".
+        winrt::Windows::UI::Xaml::Controls::Grid dirRow{ nullptr };
         winrt::Windows::UI::Xaml::Controls::TextBlock dirLine{ nullptr };
+        // The QUEUE MARK (dirRow's column 1; SIDE_PANEL.md §2l "By Queue"): one TextBlock whose runs are the signs, the word and the
+        // number, each in its own font and color. Hit-testable: its tooltip lists the prompts, and it keeps the card's own tip
+        // quiet meanwhile (the tag strip's "+N" recipe); a press on it still selects the card. Null while the session has nothing
+        // queued and no failed prompt — nearly every card.
+        winrt::Windows::UI::Xaml::Controls::TextBlock queueMark{ nullptr };
         AgentSidePanelCardModel model; // what the elements show now — the left side of every comparison
         bool hovered{ false }; // the pointer is over the card: kept so a state change repaints the hover ring in the new color
         // The card's RICH SESSION TOOLTIP host (SIDE_PANEL.md §2d) — the SAME lifecycle a tab header runs
@@ -357,6 +372,8 @@ namespace winrt::TerminalApp::implementation
             ByFolder, // "By Folder…": close the panel, open the "+" card in folder-pick mode (the user's "the picker of +")
             Section, // a section header ("By State", "By Tag", "Active within"): expand / fold its rows
             State, // one value of By State: a session state, or its last row, Closed tabs (stateBit tells which)
+            Queued, // By Queue's how many: Queued itself, or one number under it (stateBit: kSidePanelSomeQueuedBits, or the number's bit)
+            QueueState, // By Queue's how it goes: one status (stateBit: its SidePanelQueueStateChoice bit)
             Tag, // one tag of By Tag (tag)
             Untagged, // By Tag's "Untagged"
             Flag, // one of the four flags (facet: Draft / Unread / Pinned / Favorite)
@@ -364,10 +381,12 @@ namespace winrt::TerminalApp::implementation
             Clear, // "Clear all filters"
         };
         Kind kind{ Kind::Clear };
-        // Section / Flag rows: which facet (State / Tag / Active for a section; Draft / Unread / Pinned / Favorite for a flag).
+        // Section / Flag rows: which facet (State / Queued / Tag / Active for a section; Draft / Unread / Pinned / Favorite for a flag).
         // Value-initialized ({} = the enum's first value): the enum is only declared here, its values live in SidePanelFilters.h.
         ::Agentmaster::SidePanelFacet facet{};
-        uint32_t stateBit{ 0 }; // State rows: the SidePanelStateChoice bit; kSidePanelClosedStateBit for Closed tabs
+        // State rows: the SidePanelStateChoice bit; kSidePanelClosedStateBit for Closed tabs. Queued / QueueState rows: their own
+        // masks' bits (SidePanelQueue.h). ⚠ The three masks share their low bits: read this only together with `kind`.
+        uint32_t stateBit{ 0 };
         std::wstring tag; // Tag rows: the tag's display name
         uint32_t minutes{ 0 }; // Active rows: the window (0 = any time)
         winrt::Windows::UI::Xaml::Controls::Button button{ nullptr }; // the row itself (a transparent, full-width Button)
@@ -396,6 +415,10 @@ namespace winrt::TerminalApp::implementation
         // By State's Closed tabs row (SIDE_PANEL.md §2l "Closed tabs"): the closed sessions its ✓ would list. 0 while the
         // header's Closed toggle is off — the filter alone never brings one, so the count promises none.
         size_t closed{ 0 };
+        // By Queue (SIDE_PANEL.md §2l "By Queue"), open and closed sessions together. The sizes are the two tables' (SidePanelQueue.h;
+        // _SidePanelFilterCensus asserts it: that header stays out of this one).
+        size_t queued[4]{}; // per kSidePanelQueuedChoices entry; the Queued row's count is the sum of all but the first
+        size_t queueStates[5]{}; // per kSidePanelQueueStateChoices entry; a session counts in each status it is in
         std::vector<std::pair<std::wstring, size_t>> tags; // every tag a counted session carries, or one picked: (display name, count), most carried first
         size_t untagged{ 0 }; // sessions carrying no tag
         size_t draft{ 0 }; // the four flags
@@ -407,9 +430,10 @@ namespace winrt::TerminalApp::implementation
 
     // Agentmaster (SIDE_PANEL.md §2s — the user's request of 2026-11-26, "a whole row dedicated to stats … each o is a circle
     // colored like in the card's status, colored by the status and numbered how many"): ONE circle of the STATS ROW under the
-    // filter box — a state's, or the closed sessions' (the tab's half-filled dot: By State's Closed, SIDE_PANEL.md §2l "Closed
-    // tabs"). A click toggles its value in By State, a right-click leaves it out, on every circle alike. The row holds one cell
-    // per place (AgentMaster/SidePanelStats.h: the six states in the board's order, then closed), built ONCE with the panel
+    // filter box — a state's, the closed sessions' (the tab's half-filled dot: By State's Closed, SIDE_PANEL.md §2l "Closed
+    // tabs"), or the queue's (the app's ⏳: By Queue's Queued, §2l "By Queue"). A click toggles its value in the filter, a
+    // right-click leaves it out, on every circle alike. The row holds one cell per place (AgentMaster/SidePanelStats.h: the six
+    // states in the board's order, then closed, then the queue), built ONCE with the panel
     // and edited IN PLACE by every list update — shown or collapsed, its number, its ring,
     // its dimming, its texts — never made or dropped per update: the list updates up to twice a second while the fleet
     // changes, and an element with handlers that enters or leaves the tree walks XAML's process-wide event table
@@ -422,13 +446,14 @@ namespace winrt::TerminalApp::implementation
     {
         winrt::Windows::UI::Xaml::Controls::Grid cell{ nullptr }; // the stats line's child: [back][hover tint][body] in one cell; Collapsed while the circle is not shown
         winrt::Windows::UI::Xaml::Controls::Border back{ nullptr }; // CHILDLESS, rounded: the pick's ring (bright = applied, faint = paused / chip off) and its fill; transparent while not picked
-        winrt::Windows::UI::Xaml::Controls::Button body{ nullptr }; // the circle's flat, square, transparent button: the click toggles its value in By State; it carries the id, the name, the tooltip and the status
+        winrt::Windows::UI::Xaml::Controls::Button body{ nullptr }; // the circle's flat, square, transparent button: the click toggles its value in the filter; it carries the id, the name, the tooltip and the status
         winrt::Windows::UI::Xaml::Controls::TextBlock number{ nullptr }; // the count beside the dot
         // The ⊘ before the number while the value is LEFT OUT (SIDE_PANEL.md §2l "NOT: leave out": a right-click on the circle),
         // in the NOT color; collapsed otherwise.
         winrt::Windows::UI::Xaml::Controls::TextBlock notMark{ nullptr };
         bool closed{ false }; // the closed sessions' circle (its dot is the half-filled one)
-        uint32_t stateBit{ 0 }; // the circle's By State bit: what its click and its right-click toggle
+        bool queued{ false }; // the queue's circle (a ⏳ in place of a dot): its clicks toggle By Queue's numbers, never `stateBit`
+        uint32_t stateBit{ 0 }; // the circle's By State bit: what its click and its right-click toggle (the queue's circle: By Queue's Queued bits)
         bool shown{ false }; // as written: Visible
         size_t count{ SIZE_MAX }; // as written; SIZE_MAX = never written yet
         uint8_t pick{ 0xFF }; // as written: the SidePanelStatsPick value; 0xFF = never written yet
@@ -5933,7 +5958,8 @@ namespace winrt::TerminalApp::implementation
         // True while the panel's Popup is open. Never throws.
         bool _SidePanelFilterPanelOpen() const noexcept;
         // (Re)build the panel's rows from the live fleet and this window's filters: By Folder… · By State ▸ (six states) ·
-        // By Tag ▸ (every tag of the counted sessions, plus Untagged) · Active within ▸ (Any time and four windows) · the four
+        // By Queue ▸ (Queued with its four numbers, five statuses) · By Tag ▸ (every tag of the counted sessions, plus Untagged) ·
+        // Active within ▸ (Any time and four windows) · the four
         // flags · Clear all filters. Sections show their rows while expanded (the app-wide AppSettings::sidePanelFilterSections,
         // read here at every fill; Active within open by default). Counts come from
         // _SidePanelFilterCensus. Throws what building XAML throws (the open contains it).
@@ -5947,8 +5973,8 @@ namespace winrt::TerminalApp::implementation
         //   index - the row's index in _sidePanelFilterRows at the time the row was built (checked again here).
         void _SidePanelOnFilterRowClick(size_t index) noexcept;
         // One click on the ⊘ of the panel's row `index` (SIDE_PANEL.md §2l "NOT: leave out"; the user's pick "⊘ beside each
-        // row"), or the − key on that row: leave the row's value out of the list, or bring it back — a state, a tag, Untagged,
-        // a flag, an Active within window (the user's "NOT active") — through the one writer. Its ✓ twin goes (a value is ✓ or
+        // row"), or the − key on that row: leave the row's value out of the list, or bring it back — a state, a number or a status
+        // of the queue, a tag, Untagged, a flag, an Active within window (the user's "NOT active") — through the one writer. Its ✓ twin goes (a value is ✓ or
         // ⊘, never both). Runs on a clean tick, like the row's click. Never throws (logged).
         //   index - the row's index in _sidePanelFilterRows at the time the row was built (checked again here).
         void _SidePanelOnFilterRowNot(size_t index) noexcept;
@@ -5956,11 +5982,15 @@ namespace winrt::TerminalApp::implementation
         // text, judged by every facet; the tags and the ★ read through their per-epoch caches. Throws what the reads throw
         // (std::bad_alloc; the callers contain it).
         AgentSidePanelFilterCensus _SidePanelFilterCensus();
-        // The facts the filters read for one session (SidePanelFilterFacts): its folder keys, state, draft, the unread census,
+        // The facts the filters read for one session (SidePanelFilterFacts): its folder keys, state, queue, draft, the unread census,
         // pin, activity — and its tags / ★ only when `needTags` / `needFavorite` (each a cached session-store read). The tags
         // pointer stays valid until _sidePanelTagsById drops the entry (the end of the update that read it). Throws what the
         // reads throw.
         ::Agentmaster::SidePanelFilterFacts _SidePanelFilterFactsOf(const ::Agentmaster::SessionInfo& s, bool needTags, bool needFavorite, const std::vector<std::wstring>& unreadSorted);
+        // Is the Prompt Queue Runner paused for EVERY session (the Agent Manager's "Pause Prompt Queue Runner")? What By Queue, the
+        // cards' queue marks and the Filter menus' Queue line judge "on hold" with. One atomic read; false before the engine is
+        // there. Never throws.
+        bool _SidePanelRunnerPausedForAll() const noexcept;
         // The closed sessions the COUNTS include (SIDE_PANEL.md §2r, §2l "Closed tabs"): the latest result of the closed list's
         // query, while the header's Closed toggle is on and the result was made for the text and scopes as they are now. The
         // one rule of the funnel's counts and of By Folder's two (the folder card's list, the submenu's lines), so no pick's
@@ -6043,10 +6073,10 @@ namespace winrt::TerminalApp::implementation
         //   returns    - nothing. Throws what building XAML throws (the list update contains it).
         void _SidePanelUpdateFilterRow(size_t shown, size_t total, bool textActive, const ::Agentmaster::SidePanelStatsCounts& stats);
         // Build the STATS LINE's cells (SIDE_PANEL.md §2s) into _sidePanelStatsLine: one cell per circle place (the six states in
-        // the board's order, then the closed sessions' half-filled dot) and the count, every cell collapsed until the first
-        // list update shows the ones with sessions. Called once, from _InitAgentSidePanel's build of row 1. A cell's click
-        // queues _SidePanelToggleStatsState (its right-click _SidePanelToggleStatsNotState) on a clean tick, behind the chips
-        // row's double-click guard.
+        // the board's order, then the closed sessions' half-filled dot, then the queue's ⏳) and the count, every cell collapsed
+        // until the first list update shows the ones with sessions. Called once, from _InitAgentSidePanel's build of row 1. A
+        // cell's click queues _SidePanelToggleStatsState (its right-click _SidePanelToggleStatsNotState; the queue's cell
+        // _SidePanelToggleStatsQueued for both) on a clean tick, behind the chips row's double-click guard.
         //   returns - nothing. Throws what building XAML throws (the panel's build contains it).
         void _SidePanelBuildStatsLine();
         // Write the stats line (SIDE_PANEL.md §2s) from one list update's counts: each cell shown or collapsed, its number, its
@@ -6071,6 +6101,11 @@ namespace winrt::TerminalApp::implementation
         // through the one writer, which resumes a paused row when the right-click ADDS a NOT). Never throws (logged).
         //   stateBit - the circle's SidePanelStateChoice bit, or kSidePanelClosedStateBit (leave the closed tabs out).
         void _SidePanelToggleStatsNotState(uint32_t stateBit) noexcept;
+        // The queue's circle's click and right-click (SIDE_PANEL.md §2l "By Queue"; the user's pick of 2026-12-25, "Counts line +
+        // right-click menus"): the funnel's Queued row's click, or its ⊘, through the one writer — every number but 0 at once, so
+        // with one or two of them picked in the funnel the click picks the rest. Never throws (logged).
+        //   leaveOut - false: list the queued sessions, or stop; true: leave them out, or bring them back.
+        void _SidePanelToggleStatsQueued(bool leaveOut) noexcept;
         // Show the row 1 element of the mode in effect: the AI view's count line in AI mode, else the stats + chips row (whose
         // own update shows it, and decides whether its chips line shows). Never throws (logged).
         void _SidePanelShowRowForMode() noexcept;
@@ -6345,6 +6380,21 @@ namespace winrt::TerminalApp::implementation
         //   throws - winrt::hresult_error when XAML refuses an edit; the list update's catch resets the list (and the AI view's
         //            catch keeps the cards it had).
         void _SidePanelApplyCardPin(AgentSidePanelCardView& view, const AgentSidePanelCardModel& model);
+        // Agentmaster (SIDE_PANEL.md §2l "By Queue"; the user's pick of 2026-12-25, "A mark and a number"): give the folder line the
+        // QUEUE MARK the model asks for, at its right end (dirRow's column 1): "✕ failed" in red, then ⏳ or an amber ⏸ with the
+        // number of prompts that wait. A session with neither loses the mark's element (and a tooltip that is up on it). The card's
+        // height never moves: the mark's line is no taller than the folder's. Resting on the mark lists the prompts.
+        //   view   - the card (a session card, open or closed, or an AI result card: they share the skeleton).
+        //   model  - the values it must show: queueFailed, queueWaiting, queueOnHold.
+        //   id     - the card's session (the hover reads ITS prompts; captured by value, looked up again at hover time).
+        //   throws - winrt::hresult_error when XAML refuses an edit; the list update's catch resets the list.
+        void _SidePanelApplyCardQueue(AgentSidePanelCardView& view, const AgentSidePanelCardModel& model, const std::wstring& id);
+        // Rewrite a queue mark's tooltip from the session as it is NOW: what failed, how many prompts wait and what holds them, and
+        // the prompts in their order (SidePanelQueueTip). Called as the pointer enters the mark, because the card's own data holds
+        // no prompt's words; one full registry copy per hover. A session gone meanwhile keeps the text it had. Never throws (logged).
+        //   id   - the card's session.
+        //   mark - the mark's element.
+        void _SidePanelRefreshQueueTip(const std::wstring& id, const winrt::Windows::UI::Xaml::UIElement& mark) noexcept;
         // Agentmaster (SIDE_PANEL.md §2j; SESSION_NOTES.md §4c): make the band the [ title * ][ note glyph Auto ][ tag strip Auto ]
         // [ pushpin Auto ] grid if it is still the title alone — the title is re-parented (never rebuilt) and the band padding
         // moves from it to the grid; a no-op when the grid exists. The band itself stays CHILDLESS (the grid sits beside it in the
