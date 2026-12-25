@@ -202,8 +202,9 @@ row starts to leave and come back the moment it has landed.
   A pointer that only crosses the edge, leaving the window upward, never brings it.
 - **A drag from the terminal** (a selection pulled to the top row) never brings it, and it stays away until the pointer
   has left the edge band (the side panel strip's rule). A drag that started elsewhere (a folder dragged from Explorer onto
-  `+`) brings it like a plain approach.
-- **At once** for the HOLD (the window shows its Agent Manager page), a PEEK, and the keyboard moving into the row (a tab
+  `+`) brings it like a plain approach, once a look sees it (*Open* below: none does yet).
+- **At once** for the HOLD (the window shows its Agent Manager page), a PEEK (a tab dragged in from another window is one,
+  *A tab dragged in from another window* below), and the keyboard moving into the row (a tab
   rename started by its key, Tab navigation). While HELD the bar is DOCKED: it takes its own row again, above the page
   (`_AutoHidePlace`), so the Manager page's own toolbar never lies under it; leaving the page for a tab floats it again
   (the content's height changes then, but no terminal is on screen while the page is).
@@ -316,10 +317,12 @@ together.
 **Open:** with the system title bar nothing auto-hides (a page-side overlay of the tab row alone is not built); Windows' own
 auto-hide taskbar at the top edge keeps its 2-pixel strip above a maximized window (`_OnNcCalcSize`), so the row's band
 starts below it; whether the slide reads as smooth on the user's machine, and the timings, are owed to a build (live checks
-below).
+below); a file or folder dragged from another program does not bring a hidden row out, so a folder cannot be dropped on a
+hidden `+` (found by reading on 2026-12-25, not run: Windows' own drag-and-drop holds the mouse, so this window gets
+`DragOver` events and no pointer moves, and the window host only listens for moves).
 
 **Tests:** `TestTabRowAutoHide` (the m5 harness: the bands at every scale and for broken inputs, every named case, all
-40,960 input combinations over the reachable states against a second statement of the rule, one visit event by event);
+40,960 input combinations over the reachable states against a second statement of the rule, three visits event by event);
 `tests_persistence` (`autoHideTabRow`: round trip, default, absent key, wrong type). E2E: flows TAB-13 (spec only).
 **Owed after a build (PURGED):** the rest at the top of a restored and of a maximized window; the slide both ways and
 with animation effects off; the row staying under the `▾` menu, a tab's menu, the `+` card, a tab drag and a rename; a
@@ -339,11 +342,11 @@ the very buttons it was going for.
   never brings the row out: neither a rest (mouse, pen) nor a finger's tap in the top 16 DIPs. A rest that started above
   the terminal and slides over the panel's part is cancelled, like a rest that left the edge. The rest of the edge works
   as before.
-- **What did not:** everything else that brings the row (a rest above the terminal, Ctrl+Tab's peek, the keyboard, the
-  Agent Manager page's hold), and the STAY rule: once out, the row stays while the pointer is anywhere in it, above the
-  panel included. Home, `‹ ›` and the first tabs lie there when the panel is docked left, the caption buttons when it is
-  docked right. ⚠ So with a right-docked panel, a maximized window's top-right corner no longer reveals the row: come down
-  at the top above the terminal, then move along the row to ✕.
+- **What did not:** everything else that brings the row (a rest above the terminal, Ctrl+Tab's peek, a tab dragged in from
+  another window, the keyboard, the Agent Manager page's hold), and the STAY rule: once out, the row stays while the pointer
+  is anywhere in it, above the panel included. Home, `‹ ›` and the first tabs lie there when the panel is docked left, the
+  caption buttons when it is docked right. ⚠ So with a right-docked panel, a maximized window's top-right corner no longer
+  reveals the row: come down at the top above the terminal, then move along the row to ✕.
 - **When it does not apply:** the panel collapsed (its leather card takes no column), not built, or covered by the
   Sessions page (a full-window page over the whole content: the whole edge reveals while it shows). Agentmaster's settings
   over a tab dim the panel but leave it in place, so the rule holds then.
@@ -374,6 +377,47 @@ the very buttons it was going for.
   boundary at the splitter at 100 % and 150 %; a finger's tap on the panel's header; a collapse, an expand and a dock flip
   moving the quiet part at once (their `[tabrow]` lines); the Sessions page lifting it; a window resize keeping it on the
   panel's new width.
+
+### A tab dragged in from another window
+
+Written 2026-12-25, NOT BUILT yet (the next build must PURGE: `TerminalPage.h` gained a data member). The user's report:
+"With two windows and the tabs row auto-hidden, we can't drag from window 2 to window 1 while window 1's tabs bar is hidden.
+during drag and drop it does not show".
+
+- **Why it failed.** Their own try is in production's hooks.log (0.8.0.25, 2026-12-25 21:21:51 to 21:21:55): a tab dragged for
+  3.6 s with no `[tabrow] reveal`, dropped back on its strip, and half a second later the plain rest at the other window's
+  top edge brought its row. Two causes:
+  1. **Nobody looked.** A tab drag belongs to the window it started in, which holds the pointer until the release (*Dragging
+     tabs*). No pointer move reaches the window under the cursor, and a hidden row runs no timer, so its rule never got a
+     look, not even with the pointer resting on the top edge.
+  2. **The drop zone had left with the row.** The dock probe measured the strip with `TransformToVisual(nullptr)`, and XAML
+     adds an ancestor's `Translation` to that, which is how a hidden row is parked (its height + 8 DIPs above the window).
+     So a release on the row's place, 5 DIPs or more below the top, read as a miss and tore the tab out into a new window.
+- **Now** the hidden row slides out as soon as a tab dragged out of another window is over this one: ANYWHERE over it, above
+  the open side panel too, not only at the top edge. The strip is what the tab is being carried to, and it has to be seen
+  before it can be aimed at (the price: a tab that only crosses a window brings its row out for a moment). It stays while the
+  tab is over the window and goes 0.6 s after the tab left, was torn out or cancelled; dropped on the strip, it stays under
+  the pointer like any row that is out.
+- **The drop zone is the row's OUT place** (`TabStripPlaceWhenOut`: the strip measured inside the title bar, whose own place
+  when out is the island's top-left corner), whatever the row is doing: a tab released there docks even while the row is still
+  sliding. A window that cannot show its row (focus mode, full screen without tabs: a collapsed title bar) is no target, so a
+  release over it tears the tab out. ⚠ The strip's height does not tell that case: XAML lays out nothing below a collapsed
+  element, so the strip keeps its last height.
+- **How it is held:** by a PEEK, never by a flag. The dragging window's Preview probe (every pointer move, every 50 ms) calls
+  `_TabRowTabDragOver`, which peeks for `kTabRowTabDragPeekMs` (0.6 s, the hide delay) at most every `kTabRowTabDragRenewMs`
+  (0.1 s: `TabRowTabDragPeekDue`; a peek costs the window host a whole look). ⚠ The drag lives in another window, which can
+  close or fail without a word to this one: a flag nobody takes back would leave the row out for good, a peek that is not
+  renewed ends by itself.
+- **Logs:** `[nav] tab-drag-over window <id> (its auto-hidden tab row comes out)`, once per visit, then the host's
+  `[tabrow] reveal (peek)`, both between the drag's `tab-drag-begin` and `tab-drag-end`. The first without the second = the
+  window host refused the peek.
+- **Tests:** `TestTabRowAutoHide`'s third visit (the target window run millisecond by millisecond, probe, peek and watch as
+  the app drives them: out at the first probe, one slide for a 3 s visit, gone 0.5 to 0.6 s after the tab left, a drop on the
+  strip, a crossing, a gap in the probes, a dismissed row). E2E: flows TAB-05 E6 and TAB-13 E10 (spec only).
+- **Owed after a build (PURGED):** two windows on two screens with auto-hide on: the row coming out as the tab enters the other
+  window, over its terminal and over its side panel; the caret following the pointer on it; a drop at a slot and one right of
+  the tabs; a release within the slide; Esc and a tear-out over the terminal, each followed by the row leaving; a drag across
+  a window without stopping; focus mode and F11 as no target; the same docks with auto-hide off, unchanged.
 
 ## The header
 
@@ -555,7 +599,10 @@ follow `showTabCloseButton` and `closeTabOnMiddleClick`.
   calls that window's probe synchronously (every window lives on the Emperor's one UI thread). The probe
   (`_DockProbeHit`) maps screen → client → island DIPs → TabView-local, hit-tests the strip row (y only,
   12 DIP slack; a drop right of the tabs appends) and answers the slot with the same `TabDragMath`; in
-  preview mode it lights the target's caret (`_UpdateDockPreview` / `_ClearDockPreview`). The send is the
+  preview mode it lights the target's caret (`_UpdateDockPreview` / `_ClearDockPreview`) and brings an
+  auto-hidden tab row out. The row counts where it is when OUT, never where a hidden one is parked, and a
+  window that cannot show it (focus mode, full screen without tabs) is no target (*A tab dragged in from
+  another window*, above). The send is the
   native downstream: `_sendDraggedTabToWindow(<window id>, slot)` → `_MoveContent` →
   `AppHost::_handleMoveContent` → the target's `AttachContent` + `_TryMoveTab`; then the target window is
   foregrounded. A foreign process's window or any failure reads as a miss and tears out.
@@ -564,7 +611,8 @@ follow `showTabCloseButton` and `closeTabOnMiddleClick`.
 - **Logs:** `[nav] tab-drag-begin <ident>` ↔ `tab-drag-end` (`from=N to=M` / `(docked into window <id> at
   slot N)` / `(no same-window reorder)` / `(torn out to a new window)` / `(cancelled: esc|capture
   lost|tab closed mid-drag)` / `(tear-out refused: not a terminal tab)`; a begin with no end = died
-  mid-drag), `[nav] tab-move <ident> idx=N -> M`, `[nav] tab-send-to-window <ident> win=<id|-1> idx=N`,
+  mid-drag), `[nav] tab-drag-over window <id> (its auto-hidden tab row comes out)`,
+  `[nav] tab-move <ident> idx=N -> M`, `[nav] tab-send-to-window <ident> win=<id|-1> idx=N`,
   `[tab-new] idx=N tabs=M <ident>`, `[tabdrag-guard]` (`<ident>` = `_DescribeTabForLog`).
 - ⚠ Route every `TabItems()` mutation through `_SettleTabStripLayout()` (an `UpdateLayout()` after
   `_InitializeTab` / `_RemoveTab` / `_TryMoveTab`) and `_ApplyTabDragPolicy(tvi)`.

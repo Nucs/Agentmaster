@@ -138,7 +138,8 @@ file while its lines come:
   `… done` · `restart-begin` ↔ `restart-done` · `handover-begin` ↔ `handover-done new=… from=…` (and the
   `handover-here` / `handover-standby` twins) · `close-begin` ↔ `close-done` · `sessions-page open-begin` ↔
   `shown` · `reopen-windows-begin` ↔ `…-done` · `close-all begin tabs=N managed=M` ↔ `close-all done` ·
-  `deactivate-begin` ↔ `deactivate-done` · `tab-drag-begin` ↔ `tab-drag-end`.
+  `deactivate-begin` ↔ `deactivate-done` · `tab-drag-begin` ↔ `tab-drag-end` (between them, once per
+  visit, `tab-drag-over window <id>`: the drag reached another window whose tab row auto-hides).
 - **Other covered actions** (user-driven, never per tick; ~52 sites):
   - **Sessions page:** `search` (the query + active scopes + fast count, then `search-done content=N`),
     `select` (row click and Up/Down, tagged `via=name/dir | content | browse`), `favorite on/off`, `hide` /

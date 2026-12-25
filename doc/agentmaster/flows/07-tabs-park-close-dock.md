@@ -221,6 +221,10 @@ scroll.
 - **E3 Release over a window of ANOTHER install** (dev beside release) → a new window (never cross-process).
 - **E4 Touch** → strip panning, no drag.
 - **E5 The tab closed mid-drag** → `cancelled: tab closed mid-drag`.
+- **E6 Window 2's tab row auto-hides** (NOT BUILT, 2026-12-25; TAB-13 E10) → phase 4 works the same: its row comes out as the
+  tab enters the window, and the drop lands at the aimed slot, never in a new window.
+- **E7 Window 2 cannot show its row** (focus mode, F11 without tabs) → a release over it, its top included, tears the tab out
+  into a new window; no blind dock.
 
 ---
 
@@ -486,6 +490,15 @@ above the open side panel never brings it out (E9).
   [LOG] `[tabrow] the top edge never reveals the row over the left <N> DIPs (the open side panel)` at the expand and the
   dock flip (the right <N> after it), `[tabrow] the whole top edge reveals the row` at the collapse and while the Sessions
   page shows; no `[tabrow] reveal (the pointer rested at the top edge)` during the rests above the panel.
+- **E10 A tab dragged in from another window** (NOT BUILT, 2026-12-25; the user's report: "With two windows and the tabs row
+  auto-hidden, we can't drag from window 2 to window 1 while window 1's tabs bar is hidden. during drag and drop it does not
+  show"; TAB_STRIP.md *A tab dragged in from another window*) → two windows side by side, both rows away. Bring window 2's
+  row out, press a tab and carry it over window 1's terminal: window 1's row slides out at once (over its open side panel
+  too) and stays while the tab is over the window; on the row the caret shows the slot; releasing there moves the tab in at
+  that slot, and the row leaves 0.6 s after the pointer does. Again, but carry the tab back out: the row slides away within
+  0.6 s. Again with Esc over window 1, and with a release over its terminal (a new window): the same. *Check:* [LOG], in this
+  order, `[nav] tab-drag-begin …`, `[nav] tab-drag-over window <id> (its auto-hidden tab row comes out)`,
+  `[tabrow] reveal (peek)`, `[nav] tab-drag-end (docked into window <id> at slot N)`; then `[tabrow] hide`.
 
 ---
 

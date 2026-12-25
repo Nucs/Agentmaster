@@ -11,8 +11,9 @@
 // cheap DIP filter never skips a look the pixel rule would reveal on), the rule's named cases (a rest, a crossing, a drag
 // from the terminal and a drag from elsewhere, a tab drag, the hold, the peeks, the keyboard, the popups, a window that
 // cannot show the row, a finger's taps, clocks that run backwards), an exhaustive sweep of every input combination over a
-// grid of states against a second statement of the rule plus its invariants, and two users' whole visits, event by event
-// (the second beside an open side panel). Shared CHECK/decls: m5_tests.h.
+// grid of states against a second statement of the rule plus its invariants, and three users' whole visits, event by event
+// (the second beside an open side panel; the third with a tab dragged in from another window, the user's report of
+// 2026-12-25: "we can't drag from window 2 to window 1 while window 1's tabs bar is hidden"). Shared CHECK/decls: m5_tests.h.
 
 #include "m5_tests.h"
 
@@ -99,6 +100,65 @@ namespace
         const uint64_t rest = (before.edgeSinceMs == 0 || before.edgeSinceMs > in.nowMs) ? in.nowMs : before.edgeSinceMs;
         return in.nowMs - rest >= Agentmaster::kTabRowRevealDelayMs;
     }
+
+    // The window a tab is dragged OVER, run millisecond by millisecond the way the app runs it: the dragging window probes it
+    // every 50 ms while the tab is over it (its timer; a moving pointer only probes more often), a probe that is due peeks
+    // (TerminalPage::_TabRowTabDragOver), and the window host looks on its watch timer (NonClientIslandWindow::
+    // _AutoHideArmWatch: every kTabRowWatchMs while the row is out, sooner at the rule's own wake, never while nothing is
+    // pending). The dragged button counts as held from a press in ANOTHER window: neither this row's nor this terminal's.
+    struct TabDragTarget
+    {
+        TabRowAutoHideState state{}; // the rule's memory
+        uint64_t askedMs{ 0 }; // when the drag last asked (TerminalPage::_tabRowTabDragAskedMs)
+        uint64_t lookAtMs{ 0 }; // the watch timer's next tick; 0 = not running
+        int asks{ 0 }; // peeks asked for
+        int reveals{ 0 }; // slides out
+        int hides{ 0 }; // slides away
+        uint64_t hiddenAtMs{ 0 }; // when the row last started to go
+
+        // Adopt one answer of the rule: count its slide, then set the watch as the window host does.
+        //   step  - the rule's answer.
+        //   nowMs - the moment it answered.
+        void Take(const TabRowAutoHideStep& step, uint64_t nowMs)
+        {
+            state = step.state;
+            reveals += step.reveal ? 1 : 0;
+            if (step.hide)
+            {
+                ++hides;
+                hiddenAtMs = nowMs;
+            }
+            uint64_t dueIn = state.shown ? Agentmaster::kTabRowWatchMs : 0;
+            if (step.wakeAtMs != 0)
+            {
+                const uint64_t untilWake = step.wakeAtMs > nowMs ? step.wakeAtMs - nowMs : 1;
+                dueIn = (dueIn == 0 || untilWake < dueIn) ? untilWake : dueIn;
+            }
+            lookAtMs = dueIn == 0 ? 0 : nowMs + dueIn;
+        }
+
+        // Run the window from `fromMs` up to, not including, `toMs`.
+        //   tabOver      - the dragged tab is over this window.
+        //   pointerInRow - the pointer lies on the row (the tab is aimed at the strip, or was just dropped on it).
+        void Run(uint64_t fromMs, uint64_t toMs, bool tabOver, bool pointerInRow)
+        {
+            for (uint64_t now = fromMs; now < toMs; ++now)
+            {
+                if (tabOver && (now - fromMs) % 50 == 0 && Agentmaster::TabRowTabDragPeekDue(askedMs, now))
+                {
+                    askedMs = now;
+                    ++asks;
+                    Take(Agentmaster::TabRowAutoHidePeek(state, now, Agentmaster::kTabRowTabDragPeekMs), now);
+                }
+                if (lookAtMs != 0 && now >= lookAtMs)
+                {
+                    auto in = pointerInRow ? InRow(now) : Quiet(now);
+                    in.buttonHeld = tabOver;
+                    Take(Agentmaster::NextTabRowAutoHide(state, in), now);
+                }
+            }
+        }
+    };
 }
 
 // TestTabRowAutoHide pins WHEN the auto-hiding tab row shows (AgentMaster/TabRowAutoHide.h; the file header above).
@@ -114,6 +174,8 @@ void TestTabRowAutoHide()
     static_assert(kTabRowSlideMs == 150, "the slide lasts 0.15 s");
     static_assert(kTabRowPeekMs == 1500, "a keyboard tab switch peeks for 1.5 s");
     static_assert(kTabRowWatchMs > 0 && kTabRowWatchMs < kTabRowHideDelayMs, "the watch looks several times inside one hide delay");
+    static_assert(kTabRowTabDragPeekMs == kTabRowHideDelayMs, "the row goes 0.6 s after a dragged tab left, as after the pointer left");
+    static_assert(kTabRowTabDragRenewMs > 0 && kTabRowTabDragRenewMs * 4 <= kTabRowTabDragPeekMs, "three late renewals in a row never drop the row under a drag");
     // The away row is parked beyond its own height (the 2026-11-23 report: a sliver stayed at the top): a positive margin,
     // at least the strip's 1-px border + a status dot's -1 margin, and small enough to be no second "row" of travel.
     static_assert(kTabRowAwayExtraDip >= 2.0 && kTabRowAwayExtraDip <= 16.0, "the away row is parked a few DIPs beyond its own height");
@@ -724,5 +786,58 @@ void TestTabRowAutoHide()
         whole.nowMs = 20150;
         step = NextTabRowAutoHide(step.state, whole);
         CHECK(whole.atEdge && step.reveal, "panel visit: with the panel collapsed, resting at the far left brings the row as before");
+    }
+
+    // --- a third visit: a TAB DRAGGED IN from another window (the user's report of 2026-12-25) --------------------------
+    {
+        // When a probe asks again: at once the first time, then once per renewal, however late it comes.
+        CHECK(TabRowTabDragPeekDue(0, 5000), "tab drag: the first probe asks");
+        CHECK(!TabRowTabDragPeekDue(5000, 5000) && !TabRowTabDragPeekDue(5000, 5000 + kTabRowTabDragRenewMs - 1), "tab drag: the probes right after an ask do not ask again");
+        CHECK(TabRowTabDragPeekDue(5000, 5000 + kTabRowTabDragRenewMs) && TabRowTabDragPeekDue(5000, 900000), "tab drag: from the renewal on a probe asks again, however late");
+        CHECK(TabRowTabDragPeekDue(5000, 4999), "tab drag: an ask that lies in the future (a clock that ran backwards) is asked again");
+
+        // The report itself: without an ask nothing brings the row, however long the tab hangs over the window.
+        TabDragTarget unasked{};
+        unasked.Run(1000, 4000, false, false);
+        CHECK(unasked.reveals == 0 && !unasked.state.shown, "tab drag: a window nobody asks keeps its row away");
+
+        // The tab comes over the terminal, far from the top edge, and stays three seconds.
+        TabDragTarget t{};
+        t.Run(1000, 1001, true, false);
+        CHECK(t.reveals == 1 && t.state.shown && t.asks == 1, "tab drag: the row comes out at the first probe, wherever over the window the tab is");
+        t.Run(1001, 4000, true, false);
+        CHECK(t.state.shown && t.reveals == 1 && t.hides == 0, "tab drag: it stays for as long as the tab is over the window, in one slide");
+        CHECK(t.asks >= 25 && t.asks <= 31, "tab drag: at one ask per renewal, not one per probe");
+        // The tab leaves (to a third window, back to its own strip, or Esc): nobody has to say so, the row goes by itself.
+        t.Run(4000, 6000, false, false);
+        CHECK(t.hides == 1 && !t.state.shown && t.lookAtMs == 0, "tab drag: once the tab left, the row goes and nothing stays pending");
+        CHECK(t.hiddenAtMs >= 4500 && t.hiddenAtMs <= 4600, "tab drag: ...0.5 to 0.6 s after the tab left");
+
+        // Dropped on the strip: the probes stop, the pointer is still on the row, so the row stays for the pointer's own sake.
+        TabDragTarget drop{};
+        drop.Run(1000, 2000, true, true);
+        drop.Run(2000, 5000, false, true);
+        CHECK(drop.state.shown && drop.reveals == 1 && drop.hides == 0, "tab drag: a tab dropped on the strip leaves the row out under the pointer");
+        drop.Run(5000, 6000, false, false);
+        CHECK(drop.hides == 1 && drop.hiddenAtMs >= 5600 && drop.hiddenAtMs <= 5700, "tab drag: ...until 0.6 s after the pointer left it (a watch tick later at most)");
+
+        // A tab that only crosses the window on its way elsewhere leaves no row behind.
+        TabDragTarget cross{};
+        cross.Run(1000, 1100, true, false);
+        cross.Run(1100, 3000, false, false);
+        CHECK(cross.reveals == 1 && cross.hides == 1 && cross.hiddenAtMs <= 1700, "tab drag: a tab that only crosses the window leaves no row out");
+
+        // A moment outside the window (another window's corner, a gap in the probes) neither hides the row nor slides it twice.
+        TabDragTarget gap{};
+        gap.Run(1000, 2000, true, false);
+        gap.Run(2000, 2300, false, false);
+        gap.Run(2300, 3000, true, false);
+        CHECK(gap.state.shown && gap.reveals == 1 && gap.hides == 0, "tab drag: a moment outside the window does not make the row go and come");
+
+        // A row that a selection pulled to the top had sent away comes out for the dragged tab all the same.
+        TabDragTarget dismissed{};
+        dismissed.state.dismissed = true;
+        dismissed.Run(1000, 1001, true, false);
+        CHECK(dismissed.state.shown && !dismissed.state.dismissed, "tab drag: a dismissed row comes out for the dragged tab");
     }
 }

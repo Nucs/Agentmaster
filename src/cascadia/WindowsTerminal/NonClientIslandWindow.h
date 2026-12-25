@@ -82,9 +82,11 @@ public:
 
     // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): PEEK — bring an auto-hidden row out now and keep it out for
     // `durationMs` (a keyboard tab switch: 1.5 s; the launcher opened by its keys: a moment, then the card's own keyboard
-    // focus keeps it). `instant` places the row without the slide, so a caller that measures the row's buttons right after
-    // (the launcher anchors under +) reads where they finally are. No-op while auto-hide is off or the window cannot show its
-    // title bar (focus mode, full screen without tabs, minimized). UI thread. Never throws (logged like SetTitlebarAutoHide).
+    // focus keeps it; a tab dragged over this window from another one: 0.6 s, asked again while the tab is here — the other
+    // window holds the pointer, so nothing this one looks at would tell it). `instant` places the row without the slide, so a
+    // caller that measures the row's buttons right after (the launcher anchors under +) reads where they finally are. No-op
+    // while auto-hide is off or the window cannot show its title bar (focus mode, full screen without tabs, minimized). UI
+    // thread. Never throws (logged like SetTitlebarAutoHide).
     void PeekTitlebar(const uint32_t durationMs, const bool instant);
 
     // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): raised with `true` the moment the auto-hiding row leaves (its

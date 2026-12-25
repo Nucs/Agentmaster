@@ -5413,8 +5413,56 @@ namespace winrt::TerminalApp::implementation
     // the ONE Emperor UI thread (WindowEmperor::CreateNewWindow — the same fact the native OLE
     // receive path relied on); every entry is guarded so any failure reads as a MISS, degrading
     // to the classic new-window tear-out (never guess a drop).
+    // A target whose tab row AUTO-HIDES (TAB_STRIP.md "A tab dragged in from another window"; the
+    // user's report of 2026-12-25: "we can't drag from window 2 to window 1 while window 1's tabs
+    // bar is hidden. during drag and drop it does not show"): the source holds the pointer for the
+    // whole gesture, so the target never sees a move and its hidden row never came out, and the
+    // strip was measured where the row is PARKED, above the window, so a release on the row's place
+    // read as a miss and tore a new window out. Now the Preview probe also asks the row out for as
+    // long as the tab is over the window, and the drop zone is the place the row has when it is OUT.
     // ======================================================================================
 
+    namespace
+    {
+        // Where the tab strip's top-left corner is while its tab row is OUT, in island DIPs: the place a dragged tab is
+        // aimed at, whatever the row is doing now. Measured inside the TITLE BAR, whose own place when out is the island's
+        // top-left corner (docked in its row, or floating over the content: NonClientIslandWindow::_AutoHidePlace).
+        // ⚠ Never TransformToVisual(nullptr) here: XAML adds an ancestor's Translation to it (the ANIMATED value during a
+        // slide), and that is how the window host parks a hidden row above the island and slides it in.
+        //   tabView - the strip, in the live tree.
+        //   returns - the corner. nullopt while the title bar is collapsed (focus mode, full screen without tabs): the row
+        //             cannot be shown, so there is nothing to aim at. (The strip's own height does not tell: XAML never lays
+        //             out below a collapsed element, so the strip keeps the height and the place it had last.) With the
+        //             system title bar the strip lies in the page, which nothing slides, and its place on screen is the answer.
+        //   throws  - winrt::hresult_error from a XAML read on an element being torn out of the tree; the caller contains it.
+        std::optional<winrt::Windows::Foundation::Point> TabStripPlaceWhenOut(const winrt::MUX::Controls::TabView& tabView)
+        {
+            for (auto node = winrt::WUX::Media::VisualTreeHelper::GetParent(tabView); node; node = winrt::WUX::Media::VisualTreeHelper::GetParent(node))
+            {
+                if (const auto titlebar = node.try_as<winrt::TerminalApp::TitlebarControl>())
+                {
+                    if (titlebar.Visibility() != winrt::WUX::Visibility::Visible)
+                    {
+                        return std::nullopt;
+                    }
+                    return tabView.TransformToVisual(titlebar).TransformPoint({ 0.0f, 0.0f });
+                }
+            }
+            return tabView.TransformToVisual(nullptr).TransformPoint({ 0.0f, 0.0f });
+        }
+    }
+
+    // The TARGET side of a cross-window tab drag: where would the tab land if it were dropped at this point of the screen?
+    // Called synchronously by the window the drag started in (through Engine::FindWindowDockProbe), only for a point
+    // WindowFromPoint found over THIS window.
+    //   screenX, screenY - the cursor, screen pixels (ignored by HideCaret).
+    //   mode             - Query: the answer alone (the release). Preview: also light or hide this window's insertion caret,
+    //                      and bring an auto-hidden tab row out while the tab is over the window (_TabRowTabDragOver).
+    //                      HideCaret: put the caret out and answer a miss (the row then leaves by itself, 0.6 s after the
+    //                      last Preview).
+    //   returns          - the insertion slot and this window's id; {-1, 0} = a miss (not over the strip's row, a window that
+    //                      cannot show its row, a window being torn down), which the drag turns into a tear-out.
+    //   throws           - nothing: a failed XAML read is logged and reads as a miss.
     ::Agentmaster::DockProbeResult TerminalPage::_DockProbeHit(long screenX, long screenY, ::Agentmaster::DockProbeMode mode)
     {
         ::Agentmaster::DockProbeResult miss{};
@@ -5444,18 +5492,35 @@ namespace winrt::TerminalApp::implementation
             {
                 return miss;
             }
+            // The strip where its row is when OUT, not where a hidden or sliding row has it now: the drop zone must not move
+            // under the pointer, and a tab released on the row's place docks even before the row has finished coming out.
+            const auto place = TabStripPlaceWhenOut(_tabView);
+            const double stripH = _tabView.ActualHeight();
+            if (!place || stripH < 8.0)
+            {
+                // A window that cannot show its row (focus mode, full screen without tabs), or a strip not laid out yet: no
+                // target, and no row to ask for.
+                if (mode == ::Agentmaster::DockProbeMode::Preview)
+                {
+                    _HideTabDragIndicator();
+                }
+                return miss;
+            }
+            if (mode == ::Agentmaster::DockProbeMode::Preview)
+            {
+                // Anywhere over this window, not only over the strip: the row has to be seen before it can be aimed at.
+                _TabRowTabDragOver();
+            }
             // The XAML island fills the client area at (0,0), so client px / scale == island-root DIPs.
             const double rootX = client.x / scale;
             const double rootY = client.y / scale;
-            const auto origin = _tabView.TransformToVisual(nullptr).TransformPoint({ 0.0f, 0.0f });
-            const double localX = rootX - origin.X;
-            const double localY = rootY - origin.Y;
-            const double stripH = _tabView.ActualHeight();
+            const double localX = rootX - place->X;
+            const double localY = rootY - place->Y;
             // The DOCK zone is the whole tab-bar ROW: y against the strip band with a tight slack —
             // x is deliberately NOT tested (the window hit is already established by WindowFromPoint,
             // so a drop on the titlebar area right of the tabs reads as an APPEND, not a surprise new
-            // window on top of the target). A collapsed/degenerate strip (focus mode) is no target.
-            if (stripH < 8.0 || localY < -kTabDockStripSlackDips || localY > stripH + kTabDockStripSlackDips)
+            // window on top of the target).
+            if (localY < -kTabDockStripSlackDips || localY > stripH + kTabDockStripSlackDips)
             {
                 if (mode == ::Agentmaster::DockProbeMode::Preview)
                 {

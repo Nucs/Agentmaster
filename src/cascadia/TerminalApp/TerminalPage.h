@@ -774,6 +774,10 @@ namespace winrt::TerminalApp::implementation
         bool _tabRowAutoHideHoldApplied{ false };
         uint32_t _tabRowPeekMs{ 0 };
         bool _tabRowPeekInstant{ false };
+        // Agentmaster (TAB_STRIP.md "A tab dragged in from another window"): when another window's tab drag last asked for this
+        // window's auto-hidden row (GetTickCount64 ms; 0 = never), so the drag, which asks at every pointer move, peeks only when
+        // the last ask runs out (TabRowTabDragPeekDue). Never reset at a drag's end: a stale time only means "due". UI thread only.
+        uint64_t _tabRowTabDragAskedMs{ 0 };
         // Agentmaster (TAB_STRIP.md "Never from above the open side panel"; the user's request of 2026-11-28): the top edge's
         // NO-REVEAL ENDS this window last told the AppHost — DIPs from its left / right edge where resting at the top must not
         // bring the auto-hidden row out (the open side panel's column + splitter, _TabRowNoRevealEnds). 0 = none; both 0
@@ -4836,7 +4840,7 @@ namespace winrt::TerminalApp::implementation
         void _EnsureTabDragIndicator(); // lazily create the insertion caret in Root()
         void _PositionTabDragIndicator(double xInTabView); // place + show the caret at a TabView-x boundary
         void _HideTabDragIndicator();
-        ::Agentmaster::DockProbeResult _DockProbeHit(long screenX, long screenY, ::Agentmaster::DockProbeMode mode); // Agentmaster (cross-window docking — the TARGET side): screen point -> strip-row hit + insertion slot over THIS window's realized bands (Preview also lights/hides its own caret); {-1, 0} on a miss
+        ::Agentmaster::DockProbeResult _DockProbeHit(long screenX, long screenY, ::Agentmaster::DockProbeMode mode); // Agentmaster (cross-window docking — the TARGET side): screen point -> strip-row hit + insertion slot over THIS window's realized bands (Preview also lights/hides its own caret and brings an auto-hidden tab row out); measured where the row is when OUT, never where a hidden one is parked; {-1, 0} on a miss
         void _UpdateDockPreview(); // Agentmaster (cross-window docking — the SOURCE side, per move/tick while in the tear-out zone): light the insertion caret on the Agentmaster window under the cursor, tracking target changes
         void _ClearDockPreview(); // Agentmaster (cross-window docking): hide the last previewed target's caret (pointer left it / gesture ended)
         void _ApplyTabDragPolicy(const Microsoft::UI::Xaml::Controls::TabViewItem& tabViewItem); // Agentmaster: settle the strip + pin the tab CanDrag(false) — native MUX drag is permanently OFF (the drag-AV resolution; the pointer-owned gesture replaces it)
@@ -5875,9 +5879,18 @@ namespace winrt::TerminalApp::implementation
         // throws (a failed broadcast is logged; the others then adopt it at their next broadcast or launch).
         void _SetTabRowAutoHide(bool on, std::wstring_view source) noexcept;
         // PEEK: ask the window host to bring the auto-hidden row out for `durationMs` (TabRowAutoHide.h kTabRowPeekMs after a
-        // keyboard tab switch; kTabRowLauncherPeekMs, `instant`, before the launcher anchors under +). A no-op while this
-        // window does not auto-hide its row. The window host logs the reveal ("[tabrow] reveal (peek)"). Never throws.
+        // keyboard tab switch; kTabRowLauncherPeekMs, `instant`, before the launcher anchors under +; kTabRowTabDragPeekMs while
+        // another window's tab is dragged over this one, _TabRowTabDragOver). A no-op while this window does not auto-hide its
+        // row. The window host logs the reveal ("[tabrow] reveal (peek)"). Never throws.
         void _PeekTabRow(uint32_t durationMs, bool instant) noexcept;
+        // A tab dragged out of ANOTHER window's strip is over this window (TAB_STRIP.md "A tab dragged in from another window";
+        // the user's report of 2026-12-25: "we can't drag from window 2 to window 1 while window 1's tabs bar is hidden. during
+        // drag and drop it does not show"): bring this window's auto-hidden tab row out, so the user sees the strip they are
+        // dropping on. Called by _DockProbeHit for every Preview probe of the dragging window (each pointer move, each 50 ms),
+        // and must be: the row stays only while these calls keep coming, and goes 0.6 s after the last one. A call that finds
+        // the last ask still running costs one clock read. A no-op while the row is out anyway (auto-hide off, or held out by
+        // the Agent Manager page). One [nav] "tab-drag-over" line per visit of a drag. UI thread. Never throws (logged).
+        void _TabRowTabDragOver() noexcept;
         // Hand one tab's header the window's _tabRowAway (TabHeaderControl::SetTagRibbonsAway), so its tag ribbons close
         // while the auto-hidden row is away and come back with it. Called for every tab by TabRowAwayChanged and for each new
         // tab by _InitializeTab. A null item, or a header of another kind, is skipped. Never throws (logged).

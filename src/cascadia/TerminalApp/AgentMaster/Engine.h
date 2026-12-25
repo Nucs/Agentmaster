@@ -62,7 +62,7 @@ namespace Agentmaster
     enum class DockProbeMode : int
     {
         Query, // hit-test only (the release path)
-        Preview, // hit-test + light/track the target's OWN insertion caret (the drag-time preview)
+        Preview, // hit-test + light/track the target's OWN insertion caret (the drag-time preview), and bring its auto-hidden tab row out while the drag keeps asking
         HideCaret, // clear the target's caret (the pointer left it / the gesture ended); point args ignored
     };
 

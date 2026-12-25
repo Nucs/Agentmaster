@@ -24,8 +24,9 @@
 //     and runs the rule on the pointer, the buttons, the keyboard focus and the open popups.
 //   - THIS PAGE owns the setting (AppSettings::autoHideTabRow — written only by _SetTabRowAutoHide: the ▾ menu item and the
 //     cog's switch, both instant), the HOLD (the Agent Manager page on screen) and the PEEKS (a keyboard tab switch, the
-//     launcher opened by its keys). It tells the window host through two events the AppHost relays: TabRowAutoHideChanged
-//     (re-read TabRowAutoHide + TabRowAutoHideHold) and TabRowPeekRequested (re-read TabRowPeekMs + TabRowPeekInstant).
+//     launcher opened by its keys, a tab dragged in from another window). It tells the window host through two events the
+//     AppHost relays: TabRowAutoHideChanged (re-read TabRowAutoHide + TabRowAutoHideHold) and TabRowPeekRequested (re-read
+//     TabRowPeekMs + TabRowPeekInstant).
 //   - The setting needs tabs in the title bar (Windows Terminal's showTabsInTitlebar, its default): with the system title
 //     bar there is no row the window could slide, so this page tells the host "off" and the ▾ item is disabled with why.
 //   - THE TAG RIBBONS (the user's report of 2026-11-23: "When we hide and a tab has tags then the tag shows at the top"):
@@ -40,6 +41,11 @@
 //     docked to (_TabRowNoRevealEnds) — and sends them with the setting and the hold (TabRowAutoHideChanged →
 //     TabRowNoRevealLeftDip / TabRowNoRevealRightDip). The window host narrows its edge band by them; a row that is out
 //     still stays while the pointer is anywhere in it.
+//   - A TAB DRAGGED IN FROM ANOTHER WINDOW (the user's report of 2026-12-25: "With two windows and the tabs row auto-hidden,
+//     we can't drag from window 2 to window 1 while window 1's tabs bar is hidden. during drag and drop it does not show"):
+//     the dragging window holds the pointer until the release, so this window's host never sees a move and never looks. The
+//     dragging window's own question — where would the tab land here? (_DockProbeHit) — therefore also brings this window's
+//     row out, by a peek renewed while the tab is over the window (_TabRowTabDragOver).
 
 #include "pch.h"
 #include "TerminalPage.h"
@@ -52,7 +58,7 @@
 #include "AgentMaster/ClaudeSpawn.h" // LogNav
 #include "AgentMaster/Engine.h" // BroadcastSettingsChanged
 #include "AgentMaster/Persistence.h" // LoadAppSettings / SaveAppSettings — the freshest-disk read-modify-write
-#include "AgentMaster/TabRowAutoHide.h" // kTabRowPeekMs, kTabRowLauncherPeekMs
+#include "AgentMaster/TabRowAutoHide.h" // the tab drag's peek: TabRowTabDragPeekDue, kTabRowTabDragPeekMs
 
 #include <array> // kTabRowMenuColorKeys
 #include <cmath> // std::abs — the no-reveal ends' half-DIP change gate (_ApplyTabRowAutoHide)
@@ -265,6 +271,42 @@ namespace winrt::TerminalApp::implementation
             // The row simply does not peek this time (Rule #18: logged).
             ::Agentmaster::AgentLogCaughtException(L"_PeekTabRow");
         }
+    }
+
+    // ---- A tab dragged in from another window -------------------------------------------------------------------------
+
+    // See TerminalPage.h. The row is held by a peek that every due call renews, never by a flag the drag would have to take
+    // back: the drag belongs to another window, which can drop, cancel, close or fail without a word to this one. The host
+    // slides the row out like for a keyboard peek and hides it when the last peek ends; while the pointer is on the row (the
+    // tab was just dropped there) the rule keeps it for the pointer's own sake.
+    void TerminalPage::_TabRowTabDragOver() noexcept
+    {
+        if (!_tabRowAutoHideApplied || _tabRowAutoHideHoldApplied)
+        {
+            return; // the row is out anyway: nothing hides it here, or it is docked above the Agent Manager page
+        }
+        const uint64_t nowMs = ::GetTickCount64();
+        if (!::Agentmaster::TabRowTabDragPeekDue(_tabRowTabDragAskedMs, nowMs))
+        {
+            return; // the peek asked for a moment ago still runs, with time to spare
+        }
+        // A visit starts when no earlier ask still holds the row. One log line per visit, between the drag's own begin and end
+        // lines, so a reader sees which window was asked and whether its host answered with a "[tabrow] reveal (peek)".
+        const bool visitStarts = _tabRowTabDragAskedMs == 0 || nowMs - _tabRowTabDragAskedMs >= ::Agentmaster::kTabRowTabDragPeekMs;
+        _tabRowTabDragAskedMs = nowMs;
+        if (visitStarts)
+        {
+            try
+            {
+                ::Agentmaster::LogNav(L"tab-drag-over window " + std::to_wstring(static_cast<unsigned long long>(_WindowProperties.WindowId())) + L" (its auto-hidden tab row comes out)");
+            }
+            catch (...)
+            {
+                // Only the line is lost; the row comes out below all the same (Rule #18: logged).
+                ::Agentmaster::AgentLogCaughtException(L"_TabRowTabDragOver: the log line");
+            }
+        }
+        _PeekTabRow(static_cast<uint32_t>(::Agentmaster::kTabRowTabDragPeekMs), false);
     }
 
     // ---- The tag ribbons while the row is away ------------------------------------------------------------------------

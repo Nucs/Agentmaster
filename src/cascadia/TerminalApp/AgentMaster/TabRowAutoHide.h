@@ -26,6 +26,15 @@
 // keyboard) stays while the pointer is anywhere in it, above the panel included — Home and the first tabs sit there when the
 // panel is docked left, the caption buttons when it is docked right.
 //
+// The user's report of 2026-12-25: "With two windows and the tabs row auto-hidden, we can't drag from window 2 to window 1
+// while window 1's tabs bar is hidden. during drag and drop it does not show." A tab drag belongs to the window it started in:
+// that window holds the pointer until the release, so no pointer move ever reaches the window under the cursor, and a hidden
+// row there never looked. The dragging window does ask the one under the cursor where the tab would land
+// (TerminalPage::_DockProbeHit, at every move and every 50 ms), so that question now also brings an auto-hidden row out: a
+// PEEK of kTabRowTabDragPeekMs, renewed while the tab is over the window. Anywhere over it, not only at the top edge — the
+// strip is what the tab is being carried to, and it has to be seen before it can be aimed at — and above the open side panel
+// too: a tab cannot be dropped on the panel, so the row covers nothing the drag wants.
+//
 // This header is the rule alone — pure functions over plain numbers, pinned by the m5 harness (TestTabRowAutoHide,
 // tests_tabrow.cpp):
 //   - TabRowEdgeBand / TabRowStayBand / TabRowTouchEdgeBand / TabRowBandContains: where the pointer has to be, in screen
@@ -33,7 +42,8 @@
 //   - TabRowRevealSpan / TabRowInNoRevealEnd: the part of the width whose top edge reveals the row, once the page's no-reveal
 //     ends (the open side panel) are taken off — in screen pixels for the look, in DIPs for the island's pointer events.
 //   - NextTabRowAutoHide: the row's next state for one look at the inputs (a pointer event, the watch's tick, a setting).
-//   - TabRowAutoHidePeek: a peek (a keyboard tab switch, the launcher opened by its keys).
+//   - TabRowAutoHidePeek: a peek (a keyboard tab switch, the launcher opened by its keys, a tab dragged in from another window).
+//   - TabRowTabDragPeekDue: when a tab drag that stays over the window asks for its peek again.
 //   - TabRowAutoHideFingerPress / TabRowAutoHideMouseMoved: a finger cannot hover, so a tap stands in for the approach.
 //
 // The rule in words:
@@ -46,7 +56,8 @@
 //     until the pointer has left the edge band and come back — the side panel strip's rule (SidePanelStripReveal.h). A drag
 //     that started elsewhere (a folder dragged from Explorer onto +) brings it out like a plain approach.
 //   - It also comes out AT ONCE for the page's hold (the Agent Manager page is on screen), a peek, and the keyboard focus
-//     moving into it (a tab rename, keyboard navigation).
+//     moving into it (a tab rename, keyboard navigation). A tab dragged in from another window is a peek that is renewed for
+//     as long as the tab is over this one, so the row is there to drop on and goes 0.6 s after the tab left.
 //   - SHOWN, it stays while any reason holds: the pointer in the row or within kTabRowStayBelowDip below it, the pointer over
 //     a popup of the window (a menu, the + card, a tooltip), the keyboard in the row or inside an open popup, a button held
 //     from a press in the row (a tab drag), the page's hold, a peek's time, a finger's reveal. When the last reason ends it
@@ -106,6 +117,19 @@ namespace Agentmaster
     // event reaching the window (the drag bar and the caption buttons are a separate input window, and a pointer that leaves
     // the window sends nothing more), so a shown row is watched; a hidden one is driven by events and the reveal's one-shot.
     inline constexpr uint64_t kTabRowWatchMs = 100;
+
+    // How long one ask of a TAB DRAG keeps the row of the window under it out, ms (the user's report of 2026-12-25, the file
+    // header). A peek and not a flag, on purpose: the drag lives in ANOTHER window, which can drop the tab, cancel, close or
+    // fail without a word to this one, and a flag nobody takes back would leave the row out for good. A peek that is no longer
+    // renewed ends by itself. Its length is the hide delay, because a peek that was the row's last reason ends without one: the
+    // row goes 0.6 s after the tab left, exactly as it goes 0.6 s after the pointer left.
+    inline constexpr uint64_t kTabRowTabDragPeekMs = kTabRowHideDelayMs;
+
+    // How often a tab drag that stays over the window renews that peek at most, ms: as often as the shown row is watched. The
+    // drag asks at every pointer move, hundreds of times a second on a fast mouse, and every peek costs the window host a whole
+    // look (the popups, the focus chain). Tradeoff: a longer interval saves looks but lets the row go that much sooner than
+    // 0.6 s after the tab left; six renewals fit into one peek, so one late timer tick never drops the row mid-drag.
+    inline constexpr uint64_t kTabRowTabDragRenewMs = kTabRowWatchMs;
 
     // How far INSIDE a no-reveal end (the open side panel's column) an island pointer event must be before the window host
     // skips the look it would take for a move near the top, in DIPs. The look itself judges in whole screen pixels
@@ -451,7 +475,8 @@ namespace Agentmaster
         return step;
     }
 
-    // A peek: bring the row out now and keep it out for `durationMs` (a keyboard tab switch, the launcher opened by its keys).
+    // A peek: bring the row out now and keep it out for `durationMs` (a keyboard tab switch, the launcher opened by its keys, a
+    // tab dragged over this window from another one — that one asks again while the tab is here, TabRowTabDragPeekDue).
     //   now        - the state before the peek.
     //   nowMs      - the moment of the peek (GetTickCount64 ms).
     //   durationMs - how long the peek keeps the row out; an earlier peek that lasts longer keeps its end (peeks never
@@ -479,6 +504,20 @@ namespace Agentmaster
         step.wakeAtMs = s.peekUntilMs;
         step.state = s;
         return step;
+    }
+
+    // Must a tab drag over this window ask for its peek again now? The page asks this at every probe of the dragging window
+    // (each pointer move, each 50 ms of a pointer held still) and peeks only when it is due (kTabRowTabDragRenewMs has the
+    // tradeoff). Skipping an ask is safe because the last one still runs for kTabRowTabDragPeekMs minus the renewal interval.
+    //   lastAskedMs - when a tab drag last asked for this window's row (GetTickCount64 ms); 0 = never.
+    //   nowMs       - the moment of this probe (GetTickCount64 ms).
+    //   returns     - true when there was no ask yet, when the last one is kTabRowTabDragRenewMs old or older, or when it lies in
+    //                 the future (a clock that ran backwards is repaired, never trusted: the drag would stop asking until the
+    //                 clock caught up, and the row would go away under it).
+    //   throws      - nothing.
+    [[nodiscard]] constexpr bool TabRowTabDragPeekDue(uint64_t lastAskedMs, uint64_t nowMs) noexcept
+    {
+        return lastAskedMs == 0 || nowMs < lastAskedMs || nowMs - lastAskedMs >= kTabRowTabDragRenewMs;
     }
 
     // A finger went down somewhere in the window (a finger cannot hover: its tap stands in for the approach).
