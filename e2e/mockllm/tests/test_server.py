@@ -333,6 +333,32 @@ def test_compact_side_request(mock):
     assert client.requests()[-1]["kind"] == "compact"
 
 
+def test_agentmasters_title_call_plays_the_script_and_goes_on(mock):
+    """Agentmaster's hidden title call offers no tools and still plays the script of the message it quotes; asked for more in
+    the same conversation, it gets the step after `next`. No turn floor: 300 ms here.
+
+    Args:
+        mock: The fixture.
+    Returns:
+        None.
+    Raises:
+        AssertionError: On a generic answer, a wrong step, or a wait.
+    """
+    port, client, _ = mock
+    system = [{"type": "text", "text": "You name the terminal tab of a NEW Claude Code session, so the user can ..."}]
+    prompt = 'The first message:\n<message>\nfix it [[mock say "a one\\nb two"; next; reply "c three\\nd four"]]\n</message>'
+    started = time.monotonic()
+    _, raw = post(port, request(prompt, tools=[], system=system))
+    assert texts(events(raw)) == "a one\nb two"
+    first = {"role": "assistant", "content": [{"type": "text", "text": "a one\nb two"}]}
+    more = {"role": "user", "content": [{"type": "text", "text": "The user wants other titles than these."}]}
+    _, raw = post(port, request(prompt, [first, more], tools=[], system=system))
+    assert texts(events(raw)) == "c three\nd four"
+    assert time.monotonic() - started < 0.3
+    assert [(e["kind"], e["k"]) for e in client.requests()] == [("titles", 0), ("titles", 1)]
+    assert client.prompts() == []  # a title call is no turn of a session
+
+
 def test_unknown_side_request_is_flagged_not_scripted(mock):
     """A request without tools and without a known marker is answered generically and logged as unknown.
 

@@ -325,9 +325,9 @@ namespace
         AppSettings set;
         set.notificationStyle = L"windows";
         set.notifySummary = false;
-        set.notifySummaryModel = L"claude-sonnet-5-5";
+        set.notifySummaryModel = kAssistantModel;
         const AppSettings back = AppSettingsFromJson(ToJson(set));
-        CHECK(back.notificationStyle == L"windows" && !back.notifySummary && back.notifySummaryModel == L"claude-sonnet-5-5", "settings: the three keys round-trip");
+        CHECK(back.notificationStyle == L"windows" && !back.notifySummary && back.notifySummaryModel == kAssistantModel, "settings: the three keys round-trip");
         const AppSettings absent = AppSettingsFromJson(json::Value::MkObj());
         CHECK(absent.notificationStyle == L"card" && absent.notifySummary && absent.notifySummaryModel == L"claude-haiku-5-5",
               "settings: a file without the keys reads the defaults");

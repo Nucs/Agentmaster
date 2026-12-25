@@ -449,7 +449,7 @@ namespace
             CHECK((out.kind == O::EnterModel && rec.wizard.folder == L"K:\\proj"), "W6: an existing folder is chosen: the model step comes next");
             EnterNewThreadModelStep(rec.wizard, BuildNewThreadModelChoices({ { L"Opus", L"opus" }, { L"MiMo Pro", L"@mimo-pro" } }, L""), false, L"opus");
             v = BuildNewThreadView(rec, 2000);
-            CHECK((rec.wizard.step == NewThreadStep::Model && v.html.find(L"<code>opus</code>") != std::wstring::npos && v.html.find(L"claude-opus-5-5[1m]") != std::wstring::npos),
+            CHECK((rec.wizard.step == NewThreadStep::Model && v.html.find(L"<code>opus</code>") != std::wstring::npos && v.html.find(L"claude-opus-5-6[1m]") != std::wstring::npos),
                   "W6: the model step names the settings model Default stands for, and how to type an id");
             CHECK((v.rows.size() >= 3 && ParseNewThreadCallbackData(v.rows[0][0].data).kind == K::ModelDefault && ParseNewThreadCallbackData(v.rows[0][1].data).kind == K::ModelSpecify &&
                       ParseNewThreadCallbackData(v.rows.back()[0].data).kind == K::BackToFolders && ParseNewThreadCallbackData(v.rows.back()[1].data).kind == K::Cancel),

@@ -661,7 +661,8 @@ There is **one** search conversation, in every window (`SharedSessionSearchAgent
 from one window shows its list in every page that has the AI search on. This is the engine's rule
 (one fleet, many lenses), and it is what "one conversation at a time" means here.
 
-The model and its settings are fixed: **Sonnet 5.5**, no built-in tools, nothing written under
+The model and its settings are fixed: **Sonnet 5.6** (`kAssistantModel`, the one model of Agentmaster's
+own assistants; every measurement and eval in this document ran on 5.5), no built-in tools, nothing written under
 `~/.claude` (`--no-session-persistence`, so the search conversation is never one of the sessions
 it searches), auto-compaction at 500,000 tokens, and **bypass permissions** (the harness's rule
 for every conversation; auto mode when Claude Code does not allow bypass — `SDK_HARNESS.md` 5.1).

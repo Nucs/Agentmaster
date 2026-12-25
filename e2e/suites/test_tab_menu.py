@@ -671,6 +671,36 @@ def test_click_on_close_closes_this_tab(am, s2):
     assert w.tabs.titles() == [SHELL, "t1"]
 
 
+@pytest.mark.p1
+@pytest.mark.flow("TCM-12")
+@pytest.mark.needs_fix("TCM-F4")
+def test_rename_automatically_again_takes_the_next_title(am, s1, mock):
+    """TCM-12 phases 2 and 5: Rename Automatically asks the model for several titles at once and takes the best; clicked again
+    while the session has said nothing new, it takes the next one with no request at all. A new turn asks the model again.
+
+    The hidden call quotes the session's conversation, so the script of its last turn answers the call too.
+
+    Args:
+        am: The app.
+        s1: F-S.
+        mock: The scripted model.
+    """
+    w = am.window
+    s1.ask('name this [[mock reply "alpha parser\\nbeta lexer\\ngamma tables\\ndelta tokens\\nepsilon trees"]]')
+    seq = mock.last_seq()
+    w.tabs.context_menu("t1").choose("Rename Automatically")
+    wait_until(lambda: s1.record().title == "alpha parser", 60, what="the best title", describe=lambda: s1.record().title)
+    assert len(mock.requests(since=seq, kind="titles")) == 1
+    w.tabs.context_menu("alpha parser").choose("Rename Automatically")
+    wait_until(lambda: s1.record().title == "beta lexer", 10, what="the next title of the same answer", describe=lambda: s1.record().title)
+    assert len(mock.requests(since=seq, kind="titles")) == 1  # it was there already
+    # A new turn: the session may be about something else now. The model is asked again, and a title given before never comes back.
+    s1.ask('and now [[mock reply "alpha parser\\nzeta graphs"]]')
+    w.tabs.context_menu("beta lexer").choose("Rename Automatically")
+    wait_until(lambda: s1.record().title == "zeta graphs", 60, what="a title from a new answer", describe=lambda: s1.record().title)
+    assert len(mock.requests(since=seq, kind="titles")) == 2
+
+
 # ---- batch 2: restart, a second window, models, Tags ---------------------------------------------------------
 
 

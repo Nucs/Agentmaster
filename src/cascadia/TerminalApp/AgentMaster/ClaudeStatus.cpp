@@ -32,6 +32,7 @@
 #include <algorithm>
 #include <atomic> // RunClaudeStreamJson's done flag (shared by its reader and the waiting caller)
 #include <chrono>
+#include <deque>
 #include <map>
 #include <thread>
 
@@ -568,10 +569,90 @@ namespace Agentmaster
         return QuoteArg(arg);
     }
 
+    bool ClaudeStreamInput::Send(std::string utf8)
+    {
+        {
+            std::lock_guard lk{ _mtx };
+            if (_closed)
+            {
+                return false;
+            }
+            _lines.push_back(std::move(utf8));
+        }
+        _changed.notify_all();
+        return true;
+    }
+
+    void ClaudeStreamInput::Close() noexcept
+    {
+        try
+        {
+            {
+                std::lock_guard lk{ _mtx };
+                _closed = true;
+                _lines.clear();
+            }
+            _changed.notify_all();
+        }
+        catch (...)
+        {
+            // Rule #18. Only the lock can throw (std::system_error). Recovery: the child still ends by its run's cancel flag or its
+            // timeout, and at the latest with Agentmaster (its job).
+            LogSwallowedException(L"ClaudeStreamInput::Close");
+        }
+    }
+
+    bool ClaudeStreamInput::Open() const noexcept
+    {
+        try
+        {
+            std::lock_guard lk{ _mtx };
+            return !_closed;
+        }
+        catch (...)
+        {
+            LogSwallowedException(L"ClaudeStreamInput::Open"); // Rule #18. Recovery: "closed" - whoever asks starts a new claude
+            return false;
+        }
+    }
+
+    bool ClaudeStreamInput::WaitNext(std::string& next)
+    {
+        std::unique_lock lk{ _mtx };
+        const auto ready = [this]() noexcept { return _closed || !_lines.empty(); };
+        if (_idleMs == 0)
+        {
+            _changed.wait(lk, ready);
+        }
+        else if (!_changed.wait_for(lk, std::chrono::milliseconds{ _idleMs }, ready))
+        {
+            _closed = true; // under the lock: a line sent at this very moment is either taken here or refused by Send, never lost
+        }
+        if (_closed)
+        {
+            return false;
+        }
+        next = std::move(_lines.front());
+        _lines.pop_front();
+        return true;
+    }
+
     ClaudeStreamResult RunClaudeStreamJson(const ClaudeStreamRun& run) noexcept
     {
         ClaudeStreamResult r;
         const int64_t startedTick = TickMs();
+        // However this run ends, its input is closed then: a line sent later is refused instead of waiting for nobody.
+        const struct CloseInputAtTheEnd
+        {
+            const std::shared_ptr<ClaudeStreamInput>& input;
+            ~CloseInputAtTheEnd()
+            {
+                if (input)
+                {
+                    input->Close();
+                }
+            }
+        } closeInput{ run.input };
         try
         {
             // The environment: the harness's (every variable of a parent Claude Code session or terminal tab removed, AM_HARNESS),
@@ -785,17 +866,43 @@ namespace Agentmaster
                 // The input on a thread of its own: a child that never reads would block a plain write, and the timeout below
                 // must still end it. The write end stays open after the write (a closed input ends a stream-json claude).
                 inWriter = std::thread([&, pipe = inWrite]() noexcept {
-                    size_t offset = 0;
-                    while (offset < run.stdinUtf8.size())
-                    {
-                        DWORD wrote = 0;
-                        const DWORD chunk = static_cast<DWORD>(std::min<size_t>(run.stdinUtf8.size() - offset, 1 << 20));
-                        if (!::WriteFile(pipe, run.stdinUtf8.data() + offset, chunk, &wrote, nullptr) || wrote == 0)
+                    const auto writeAll = [pipe](const std::string& bytes) noexcept {
+                        size_t offset = 0;
+                        while (offset < bytes.size())
                         {
-                            return; // the child ended or closed its input
+                            DWORD wrote = 0;
+                            const DWORD chunk = static_cast<DWORD>(std::min<size_t>(bytes.size() - offset, 1 << 20));
+                            if (!::WriteFile(pipe, bytes.data() + offset, chunk, &wrote, nullptr) || wrote == 0)
+                            {
+                                return false; // the child ended or closed its input
+                            }
+                            offset += wrote;
                         }
-                        offset += wrote;
+                        return true;
+                    };
+                    if (!writeAll(run.stdinUtf8) || !run.input)
+                    {
+                        return;
                     }
+                    try
+                    {
+                        std::string more;
+                        while (run.input->WaitNext(more))
+                        {
+                            if (!writeAll(more))
+                            {
+                                return;
+                            }
+                        }
+                    }
+                    catch (...)
+                    {
+                        // Rule #18. Recovery: no further line reaches the child; it ends as at the end of every conversation.
+                        LogSwallowedException(L"RunClaudeStreamJson (more input)");
+                    }
+                    // The conversation is over. With `input` the pipe's end is this thread's alone until it is joined: closed by
+                    // another thread between two lines, its number could already belong to another file when the next line is written.
+                    inWriteOwned.reset();
                 });
             }
             catch (...)
@@ -808,7 +915,7 @@ namespace Agentmaster
             }
             HANDLE waits[2] = { doneEvent.h, process.h };
             DWORD waited = WAIT_TIMEOUT;
-            if (!run.cancel)
+            if (!run.cancel && !run.input)
             {
                 waited = ::WaitForMultipleObjects(2, waits, FALSE, run.timeoutMs);
             }
@@ -818,10 +925,11 @@ namespace Agentmaster
                 // outlive both sides, and nobody notices a tenth of a second when a dialog closes.
                 constexpr DWORD kCancelSliceMs = 100;
                 const int64_t waitFrom = TickMs();
+                int64_t inputClosedTick = 0; // when the input was first seen closed (0 = it is open, or there is none)
                 for (;;)
                 {
                     const int64_t left = static_cast<int64_t>(run.timeoutMs) - (TickMs() - waitFrom);
-                    if (run.cancel->load())
+                    if (run.cancel && run.cancel->load())
                     {
                         r.cancelled = true;
                         break;
@@ -829,6 +937,20 @@ namespace Agentmaster
                     if (left <= 0)
                     {
                         break;
+                    }
+                    if (run.input && !run.input->Open())
+                    {
+                        // Nobody asks any more. The child sees its input close and ends by itself, which the wait below reports; one
+                        // that does not gets the same grace as after a last answer, and is then ended.
+                        if (inputClosedTick == 0)
+                        {
+                            inputClosedTick = TickMs();
+                        }
+                        else if (TickMs() - inputClosedTick > static_cast<int64_t>(run.exitGraceMs))
+                        {
+                            r.cancelled = true;
+                            break;
+                        }
                     }
                     waited = ::WaitForMultipleObjects(2, waits, FALSE, static_cast<DWORD>(std::min<int64_t>(left, kCancelSliceMs)));
                     if (waited != WAIT_TIMEOUT)
@@ -841,7 +963,14 @@ namespace Agentmaster
             {
                 r.done = true;
                 // Over: the input closes, so the child ends by itself (its session-end work) within the grace, else it is ended.
-                inWriteOwned.reset();
+                if (run.input)
+                {
+                    run.input->Close(); // its writer closes the pipe
+                }
+                else
+                {
+                    inWriteOwned.reset();
+                }
                 if (::WaitForSingleObject(process.h, run.exitGraceMs) == WAIT_OBJECT_0)
                 {
                     DWORD code = 0;
@@ -875,7 +1004,14 @@ namespace Agentmaster
                 r.timedOut = !r.cancelled;
                 endChild(1);
             }
-            inWriteOwned.reset(); // a writer still blocked returns once its pipe is broken (the child is gone)
+            if (run.input)
+            {
+                run.input->Close(); // its writer wakes, closes the pipe and returns; a write still blocked failed when the child ended
+            }
+            else
+            {
+                inWriteOwned.reset(); // a writer still blocked returns once its pipe is broken (the child is gone)
+            }
             joinAll();
             r.done = r.done || done.load();
             const std::wstring err = Utf8ToWideText(errBytes);
@@ -892,6 +1028,154 @@ namespace Agentmaster
         }
         r.tookMs = TickMs() - startedTick;
         return r;
+    }
+
+    /// <summary>What a conversation shares with the thread that runs its child.</summary>
+    struct ClaudeStreamConversation::State
+    {
+        const std::shared_ptr<ClaudeStreamInput> input; // the questions on their way to the child
+        const std::shared_ptr<std::atomic<bool>> cancel = std::make_shared<std::atomic<bool>>(false); // End was called
+        std::mutex mtx; // guards the three below
+        std::condition_variable changed; // an answer came, or the child is gone
+        std::deque<std::string> answers; // the lines that ended an answer and were not taken yet
+        bool over{ false }; // the child is gone and `result` says how
+        ClaudeStreamResult result;
+
+        /// <summary>A conversation nobody has asked anything yet.</summary>
+        /// <param name="idleMs">How long its child may wait for a question (ClaudeStreamInput).</param>
+        /// <exception cref="std::bad_alloc">If a part cannot be allocated.</exception>
+        explicit State(uint32_t idleMs) :
+            input{ std::make_shared<ClaudeStreamInput>(idleMs) }
+        {
+        }
+    };
+
+    std::shared_ptr<ClaudeStreamConversation> ClaudeStreamConversation::Start(ClaudeStreamRun run, std::function<bool(std::string_view line)> endsAnswer, uint32_t idleMs)
+    {
+        auto state = std::make_shared<State>(idleMs);
+        run.stdinUtf8.clear(); // every question goes through Ask, the first one too
+        run.input = state->input;
+        run.cancel = state->cancel;
+        run.timeoutMs = INFINITE; // a conversation has no end of its own: each Ask has its time, and the input its idle time
+        run.onLine = [state, endsAnswer = std::move(endsAnswer)](std::string_view line) noexcept -> bool {
+            try
+            {
+                if (endsAnswer && endsAnswer(line))
+                {
+                    {
+                        std::lock_guard lk{ state->mtx };
+                        state->answers.emplace_back(line);
+                    }
+                    state->changed.notify_all();
+                }
+            }
+            catch (...)
+            {
+                // Rule #18. Recovery: the line is passed by; if it was the answer, the question that waits runs into its timeout.
+                LogSwallowedException(L"ClaudeStreamConversation (a line)");
+            }
+            return false; // an answer does not end the conversation
+        };
+        // The object before the thread: once the thread runs, nothing here may throw and leave a child nobody can end.
+        std::shared_ptr<ClaudeStreamConversation> conversation{ new ClaudeStreamConversation{ state } };
+        std::thread([state, run = std::move(run)]() noexcept {
+            ClaudeStreamResult result = RunClaudeStreamJson(run); // lasts as long as the conversation; never throws
+            try
+            {
+                {
+                    std::lock_guard lk{ state->mtx };
+                    state->result = std::move(result);
+                    state->over = true;
+                }
+                state->changed.notify_all();
+            }
+            catch (...)
+            {
+                LogSwallowedException(L"ClaudeStreamConversation (the end)"); // Rule #18. Recovery: a question that waits runs into its timeout
+            }
+        }).detach();
+        return conversation;
+    }
+
+    ClaudeStreamConversation::ClaudeStreamConversation(std::shared_ptr<State> state) noexcept :
+        _state{ std::move(state) }
+    {
+    }
+
+    ClaudeStreamConversation::~ClaudeStreamConversation()
+    {
+        End();
+    }
+
+    ClaudeStreamConversation::Reply ClaudeStreamConversation::Ask(std::string line, uint32_t timeoutMs, const std::atomic<bool>* cancel) noexcept
+    {
+        Reply reply;
+        const int64_t startedTick = TickMs();
+        try
+        {
+            {
+                // Nothing should be here: an answer belongs to a question, and one that was given up ended the conversation.
+                std::lock_guard lk{ _state->mtx };
+                _state->answers.clear();
+            }
+            // A refused line is not looked at: the input is closed then, so the child is gone or going, and the wait below ends with
+            // what became of it - for a child that never started, the reason.
+            (void)_state->input->Send(std::move(line));
+            std::unique_lock lk{ _state->mtx };
+            for (;;)
+            {
+                if (!_state->answers.empty())
+                {
+                    reply.outcome = Outcome::Answered;
+                    reply.line = std::move(_state->answers.front());
+                    _state->answers.pop_front();
+                    break;
+                }
+                if (_state->over)
+                {
+                    reply.run = _state->result;
+                    break;
+                }
+                if (cancel && cancel->load())
+                {
+                    reply.outcome = Outcome::Cancelled;
+                    break;
+                }
+                const int64_t left = static_cast<int64_t>(timeoutMs) - (TickMs() - startedTick);
+                if (left <= 0)
+                {
+                    reply.outcome = Outcome::TimedOut;
+                    break;
+                }
+                // The caller's flag is a plain one: with it, the wait wakes ten times a second to look (ClaudeStreamRun::cancel).
+                _state->changed.wait_for(lk, std::chrono::milliseconds{ cancel ? std::min<int64_t>(left, 100) : left });
+            }
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the question reads as unanswered, and the conversation is over: nobody knows what it still holds.
+            LogSwallowedException(L"ClaudeStreamConversation::Ask");
+            reply = {};
+            reply.run.error = L"it failed (hooks.log says why)";
+            End();
+        }
+        if (reply.outcome == Outcome::TimedOut || reply.outcome == Outcome::Cancelled)
+        {
+            End();
+        }
+        reply.tookMs = TickMs() - startedTick;
+        return reply;
+    }
+
+    bool ClaudeStreamConversation::Open() const noexcept
+    {
+        return _state->input->Open(); // closed by End, by the idle time and by the end of the run
+    }
+
+    void ClaudeStreamConversation::End() noexcept
+    {
+        _state->cancel->store(true); // ends a child in the middle of an answer
+        _state->input->Close(); // ends one that waits, without killing it
     }
 
     bool ReadClaudeTranscriptStatusFile(const std::wstring& path, ClaudeTranscriptStatus& out, std::wstring& error) noexcept

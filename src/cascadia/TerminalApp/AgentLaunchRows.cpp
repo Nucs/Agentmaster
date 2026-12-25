@@ -510,6 +510,7 @@ namespace winrt::TerminalApp::implementation
     bool AgentOpeningFields::Open(const std::wstring& automaticTitle, const std::wstring& about)
     {
         _DropRequest();
+        _DropAnswered();
         _StopPause();
         _choices = TitleChoices{};
         _choices.SetAutomatic(automaticTitle);
@@ -566,6 +567,7 @@ namespace winrt::TerminalApp::implementation
         {
             _StopPause();
             _DropRequest();
+            _DropAnswered();
             // Read from the boxes: the last keystrokes' TextChanged may still be on its way.
             const std::wstring message{ _messageBox.Text() };
             const std::wstring title{ _titleBox.Text() };
@@ -675,7 +677,8 @@ namespace winrt::TerminalApp::implementation
         }
         _shutDown = true;
         _open = false;
-        _DropRequest(); // any thread
+        _DropRequest(); // any thread, both
+        _DropAnswered();
         try
         {
             // UI-affine from here on: on a pool-thread teardown XAML refuses the calls, and the elements go with the page anyway.
@@ -820,6 +823,12 @@ namespace winrt::TerminalApp::implementation
             }
             _choices.Refresh();
             _titleBox.Text(winrt::hstring{});
+            const std::wstring message = AiTitlePromptIsNoTask(_message) ? std::wstring{} : _message; // as _MakeRequest asks
+            if (_ticket != 0 && _ticketMessage == message && ::GetTickCount64() - _ticketTick < kWritingIsLateMs)
+            {
+                _Paint(); // new titles for exactly this are being written: the click waits for them
+                return;
+            }
             _Ask(/*refresh*/ true); // whatever the switch says: the user asked
         }
         catch (...)
@@ -860,7 +869,19 @@ namespace winrt::TerminalApp::implementation
         _DropRequest();
         _why.clear();
         auto request = _MakeRequest(refresh);
+        if (refresh)
+        {
+            // The titler goes on with that claude, or ends it when it is asked about something else by now. The ticket is spent
+            // either way.
+            request.continues = _answered;
+            _answered = 0;
+        }
+        else
+        {
+            _DropAnswered();
+        }
         _ticketMessage = request.message;
+        _ticketTick = ::GetTickCount64();
         if (!_ticketMessage.empty())
         {
             _askedMessage = _ticketMessage;
@@ -894,6 +915,15 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
+    void AgentOpeningFields::_DropAnswered() noexcept
+    {
+        if (_answered != 0)
+        {
+            ::Agentmaster::CancelTitleSuggestions(_answered); // noexcept
+            _answered = 0;
+        }
+    }
+
     void AgentOpeningFields::_OnAnswer(uint64_t ticket, const ::Agentmaster::TitleSuggestAnswer& answer)
     {
         try
@@ -902,7 +932,11 @@ namespace winrt::TerminalApp::implementation
             {
                 return; // dropped, replaced by a newer one, or handed to a session
             }
-            _DropRequest(); // taken: the titler forgets the answer
+            // Taken: the titler forgets the answer, and its claude waits for ⟳. Also after an answer that brought nothing new: ⟳ then
+            // asks the same claude for others.
+            ::Agentmaster::TakeTitleSuggestions(ticket);
+            _answered = ticket;
+            _ticket = 0;
             _why = _choices.TakeSet(answer.titles, _ticketMessage) ? std::wstring{} : answer.why;
             _Paint();
         }
@@ -995,7 +1029,7 @@ namespace winrt::TerminalApp::implementation
         _refreshRing.Visibility(writing ? Visibility::Visible : Visibility::Collapsed);
         _refreshRing.IsActive(writing);
         AgentSetItemStatus(_refresh, writing ? L"writing" : std::wstring_view{});
-        std::wstring tip = writing ? L"Titles are being written. A click starts over with three new ones." :
+        std::wstring tip = writing ? L"Three new titles are being written." :
                                      (!_message.empty() ? L"Write three new titles from your message." :
                                       _host.fork        ? L"Write three new titles from the conversation." :
                                                           L"Guess three titles from the folder and the tab you came from. They fit better once you typed a message.");

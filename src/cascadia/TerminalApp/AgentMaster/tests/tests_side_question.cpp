@@ -12,7 +12,8 @@
 //   4. the OS half for real: the link server over loopback with a scripted mod (hello, a held poll, a command, its result,
 //      an unknown token, a session with no link, a result under another link's token, a command never answered —
 //      TimedOut —, a link that stops polling — Lost), and the stream runner with Windows PowerShell and cmd.exe standing
-//      in for claude (its input written, its lines read until done, a child that never ends).
+//      in for claude (its input written, its lines read until done, a child that never ends), and a conversation on top of it
+//      that is asked more than once (AI_TITLES.md §15: again, too late, idle, given up, ended from elsewhere).
 // claude is never started by the suite; the live checks are MESSAGING.md §21.56's "Check after the build".
 
 #include "m5_tests.h"
@@ -31,7 +32,7 @@
 #include <thread>
 #include <vector>
 
-#include "../ClaudeStatus.h" // RunClaudeStreamJson
+#include "../ClaudeStatus.h" // RunClaudeStreamJson, ClaudeStreamConversation
 #include "../MessagingBtw.h"
 #include "../SessionLink.h"
 #include "../SideQuestion.h"
@@ -605,5 +606,65 @@ void TestSideQuestion()
         missing.onLine = [](std::string_view) noexcept -> bool { return true; };
         const ClaudeStreamResult m = RunClaudeStreamJson(missing);
         CHECK(!m.started && !m.error.empty(), "stream: a missing executable says why");
+
+        // A CONVERSATION that goes on (AI_TITLES.md §15: "3 more titles"): the same line echo, asked again and again. A line that
+        // starts with "answer" is an answer, any other a line that passes by.
+        using Outcome = ClaudeStreamConversation::Outcome;
+        ClaudeStreamRun echo;
+        echo.exe = run.exe;
+        echo.args = run.args;
+        echo.harnessName = L"m5-stream";
+        echo.exitGraceMs = 15000; // a loaded machine starts PowerShell slowly, and the idle time below may be up before it runs
+        const auto isAnswer = [](std::string_view line) { return line.rfind("answer", 0) == 0; };
+        {
+            const auto talk = ClaudeStreamConversation::Start(echo, isAnswer, 0);
+            const auto one = talk->Ask("passes by\nanswer one \xC3\xA9\n", 20000);
+            CHECK(one.outcome == Outcome::Answered && one.line == "answer one \xC3\xA9" && talk->Open(), "conversation: the first question's answer, past a line that is none");
+            const auto two = talk->Ask("answer two\n", 20000);
+            CHECK(two.outcome == Outcome::Answered && two.line == "answer two" && talk->Open(), "conversation: a second question to the same child");
+            // Given up, a question ends the conversation: its late answer would be taken for the next question's.
+            const auto none = talk->Ask("passes by\n", 600);
+            CHECK(none.outcome == Outcome::TimedOut && none.tookMs >= 600 && none.tookMs < 6000 && !talk->Open(), "conversation: no answer in time ends it");
+            const auto after = talk->Ask("answer three\n", 20000);
+            CHECK(after.outcome == Outcome::Ended && after.run.started && after.tookMs < 15000, "conversation: a question to one that is over hears that it is");
+        }
+        {
+            // The idle time runs from the question on, so with a slow start it may be up before the answer is read: that answer comes
+            // all the same, because a closed input only ends the child after the lines it was sent.
+            const auto idle = ClaudeStreamConversation::Start(echo, isAnswer, 700);
+            const auto before = idle->Ask("answer\n", 20000);
+            for (int i = 0; i < 200 && idle->Open(); ++i)
+            {
+                ::Sleep(50);
+            }
+            const auto after = idle->Ask("answer again\n", 20000);
+            CHECK(before.outcome == Outcome::Answered && !idle->Open() && after.outcome == Outcome::Ended && after.run.exitedByItself && !after.run.cancelled,
+                  "conversation: a child nobody asks for its idle time ends by itself, unkilled");
+        }
+        {
+            const auto dropped = ClaudeStreamConversation::Start(echo, isAnswer, 0);
+            std::atomic<bool> stop{ false };
+            std::thread leaving([&stop]() {
+                ::Sleep(300);
+                stop.store(true);
+            });
+            const auto gone = dropped->Ask("passes by\n", 25000, &stop);
+            leaving.join();
+            CHECK(gone.outcome == Outcome::Cancelled && gone.tookMs < 6000 && !dropped->Open(), "conversation: whoever stops waiting ends it");
+            const auto shared = ClaudeStreamConversation::Start(echo, isAnswer, 0);
+            std::thread ending([shared]() {
+                ::Sleep(300);
+                shared->End();
+            });
+            const auto cut = shared->Ask("passes by\n", 25000);
+            ending.join();
+            CHECK(cut.outcome == Outcome::Ended && cut.tookMs < 15000, "conversation: ended from another thread, the question that waits hears it");
+        }
+        {
+            ClaudeStreamRun nobody;
+            nobody.exe = missing.exe;
+            const auto never = ClaudeStreamConversation::Start(nobody, isAnswer, 0)->Ask("answer\n", 20000);
+            CHECK(never.outcome == Outcome::Ended && !never.run.started && !never.run.error.empty(), "conversation: a child that cannot start says why at the first question");
+        }
     }
 }

@@ -1577,7 +1577,7 @@ namespace Agentmaster
         // NotifySummaryModelOrDefault.
         s.notificationStyle = v.StrAt(L"notificationStyle", L"card");
         s.notifySummary = v.BoolAt(L"notifySummary", true);
-        s.notifySummaryModel = v.StrAt(L"notifySummaryModel", L"claude-haiku-5-5");
+        s.notifySummaryModel = CurrentAssistantModel(v.StrAt(L"notifySummaryModel", L"claude-haiku-5-5"));
         if (const auto* h = v.Find(L"hiddenSessionIds"); h && h->type == json::Value::Type::Arr)
         {
             for (const auto& e : h->arr)
@@ -1708,14 +1708,15 @@ namespace Agentmaster
         s.voiceDictionary = v.StrAt(L"voiceDictionary");
         s.voiceWorkerIdleMinutes = ClampVoiceWorkerIdleMinutes(v.U32At(L"voiceWorkerIdleMinutes", 10));
         s.voiceEchoTranscript = v.BoolAt(L"voiceEchoTranscript", true);
-        // Absent => Sonnet 5.5 corrects each note; "off" is kept as written (the transcriber reads it as no correction).
-        s.voiceCorrectionModel = v.StrAt(L"voiceCorrectionModel", L"claude-sonnet-5-5");
+        // Absent => the assistants' model corrects each note; "off" is kept as written (the transcriber reads it as no correction).
+        // Here and in the two other assistants' settings, the default an older build saved reads as today's.
+        s.voiceCorrectionModel = CurrentAssistantModel(v.StrAt(L"voiceCorrectionModel", kAssistantModel));
         // AI_TITLES.md. Absent (a settings.json from before the feature) => the shipped defaults: a session the phone starts is
         // named by the model, every other launch keeps its folder name until the user turns the second switch on. The model is
         // kept as written ("" and "off" read as the default when a call is made: AiSessionTitle.h AiTitleModelOrDefault).
         s.aiTitleTelegramSessions = v.BoolAt(L"aiTitleTelegramSessions", true);
         s.aiTitleOtherSessions = v.BoolAt(L"aiTitleOtherSessions", false);
-        s.aiTitleModel = v.StrAt(L"aiTitleModel", L"claude-sonnet-5-5");
+        s.aiTitleModel = CurrentAssistantModel(v.StrAt(L"aiTitleModel", kAssistantModel));
         // AI_TITLES.md §7a. Absent or "" => the built-in prompts. A hand-edited text is kept exactly as written here: the naming
         // call and the cog normalize it when they use it (AiTitleInstructionsOrDefault: LF line breaks, the length cap), so this
         // loader needs nothing of AiSessionTitle.h, and the other writers' read-modify-writes of settings.json carry the text as

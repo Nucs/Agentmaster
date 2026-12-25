@@ -121,7 +121,7 @@ class MockClient:
         Args:
             session: Only this Claude Code session id.
             since: Only after this seq.
-            kind: main / title / compact / count_tokens / unknown.
+            kind: main / title / titles (Agentmaster's own title calls) / compact / count_tokens / unknown.
         Returns:
             The entries, oldest first.
         Raises:

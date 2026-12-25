@@ -19,7 +19,7 @@ namespace Agentmaster
 {
     // What the window knows about the background work a session's claude still runs when its turn died on an API error the
     // automatic restart heals (BackgroundWorkJudge.h decides it, on a worker, once per Error episode: a background agent is always
-    // work; each background shell is judged by a hidden Sonnet 5.5 call that reads the session's last turns and the shell's full
+    // work; each background shell is judged by a hidden Sonnet call that reads the session's last turns and the shell's full
     // command — the user's "we don't want to interrupt nothing"). The registry gate reads it only while
     // ConnectionLostRestartFacts::backgroundWork is set.
     enum class BackgroundWorkVerdict : uint8_t

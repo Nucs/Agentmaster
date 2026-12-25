@@ -7,7 +7,7 @@
 > environment — the harness keeps `ANTHROPIC_BASE_URL`).
 
 **What shipped.** 0.7.9: an **AI** toggle inside the Sessions page's search box turns it into a request line; a hosted
-Sonnet 5.5 (one hidden `claude.exe` per Agentmaster process, `--no-session-persistence`, auto-compaction at 500K,
+Sonnet (5.6; one hidden `claude.exe` per Agentmaster process, `--no-session-persistence`, auto-compaction at 500K,
 parked 10 minutes after no page uses it) runs the page's own search and fills the table with the sessions that fit,
 with a one-sentence answer in a strip; a follow-up refines; Escape stops; ⊘ resets. 0.7.10: exactly its tools (no
 stray MCP-resource tools), bypass → auto → dontAsk. 0.8.0: it reads before it shows (`read`, `grep`), each row's

@@ -30,6 +30,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cwctype>
+#include <deque> // ClaudeStreamInput's lines
 #include <functional> // ClaudeStreamRun::onLine (MESSAGING.md §21.56)
 #include <memory> // ClaudeStreamRun::cancel, shared with whoever may cancel the run
 #include <mutex>
@@ -927,6 +928,55 @@ namespace Agentmaster
     ClaudeCaptureResult RunClaudeCapture(const std::wstring& exe, const std::wstring& args, const std::wstring& workDir, uint32_t timeoutMs) noexcept;
 
     /// <summary>
+    /// The standard input of a claude that is still RUNNING (ClaudeStreamRun::input), for a conversation that goes on after its
+    /// first answer: whoever holds it sends one line at a time, and RunClaudeStreamJson's writer passes the lines on in their order.
+    /// It closes once and for good: by Close, when the run ends, or by itself after the idle time without a line. A closed input is
+    /// what makes a stream-json claude end by itself (measured: gone 18 ms later). Thread-safe.
+    /// </summary>
+    class ClaudeStreamInput
+    {
+    public:
+        /// <summary>An open input.</summary>
+        /// <param name="idleMs">How long it stays open without a line being sent; 0 = until someone closes it. A claude that only
+        /// waits still holds ~200 MB, so whoever may forget about it gives it an end here.</param>
+        /// <exception cref="std::bad_alloc">If its queue cannot be allocated.</exception>
+        explicit ClaudeStreamInput(uint32_t idleMs = 0) :
+            _idleMs{ idleMs }
+        {
+        }
+
+        /// <summary>Queues one line for the child.</summary>
+        /// <param name="utf8">The line, its line break included.</param>
+        /// <returns>False when the input is closed: nothing was sent, and nothing will be.</returns>
+        /// <exception cref="std::bad_alloc">If the line cannot be queued.</exception>
+        /// <exception cref="std::system_error">If the lock fails.</exception>
+        bool Send(std::string utf8);
+
+        /// <summary>Closes the input for good; a line the writer has not taken yet is dropped. Safe to call twice.</summary>
+        void Close() noexcept;
+
+        /// <summary>Whether a line can still be sent. An answer of true may be outdated a moment later: Send says what counts.</summary>
+        /// <returns>True while it is open; false when the lock fails (logged).</returns>
+        bool Open() const noexcept;
+
+        /// <summary>
+        /// The writer's side (RunClaudeStreamJson's thread alone): waits for the next line, and closes the input when none came for
+        /// the idle time.
+        /// </summary>
+        /// <param name="next">Receives the line.</param>
+        /// <returns>True when `next` holds a line; false once the input is closed.</returns>
+        /// <exception cref="std::system_error">If the lock or the wait fails.</exception>
+        bool WaitNext(std::string& next);
+
+    private:
+        mutable std::mutex _mtx; // guards the lines and the end
+        std::condition_variable _changed; // a line was queued, or the input closed
+        std::deque<std::string> _lines; // not yet passed on, oldest first
+        bool _closed{ false };
+        const uint32_t _idleMs;
+    };
+
+    /// <summary>
     /// One CONVERSATION with a short-lived headless claude in stream-json mode (RunClaudeStreamJson; MESSAGING.md §21.56's
     /// headless side question): what to start, what to write to its standard input, and when the conversation is over.
     /// </summary>
@@ -949,6 +999,11 @@ namespace Agentmaster
         // then ended with everything it started within ~100 ms (ClaudeStreamResult::cancelled). Empty = the run cannot be cancelled,
         // and it waits in one sleep. Shared, because the run may outlive whoever asked for it.
         std::shared_ptr<std::atomic<bool>> cancel;
+        // More lines for the child's standard input after `stdinUtf8`, sent while it runs: a conversation that goes on after its
+        // first answer (ClaudeStreamConversation). The run then lasts until this input closes, `onLine` says it is over, it is
+        // cancelled or timeoutMs is up; on every way out the input is closed, so nobody sends a question that cannot be answered.
+        // Empty = the one question `stdinUtf8` holds.
+        std::shared_ptr<ClaudeStreamInput> input;
     };
 
     /// <summary>What RunClaudeStreamJson saw.</summary>
@@ -976,6 +1031,85 @@ namespace Agentmaster
     /// <param name="run">What to run and when it is over.</param>
     /// <returns>What happened; never throws (a failure is in `error`).</returns>
     ClaudeStreamResult RunClaudeStreamJson(const ClaudeStreamRun& run) noexcept;
+
+    /// <summary>
+    /// A hidden headless claude that can be asked MORE THAN ONCE. The first question carries everything; a later one only says what
+    /// is new ("3 more"), because the model still has the whole conversation before it, its own answers included — and it reads
+    /// that from the prompt cache, so a long first question is paid for once (measured with Claude Code 2.1.355 and Sonnet 5.6: 0.8 s
+    /// for a second answer, 1.4 s for the first with the child's start). Start starts the child, Ask asks and waits, and End — or
+    /// dropping the last reference — ends it. One that is asked nothing for its idle time ends by itself. The titles of the launch
+    /// dialogs and of Rename Automatically run on it (SessionTitler.cpp).
+    ///
+    /// ⚠ One question at a time: a second Ask while another thread's still waits would take the other one's answer. Open, End and
+    /// the destructor may be called from any thread, also while an Ask waits.
+    /// </summary>
+    class ClaudeStreamConversation
+    {
+    public:
+        /// <summary>How one question ended (Reply::outcome).</summary>
+        enum class Outcome
+        {
+            Answered, // `line` is the answer; the conversation goes on
+            TimedOut, // no answer in time: the conversation is over
+            Cancelled, // the caller's flag was set: the conversation is over
+            Ended, // the child was gone already, or went while it was asked: `run` says how
+        };
+
+        /// <summary>What came of one question.</summary>
+        struct Reply
+        {
+            Outcome outcome{ Outcome::Ended };
+            std::string line; // Answered: the line of standard output that ended the answer (UTF-8, without its line break)
+            ClaudeStreamResult run; // Ended: what became of the child (never started, its exit code, its last words)
+            int64_t tookMs{ 0 }; // from the question to this reply; the first question's holds the child's start too
+        };
+
+        /// <summary>
+        /// Starts the child on a thread of its own and returns at once; nothing is asked yet. A child that cannot start shows at the
+        /// first Ask (Ended, with the reason in its `run`).
+        /// </summary>
+        /// <param name="run">What to start: exe, args (stream-json both ways), workDir, harnessName, envChanges and exitGraceMs (how
+        /// long the child may take to end by itself once its input closed). Its other members are the conversation's own and are
+        /// overwritten.</param>
+        /// <param name="endsAnswer">Whether a line of standard output ends an answer (the stream's result line). Called on the
+        /// reader thread for every line; a throw is logged and reads as "no".</param>
+        /// <param name="idleMs">How long the child may wait without a question before it ends by itself (0 = until End).</param>
+        /// <returns>The conversation (never null).</returns>
+        /// <exception cref="std::bad_alloc">If its state cannot be allocated.</exception>
+        /// <exception cref="std::system_error">If its thread cannot start.</exception>
+        static std::shared_ptr<ClaudeStreamConversation> Start(ClaudeStreamRun run, std::function<bool(std::string_view line)> endsAnswer, uint32_t idleMs);
+
+        /// <summary>Ends the conversation (End).</summary>
+        ~ClaudeStreamConversation();
+
+        ClaudeStreamConversation(const ClaudeStreamConversation&) = delete; // one owner of one child; share the pointer
+        ClaudeStreamConversation& operator=(const ClaudeStreamConversation&) = delete;
+
+        /// <summary>
+        /// Asks one question and waits for its answer. A question that was given up — timed out or cancelled — ends the
+        /// conversation: its answer may still come, and the next question would take it for its own.
+        /// </summary>
+        /// <param name="line">The question as one line of standard input, its line break included.</param>
+        /// <param name="timeoutMs">How long to wait.</param>
+        /// <param name="cancel">Set by whoever stops waiting: looked at ten times a second. Null = the wait cannot be cancelled.</param>
+        /// <returns>The answer, or why there is none; never throws (a failure reads as Ended, with the reason in `run`).</returns>
+        Reply Ask(std::string line, uint32_t timeoutMs, const std::atomic<bool>* cancel = nullptr) noexcept;
+
+        /// <summary>Whether another question can still be asked (the child waits). Ask says what counts.</summary>
+        /// <returns>False once it ended, was ended, or waited longer than its idle time.</returns>
+        bool Open() const noexcept;
+
+        /// <summary>
+        /// Ends the child: one that waits goes by itself at once, one in the middle of an answer is ended within ~100 ms, with
+        /// everything it started. Returns without waiting for it. Safe to call twice.
+        /// </summary>
+        void End() noexcept;
+
+    private:
+        struct State; // what the object and the thread that runs the child share: the thread may outlive the object
+        explicit ClaudeStreamConversation(std::shared_ptr<State> state) noexcept;
+        const std::shared_ptr<State> _state; // never null
+    };
 
     /// <summary>
     /// Quotes one argument so the Microsoft C runtime's parser gives the child exactly `arg` (RunClaudeCapture's own rule:

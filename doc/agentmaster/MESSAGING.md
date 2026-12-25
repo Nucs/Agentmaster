@@ -24,7 +24,7 @@
 > Teams. We will support anything."
 > **The user's decisions so far** (quoted in §18): the bot runs inside the running Agentmaster process
 > (D1); the Telegram topics are synced to the tabs of every window, idle tabs being the only ones not
-> listed (D3); a pinned 🔎 Search topic hosts the Sessions page's search agent (Sonnet 5.5, high thinking)
+> listed (D3); a pinned 🔎 Search topic hosts the Sessions page's search agent (a Sonnet, high thinking)
 > and revives old sessions (D24); a topic shows the whole session, every message type configurable and
 > able to be disabled, default or verbose (D19); a message sent in a topic is ENQUEUED, never a steer
 > (D8); Claude Code only for now (D23); a message is exactly a prompt, except Claude Code commands that
@@ -52,7 +52,7 @@ Agentmaster.exe  (one process per profile; runs the bot — D1)
  ├─ engine: registry · scanner · scheduler · observer · unread census           (exists)
  ├─ FleetLink (new): topic sync · transcript follower · intents · authorization · redaction
  ├─ Messaging hub (new): connections · outbox + pacing · topic map · tokens · renderers
- ├─ the Search agent (exists: SessionSearchAgent on the agent harness; Sonnet 5.5, high thinking)
+ ├─ the Search agent (exists: SessionSearchAgent on the agent harness; a Sonnet, high thinking)
  ├─ connectors (new, worker threads): Telegram · Teams Lite · Teams Bot · Webhook
  │    └─ child processes it starts: external connectors (JSON-RPC over stdio) · cloudflared (Teams)
  └─ into each session: the session link (MOD_LINK.md: submit / command / abort, exact events),
@@ -464,7 +464,7 @@ session handled only from the phone. (Merely viewing a topic cannot be seen: bot
   descriptively instead of in one verdict sentence. It takes the session database's tools only when the
   mode is On AND the service can start (`SearchDatabaseProfileIfUsable`); a phone's resume / fork opens a
   background tab.
-- **The agent:** the Sessions page's search agent — `SessionSearchAgent` on the agent harness, Sonnet 5.5,
+- **The agent:** the Sessions page's search agent — `SessionSearchAgent` on the agent harness, Sonnet 5.6,
   its tools (`search`, `grep`, `read`, `show` since 2026-10-17; the session database's tools and `read`
   when that is On) and system prompt — at
   **high** thinking (the harness's live thinking level, set in the cog and applied to the running
@@ -3817,7 +3817,7 @@ model and window choices, the views, the persisted records); the service half is
 | **Folder** | the §21.17 picker, now saying "Then a model (optional) and a window. ✖ Cancel deletes this thread." | a folder button, a pager, or a TYPED path |
 | **Create folder** (a typed folder that does not exist) | "📁 *X* does not exist yet: `K:\a\b\X`" — what exists, what a Create makes ("2 new folders") | [📁 Create the folder] · [◀ Back to the folders] · [✖ Cancel] |
 | **Model** (optional) | the chosen folder; "Default is the settings model, `opus`" (or Claude Code's own default); how to type an id | [✅ Default] [✏ Specify…] first (the PC menus' order), then the model last typed in a "Specify a model" prompt (↺) when the menu lacks it, the menu's models (🧠) and presets (🔌), then [◀ Back] [✖ Cancel]; or "/model &lt;id&gt;" typed |
-| **Model id** (after ✏ Specify…) | "Send the model id as your next message — like `claude-opus-5-5[1m]`" | one word typed; [✅ Use Default] · [◀ Back to the list] · [✖ Cancel] |
+| **Model id** (after ✏ Specify…) | "Send the model id as your next message — like `claude-opus-5-6[1m]`" | one word typed; [✅ Use Default] · [◀ Back to the list] · [✖ Cancel] |
 | **Window** | per window: its number (and its name, when the user named it: §21.25.8), tab count, "used last", how many tabs work in the folder, its newest tab ("newest: “beta” · opened 2h ago"), its ten newest titles; "⭐ Default: window 1 — next to “beta”, the newest tab in proj" ("Research (window 1)" for a named window) | [⭐ Default — window N], one [🪟 N] per window ([🪟 N · Name] for a named one), [🔄 Refresh], [◀ Back], [✖ Cancel]; or the window's number typed (2, #2, w2, window 2), or its name |
 
 Then the launch: "🚀 Opening a new session in **proj** · Opus · window 2, next to “beta”…" (a line in the thread, quoting the
@@ -6939,7 +6939,7 @@ The design, the FluidVoice study, the POC and its measurements: [`VOICE.md`](VOI
   server, 20 MB at most) and transcribed by the voice engine with the SESSION'S VOCABULARY (its folder's name, the hard
   names of its CLAUDE.md, a developer glossary, the owner's dictionary; VOICE.md §5), which also respells split or
   misheard names in the text ("Con PTY" → ConPTY), and then CORRECTED: one hidden `claude -p` (`voiceCorrectionModel`,
-  Sonnet 5.5 by default) gets the glossary and every engine's hearing of the note and fixes what was misheard (VOICE.md §5.5;
+  Sonnet 5.6 by default) gets the glossary and every engine's hearing of the note and fixes what was misheard (VOICE.md §5.5;
   on the owner's recordings the result was word for word). The transcript is posted silently under the note (`🎤 <i>…</i>`,
   `voiceEchoTranscript`; a correction that failed adds `⚠️ not corrected: <why>` and the engine's words go on; since
   2026-12-21 never cut: a transcript longer than one message goes on in more, each quoting the note, §21.30 "Your words in
@@ -7003,7 +7003,7 @@ The design, the FluidVoice study, the POC and its measurements: [`VOICE.md`](VOI
 2. The three evaluation sentences (VOICE.md §7.1) come out as the 🎤 lines word for word, with ConPTY, Agentmaster, Ogg
    Opus, PCM, JSONL spelled right; `voice.log` names the respellings, the other hearing and `correction N ms (changed)`.
 3. The cog's AI correction set to Off: the same notes come out as the engine heard them (`voice.log` shows no correction);
-   back to Sonnet 5.5. A correction that cannot succeed (`voiceCorrectionModel` set to a model id that does not exist, in
+   back to Sonnet 5.6. A correction that cannot succeed (`voiceCorrectionModel` set to a model id that does not exist, in
    settings.json; the cog then shows "Another model: …"): the 🎤 line carries `⚠️ not corrected: …` with claude's error, and
    the note is still queued.
 4. A voice note, then at once a typed message: the session's queue holds the transcript FIRST.
@@ -9573,6 +9573,8 @@ Logs:
 - a few seconds later the tab, the Manager, the side panel and the topic carry the new title, and the topic posts its usual
   change line (`"🟦 old" changed the title to "🟦 new"`, §21.29) — the answer, as for `/rename`: nothing else is posted. The ✍
   becomes 👌 (`kRetitleDoneReaction`);
+- `/retitle` again, with nothing said to the session since: another title, at once — the model answers five and the topic takes them
+  one by one; with a wish, or once they are used up, the same conversation is asked for more (AI_TITLES.md §15);
 - a title the AI could not change: the ✍ comes off, and a reply quoting the command says why, with the AI's refused answer
   when there was one ("✍️ **Title kept:** the model answered the title it already has." · "… a default title." · "… the
   session has no conversation yet." · "… it was renamed while the model named it." · "… the model did not answer within 2
@@ -9611,17 +9613,17 @@ picks **Rename Automatically** there (AI_TITLES.md §13, 2026-12-24, NOT BUILT).
 keeps its title: "the session has no conversation yet".
 
 **Whatever the switches say.** The cog's two AI-title switches decide only the automatic naming at a new session's first
-prompt; `/retitle` is the user's explicit ask and always runs. The cog's **AI title model** (Sonnet 5.5 by default) is the model
+prompt; `/retitle` is the user's explicit ask and always runs. The cog's **AI title model** (Sonnet 5.6 by default) is the model
 asked, and its **AI title instructions — Rename Automatically and Telegram's /retitle** box is the call's system prompt (`aiRetitleInstructions`, `""` =
 the built-in prompt; AI_TITLES.md §7a).
 
 **The call** (the titler's worker, one model call at a time behind any first-prompt naming; `RequestAiRetitle`,
 SessionTitler.cpp): a hidden `claude -p` in stream-json mode with the AI titles' clean recipe, the prompt on STANDARD INPUT (a
 transcript is far past the 32,767 characters a command line holds; `BuildAiRetitleArgs`, `BuildAiRetitleInputLine`), the
-answer its stream's result line (`ReadAiRetitleStreamLine`), 2 minutes at the most. The answer is cleaned (`SanitizeAiTitle`),
-judged (`JudgeAiRetitleAnswer`: never the title it has — case, blanks and `_` aside —, never a default title), numbered past a
-listed open tab's equal title (`DedupeAiTitle`), and written ONLY while the session still carries the title the model was
-shown: a rename the user made meanwhile always wins.
+answer its stream's result line (`ReadAiRetitleStreamLine`), 2 minutes at the most. It holds five titles, the best first; each is
+cleaned (`SanitizeAiTitle`) and judged (`JudgeAiRetitleAnswer`: never the title it has — case, blanks and `_` aside —, never a
+default title), and the first good one that no listed open tab carries (`ChooseAiTitle`) is written ONLY while the session still
+carries the title the model was shown: a rename the user made meanwhile always wins.
 
 **Where:**
 - `AgentMaster/MessagingRetitle.h` (pure): the command word, the two reactions, the texts.
@@ -9636,8 +9638,8 @@ shown: a rename the user made meanwhile always wins.
 - `[nav] remote telegram /retitle <sid8> -> queued` (`with a wish (N chars)`), `-> renamed`, `-> kept`, `-> refused:<why>`;
   a new thread's `[nav] remote telegram new-thread <thread> /retitle -> refused:new-thread` / `refused:starting`;
 - hooks.log: `[ai-title] <sid8> retitle asked …`, then `[ai-title] <sid8> retitle "<old>" -> "<new>" (<model>, <ms> ms, N turns
-  (L left out), C characters of transcript, F folder and R recent example titles[, a wish][, your own instructions])` or `[ai-title] <sid8> retitle
-  kept "<title>": <why>`; `[msg] <sid8> retitled from topic …` / `retitle from topic … kept the title: <why>`.
+  (L left out), C characters of transcript, F folder and R recent example titles[, a wish][, your own instructions], S more titles ready)`
+  (asked again: AI_TITLES.md §9) or `[ai-title] <sid8> retitle kept "<title>": <why>`; `[msg] <sid8> retitled from topic …` / `retitle from topic … kept the title: <why>`.
 
 **Tests** (`TestAiSessionTitle`, `tests_ai_title.cpp` sections 7–9): the default titles; both example lists (the order, the
 caps, the duplicates, the defaults); the transcript's budget (whole, the first and newest turns, the marker's count, a session
@@ -9653,7 +9655,7 @@ MessagingSearchBridge.cpp) were left for the build.
 **Check after the build** (dev; the bot):
 1. In a session's topic with a few turns, send `/retitle`: ✍, then within ~10 s the change line and 👌; the tab carries the new
    title, different from the old one and from the folder's name (`[ai-title] … retitle "…" -> "…"` in hooks.log).
-2. `/retitle shorter`: the next title is shorter.
+2. `/retitle shorter`: the next title is shorter. `/retitle` alone after it: another short one, within a second.
 3. Send `/retitle` twice quickly: the second answers "being written already".
 4. In a new thread (before its folder is picked) send `/retitle`: the refusal, and no folder picker comes from it.
 5. In a Codex session's topic: the Codex refusal. In the main view and in 🔎 Search: "works in a session's topic".
@@ -10189,7 +10191,7 @@ not in “All”." with that one button (`VoiceTextSheetKeyboard`); it goes with
 - Android asks once per bot whether the page may open.
 
 **Say the change.** A reply to a text, or to its voice note, typed or spoken, is an instruction: the text and the instruction go to a
-hidden `claude -p` with the correction's model and effort (`VoiceRewrite.h`, `RewriteText`; Sonnet 5.5 when the correction is off), the
+hidden `claude -p` with the correction's model and effort (`VoiceRewrite.h`, `RewriteText`; Sonnet 5.6 when the correction is off), the
 correction's clean recipe, the prompt on standard input.
 - The text is nearly always an order to an agent, which a model would like to carry out. What keeps it an edit: the rule in the prompt,
   the answer wanted between `<text>` tags, a `<cannot>` for an instruction that makes no sense, and ↩ Undo.

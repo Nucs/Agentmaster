@@ -20,6 +20,9 @@ from .script import find_scripts
 TITLE_MARKER = "naming a coding session"
 #: The text that opens the compaction request's instruction (the LAST USER message carries it).
 COMPACT_MARKER = "CRITICAL: Respond with TEXT ONLY"
+#: The system-prompt phrase of Agentmaster's own hidden title calls (AiSessionTitle.h, TitleSuggest.h): "You name / You rename / You
+#: suggest a title for the terminal tab of a ... Claude Code session". They offer no tools.
+AM_TITLES_MARKER = "the terminal tab of a"
 
 
 def text_of(content: Any) -> str:
@@ -137,9 +140,10 @@ def classify(path: str, body: dict) -> str:
         path: The URL path (/v1/messages, /v1/messages/count_tokens, ...).
         body: The parsed request.
     Returns:
-        "count_tokens", "title", "compact", "main" (the agent loop or a subagent: it offers tools), or
-        "unknown" (no tools and no known marker — a side request this mock does not know yet; it is
-        answered with a short generic text and flagged in the log).
+        "count_tokens", "title", "compact", "main" (the agent loop or a subagent: it offers tools), "titles"
+        (Agentmaster asks for a session's title: it quotes a message or a conversation, and the script in it is
+        meant for this answer too), or "unknown" (no tools and no known marker — a side request this mock does
+        not know yet; it is answered with a short generic text and flagged in the log).
     """
     if "/count_tokens" in path:
         return "count_tokens"
@@ -151,6 +155,8 @@ def classify(path: str, body: dict) -> str:
         return "compact"
     if body.get("tools"):
         return "main"
+    if AM_TITLES_MARKER in system_text(body):
+        return "titles"
     return "unknown"
 
 

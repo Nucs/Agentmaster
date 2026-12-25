@@ -2035,7 +2035,7 @@ namespace winrt::TerminalApp::implementation
         winrt::Windows::UI::Xaml::Controls::ToggleSwitch _setNotifySound{ nullptr }; // play the Windows notification sound (OFF => <audio silent/>; default ON)
         winrt::Windows::UI::Xaml::Controls::ComboBox _setNotifyStyle{ nullptr }; // NOTIFICATIONS.md §11: 0 = Agentmaster's card (default), 1 = Windows' notification with the card's animated icon, 2 = Windows' notification as before the card (AppSettings::notificationStyle)
         winrt::Windows::UI::Xaml::Controls::ToggleSwitch _setNotifySummary{ nullptr }; // NOTIFICATIONS.md §11.4: the AI summary on each notification (AppSettings::notifySummary; default ON)
-        winrt::Windows::UI::Xaml::Controls::ComboBox _setNotifySummaryModel{ nullptr }; // its model: 0 = Haiku 5.5 (default), 1 = Sonnet 5.5, 2 = another id the file names (kept as is)
+        winrt::Windows::UI::Xaml::Controls::ComboBox _setNotifySummaryModel{ nullptr }; // its model: 0 = Haiku 5.5 (default), 1 = kAssistantModel, 2 = another id the file names (kept as is)
         std::wstring _notifySummaryModelCustom; // the id the summary model's third item shows ("" = no third item)
         winrt::Windows::UI::Xaml::Controls::ToggleSwitch _setTaskbarUnreadBadge{ nullptr }; // the unread-session count on the taskbar button (AppSettings::taskbarUnreadBadge, NOTIFICATIONS.md section 8; default ON; deliberately NOT greyed by the toast master)
         winrt::Windows::UI::Xaml::Controls::ToggleSwitch _setTaskbarUnreadFrame{ nullptr }; // the per-window frame on the taskbar / Alt+Tab preview of a window with unread tabs (AppSettings::taskbarUnreadThumbnailFrame, NOTIFICATIONS.md section 9; default ON; independent of the count and the toast master)
@@ -2100,7 +2100,7 @@ namespace winrt::TerminalApp::implementation
         winrt::Windows::UI::Xaml::Controls::ToggleSwitch _setMsgVoiceEcho{ nullptr };
         winrt::Windows::UI::Xaml::Controls::TextBox _setMsgVoiceIdle{ nullptr }; // minutes; "" = 10
         winrt::Windows::UI::Xaml::Controls::TextBox _setMsgVoiceDictionary{ nullptr }; // one entry per line
-        // The CORRECTION's model (AppSettings::voiceCorrectionModel, VoiceCorrect.h): 0 Sonnet 5.5 (the default), 1 Haiku 5.5,
+        // The CORRECTION's model (AppSettings::voiceCorrectionModel, VoiceCorrect.h): 0 kAssistantModel (the default), 1 Haiku 5.5,
         // 2 off, 3 the model id settings.json named that has no item of its own (added at load only then, so a Save keeps it
         // instead of quietly replacing it with the default).
         winrt::Windows::UI::Xaml::Controls::ComboBox _setMsgVoiceCorrection{ nullptr };
@@ -2229,7 +2229,7 @@ namespace winrt::TerminalApp::implementation
         // a NEW session whose title was derived from its folder is named by a small model at its first real prompt.
         winrt::Windows::UI::Xaml::Controls::ToggleSwitch _setAiTitleTelegram{ nullptr }; // AppSettings::aiTitleTelegramSessions — sessions the phone starts (default ON)
         winrt::Windows::UI::Xaml::Controls::ToggleSwitch _setAiTitleOther{ nullptr }; // AppSettings::aiTitleOtherSessions — every other new session (default OFF)
-        // AppSettings::aiTitleModel: 0 Sonnet 5.5 (the default), 1 Haiku 5.5, and a third item for a model id a hand-edited
+        // AppSettings::aiTitleModel: 0 kAiTitleDefaultModel, 1 Haiku 5.5, and a third item for a model id a hand-edited
         // settings.json named — kept and written back as it is, so a Save never replaces an id the user chose outside the cog.
         winrt::Windows::UI::Xaml::Controls::ComboBox _setAiTitleModel{ nullptr };
         std::wstring _aiTitleModelCustom; // that model id ("" = none: the combo has its two items only)

@@ -207,6 +207,34 @@ def test_refresh_brings_three_titles(am, s1, mock):
 
 @pytest.mark.p1
 @pytest.mark.flow("TCM-14")
+@pytest.mark.needs_fix("TCM-F4")
+def test_refresh_goes_on_in_the_same_conversation(am, s1, mock):
+    """TCM-14 phase 5: ⟳ pressed again asks the SAME hidden claude for three more: the second request carries the first question and
+    its answer, and says only how many more; the three new titles replace the old ones. Closing the card ends that claude.
+
+    Args:
+        am: The app.
+        s1: F-S.
+        mock: The scripted model.
+    """
+    card = _open_card(am, "t1")
+    card.rows.type_message('fix the login flow [[mock say "login flow fix\\nquic retry\\nbench table"; next; '
+                           'reply "auth bug\\nretry flags\\ntable view"]]')
+    mark, seq = am.profile.hooks.mark(), mock.last_seq()
+    card.rows.refresh()
+    card.rows.wait_titles("login flow fix", ["quic retry", "bench table"], timeout_s=40)
+    card.rows.refresh()
+    card.rows.wait_titles("auth bug", ["retry flags", "table view"], timeout_s=40)
+    asked = mock.requests(since=seq, kind="titles")
+    assert len(asked) == 2 and asked[0]["session"] == asked[1]["session"], asked
+    assert asked[1]["n_msgs"] > asked[0]["n_msgs"] and "Answer with 3 more" in asked[1]["user_text"], asked[1]
+    am.profile.hooks.wait(r"\[ai-title\] titles #\d+ -> .*3 more in the same conversation", since=mark)
+    inputs.keys("esc")
+    wait_until(lambda: not card.is_open(), 5, what="Escape closes the card")
+
+
+@pytest.mark.p1
+@pytest.mark.flow("TCM-14")
 @pytest.mark.needs_fix("TCM-F3")
 def test_typed_text_survives_a_click_outside(am, s1):
     """TCM-14 phase 6: the card closed by a click outside keeps what was typed for its next open; Escape throws it away.

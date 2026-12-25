@@ -21,6 +21,9 @@
 //   - A launch never waits for the model (Take takes what is there), and a title the user typed or picked is never replaced.
 //   - Titles are asked for by themselves only while AppSettings::aiTitleOtherSessions is on (AgentOpeningFieldsHost::autoTitles):
 //     a fork's guess when its dialog opens, titles from the message once it stood still. ⟳ asks whatever the switch says.
+//   - ⟳ goes on with the claude that wrote the titles on screen: one more message in the same conversation, "3 more" (the user's
+//     request of 2026-12-25; TitleSuggestRequest::continues). That claude waits as long as the dialog keeps the ticket of those
+//     titles (_answered), so every way out of them must drop it (_DropAnswered): it holds ~200 MB.
 //   - A new session with no message is never guessed at by itself: nothing but its folder is known, and the replay of 2026-12-25
 //     over 16 real sessions found no such guess right.
 //   - Enter and Escape belong to the DIALOG, which acts on their key-up (the AgentModelPrompt.h rule: the rest of the keystroke
@@ -199,9 +202,11 @@ namespace winrt::TerminalApp::implementation
         void _PickPill(const std::wstring& title); // a click on a pill below the box
         void _RefreshTitles(); // a click on ⟳
         // Asks the titler for titles now; a request on its way is dropped first.
-        //   refresh - the user asked for NEW titles: none offered before may come back.
+        //   refresh - the user asked for NEW titles: none offered before may come back, and the claude that wrote those on screen is
+        //             the one asked. False: another message is asked about, which that claude knows nothing of; it ends.
         void _Ask(bool refresh);
         void _DropRequest() noexcept; // forgets the request on its way (its claude ends)
+        void _DropAnswered() noexcept; // lets the claude that waits for ⟳ end; the titles on screen stay
         void _OnAnswer(uint64_t ticket, const ::Agentmaster::TitleSuggestAnswer& answer); // an answer, on the UI thread
         void _StartPause(); // (re)starts the wait for the message to stand still
         void _StopPause() noexcept;
@@ -218,8 +223,14 @@ namespace winrt::TerminalApp::implementation
         ::Agentmaster::AiTitle::TitleChoices _choices; // what the box and the pills show, and what a launch does with it
         std::wstring _message; // the message box's text, normalized (NormalizeOpeningMessage)
 
+        // How long a request may be on its way before a click on ⟳ gives it up for a new one. Titles take 1-3 s: until then such a click
+        // only waits for them, because throwing them away would bring the user the same thing later.
+        static constexpr uint64_t kWritingIsLateMs = 8 * 1000;
+
         uint64_t _ticket{ 0 }; // the request on its way (0 = none)
+        uint64_t _ticketTick{ 0 }; // when it was started (GetTickCount64)
         std::wstring _ticketMessage; // the message it was started with ("" = a guess)
+        uint64_t _answered{ 0 }; // the request whose claude waits for ⟳ (0 = none): the one that wrote the newest titles
         std::wstring _askedMessage; // the message titles were last asked for: an unchanged one is not asked again
         size_t _messageRequests{ 0 }; // requests made because the message changed: the pause grows with them
         std::wstring _why; // why the last request brought nothing: ⟳'s tooltip says it ("" = it did, or none was made)

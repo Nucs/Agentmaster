@@ -154,7 +154,7 @@ The harness decides the launch for every conversation (`AgentHarnessCore.h`).
 ```
 claude.exe --output-format stream-json --input-format stream-json --verbose
   --system-prompt-file <file> --allowedTools mcp__<server>,… --tools ""
-  --model claude-sonnet-5-5 --permission-mode bypassPermissions --strict-mcp-config
+  --model claude-sonnet-5-6 --permission-mode bypassPermissions --strict-mcp-config
   --settings <json> --mcp-config {"mcpServers":{…"type":"sdk"…}} --setting-sources ""
   --autocompact 500000 --dangerously-skip-permissions --disable-slash-commands
   --no-session-persistence --thinking adaptive --effort low

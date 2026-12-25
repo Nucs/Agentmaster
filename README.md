@@ -74,7 +74,7 @@ Turn on the **Telegram** bot (**Settings → Messaging**, with a bot of your own
 
 #### <a href="#-additional-features"><img src="doc/agentmaster/img/icons/more.png" width="20" height="20" align="absmiddle" alt=""></a> Additional features
 - **Prompt Queue Runner** — auto-sends the next queued prompt on turn-complete (per session: Auto or Paused, plus one Pause for all sessions), with stop-on-error · max-sends · pause-on-input · question-guard · Enter-retry, and savable plan templates.
-- **AI search** — the Sessions page's **AI** toggle takes a request in plain words; a hosted Sonnet 5.5 reads your sessions, shows the ones that fit with the evidence, and can reopen them into the window you choose.
+- **AI search** — the Sessions page's **AI** toggle takes a request in plain words; a hosted Sonnet 5.6 reads your sessions, shows the ones that fit with the evidence, and can reopen them into the window you choose.
 - **Presets** — launch or fork a session on other models and providers (OpenRouter, Xiaomi MiMo, NanoGPT, your own RunPod endpoint, any Anthropic-compatible URL), keys kept in Windows Credential Manager.
 - **Show Transcript** (**F4**) — any conversation as Markdown in a reading view, its code highlighted, with a **Diff** tab of each turn's file changes; **Copy ▸ Transcript** at five detail levels.
 - **Self-healing turns** — a response Claude Code cut off, or a temporary API failure that outlived its retries, restarts the session by itself and the turn goes on, and a failed sign-in does once you sign in again; an error that needs you (a limit, credits) never loops.

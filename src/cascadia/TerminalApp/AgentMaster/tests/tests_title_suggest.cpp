@@ -9,7 +9,8 @@
 //                              user can do, and what a launch makes of it (Decide).
 //   TestTitleSuggestRequests - SessionTitler's requests on a real registry: only the ways that end BEFORE a model is needed (no
 //                              registry, a fork's source with no conversation), since the harness must never reach
-//                              SharedEngine(). The titles themselves are the live check of AI_TITLES.md §14.
+//                              SharedEngine(). Also what a refresh may go on with (TitleSuggestGoesOn) and what is left of a ticket.
+//                              The titles themselves are the live check of AI_TITLES.md §14.
 //   TestSessionOpening       - SessionOpening.h: the message as it is sent, which one may ride Claude Code's command line, when a
 //                              fork's message waits for its turn, and a dialog's answer handed to another window.
 // The words the fork question gains with a message, and ForkMessageWaitsForTurn, are in tests_rewind.cpp beside the question's
@@ -236,6 +237,7 @@ void TestTitleSuggest()
               "answer: a number that belongs to the title stays");
         CHECK((ParseTitleSuggestions(L"a one / b two / c three") == std::vector<std::wstring>{ L"a one\rb two / c three" }), "answer: at most two lines, and nothing the model wrote is dropped");
         CHECK((ParseTitleSuggestions(L"").empty() && ParseTitleSuggestions(L"KEEP\n---\n\"\"\n").empty()), "answer: no title in it, none read");
+        CHECK((ParseTitleSuggestions(L"a one / b two\nc", 1) == std::vector<std::wstring>{ L"a one / b two", L"c" }), "answer: where a title has one line, a ' / ' is part of it");
 
         TitleSuggestRefusals refuse;
         refuse.defaultTitles = { L"claude", L"Agentmaster" };
@@ -435,13 +437,39 @@ void TestTitleSuggestRequests()
     LandTitleSuggestionsOn(unheard, L"ts-fork", L"src (fork)", /*staysOpen*/ false);
     CHECK((unheard > second && settles(L"ts-fork")), "requests: handed over at once, it ends the title's pulse when it comes");
 
+    // --- a refresh: what may go on with the claude of the titles on screen (AI_TITLES.md §15), and a ticket it was spent on
+    TitleSuggestRequest again = guess;
+    again.seen = { L"a", L"b" };
+    again.continues = second;
+    CHECK((TitleSuggestGoesOn(guess, again)), "refresh: the same things known, only more titles offered: it goes on");
+    const auto differs = [&](void (*change)(TitleSuggestRequest&)) {
+        TitleSuggestRequest other = again;
+        change(other);
+        return !TitleSuggestGoesOn(guess, other) && !TitleSuggestGoesOn(other, guess);
+    };
+    CHECK((differs([](TitleSuggestRequest& r) { r.message = L"try QUIC"; }) && differs([](TitleSuggestRequest& r) { r.folder = L"K:\\other"; }) && differs([](TitleSuggestRequest& r) { r.fork = false; }) &&
+           differs([](TitleSuggestRequest& r) { r.sourceId = L"x"; }) && differs([](TitleSuggestRequest& r) { r.sourceTitle = L"renamed"; }) && differs([](TitleSuggestRequest& r) { r.automaticTitle = L"x (fork)"; }) &&
+           differs([](TitleSuggestRequest& r) { r.previousId = L"x"; })),
+          "refresh: another message, folder, source or automatic name is another question");
+    const auto [third, againAnswer] = ask(again); // no claude waits behind `second`: everything is asked anew, and ends as before
+    CHECK((third > second && againAnswer && againAnswer->second.why == L"the session you fork has no conversation yet"), "refresh: with no claude to go on with, a new request");
+    LandTitleSuggestionsOn(second, L"ts-fork", L"src (fork)", true);
+    CHECK((!AiRetitleInProgress(L"ts-fork")), "refresh: the ticket it went on from names nothing any more");
+    TakeTitleSuggestions(third);
+    LandTitleSuggestionsOn(third, L"ts-fork", L"src (fork)", true);
+    CHECK((!AiRetitleInProgress(L"ts-fork")), "refresh: an answer that was taken, with no claude behind it, is gone");
+    TakeTitleSuggestions(0);
+    TakeTitleSuggestions(999999);
+
     // --- what is not there: an unknown ticket, one taken already, one that was cancelled
     LandTitleSuggestionsOn(0, L"ts-fork", L"src (fork)", true);
     LandTitleSuggestionsOn(999999, L"ts-fork", L"src (fork)", true);
     LandTitleSuggestionsOn(first, L"ts-fork", L"src (fork)", true);
     CHECK((!AiRetitleInProgress(L"ts-fork")), "requests: a ticket that names nothing starts no pulse");
-    CancelTitleSuggestions(second);
-    LandTitleSuggestionsOn(second, L"ts-fork", L"src (fork)", true);
+    const auto [fourth, fourthAnswer] = ask(guess);
+    CHECK((fourthAnswer.has_value()), "requests: (stage) an answer to cancel");
+    CancelTitleSuggestions(fourth);
+    LandTitleSuggestionsOn(fourth, L"ts-fork", L"src (fork)", true);
     CHECK((!AiRetitleInProgress(L"ts-fork")), "requests: a cancelled one lands nowhere");
     CancelTitleSuggestions(0);
     CancelTitleSuggestions(999999);

@@ -22,9 +22,16 @@
 //
 // The titles SUGGESTED in the launch dialogs (AI_TITLES.md §14; the pure half is TitleSuggest.h) are asked for here too, each on
 // a thread of its own: a dialog waits on screen for them, so they never stand behind the naming queue. A request is a TICKET. The
-// dialog hears its answer (RequestTitleSuggestions), drops it when it closes or asks again (CancelTitleSuggestions), or — when the
-// user launches before the answer is there — hands the ticket to the new session (LandTitleSuggestionsOn), whose title it then
-// becomes. A fork whose title nobody chose is named again from its first prompt (NoteForkForAiSessionTitle).
+// dialog hears its answer (RequestTitleSuggestions), takes it (TakeTitleSuggestions), drops it when it closes
+// (CancelTitleSuggestions), or — when the user launches before the answer is there — hands the ticket to the new session
+// (LandTitleSuggestionsOn), whose title it then becomes. A fork whose title nobody chose is named again from its first prompt
+// (NoteForkForAiSessionTitle).
+//
+// ASKING AGAIN GOES ON WITH THE SAME CONVERSATION (AI_TITLES.md §15; the user's request of 2026-12-25). The refresh button of a
+// dialog asks the claude that wrote the titles on screen for three more (TitleSuggestRequest::continues, TitleSuggestGoesOn). A
+// session's title is asked for in batches: both namings ask for several titles at once, the first good one is the session's, and
+// the next requests for that session take the others with no model call; with none left, the claude that wrote them is asked for
+// more while it still waits, a couple of minutes at the most (AiSessionTitle.h AiTitleSpares, kAiRetitleIdleMs).
 
 #pragma once
 
@@ -39,6 +46,10 @@ namespace Agentmaster
 {
     class SessionRegistry;
     struct HookMessage;
+    namespace AiTitle
+    {
+        struct AiTitleSpares; // AiSessionTitle.h
+    }
 
     /// <summary>How one retitle ended (RequestAiRetitle's callback): renamed, or why the title was kept.</summary>
     struct AiRetitleOutcome
@@ -52,8 +63,8 @@ namespace Agentmaster
         // Nothing was renamed NOW because the session has no conversation yet, and it carries the first-prompt naming's mark:
         // its first real prompt names it (AiRetitleRequest::nameAtFirstPrompt). `why` says so too.
         bool atFirstPrompt{ false };
-        std::wstring model; // the model asked ("" when the job ended before the call)
-        int64_t tookMs{ 0 }; // the call's time (0 = no call)
+        std::wstring model; // the model that wrote the title, or was asked for one ("" when the job ended before that)
+        int64_t tookMs{ 0 }; // the model's time (0 = no call: the job ended before one, or the title was left from an earlier answer)
         size_t turns{ 0 }; // the turns the Minimal transcript held
         size_t turnsLeftOut{ 0 }; // the turns left out of its middle to keep the prompt within its budget
     };
@@ -102,11 +113,13 @@ namespace Agentmaster
     /// <summary>
     /// Asks the titler for a new title of a session (AI_TITLES.md §12, §13): the job queues behind the naming jobs already waiting
     /// (one model call at a time), and the worker reads the session fresh when it gets to it — its title then is "the title right
-    /// now" the prompt names, and the guarded rename writes only while the title is still that one (WriteAiRetitle). The session
-    /// may be running, parked or closed: only its transcript is read. Works whatever the cog's AI-title switches say (those decide
-    /// only the automatic naming at a first prompt); the AI title model setting is the model asked, and the cog's second
-    /// instructions box (aiRetitleInstructions, "" = the built-in prompt) its system prompt. Cheap and non-blocking: a lock, a queue
-    /// push, maybe a thread start, and the listeners' calls.
+    /// now" the prompt names, and the guarded rename writes only while the title is still that one (WriteAiRetitle). Asked again
+    /// for a session that still has the title it was given and has no new turn, the job takes the next title of the same answer,
+    /// which needs no model and is there at once (KeepSpareAiTitles). The session may be running, parked or closed: only its
+    /// transcript is read. Works whatever the cog's AI-title switches say (those decide only the automatic naming at a first
+    /// prompt); the AI title model setting is the model asked, and the cog's second instructions box (aiRetitleInstructions, "" = the
+    /// built-in prompt) its system prompt. Cheap and non-blocking: a lock, a queue push, maybe a thread start, and the listeners'
+    /// calls.
     /// </summary>
     /// <param name="request">What to rename, and how (AiRetitleRequest).</param>
     /// <param name="done">Called once with the outcome when the job ends — only when the result is Queued. May be empty.</param>
@@ -187,6 +200,18 @@ namespace Agentmaster
     /// <exception cref="std::bad_alloc">If a copy cannot be allocated; nothing was written then.</exception>
     AiRetitleWrite WriteAiRetitle(SessionRegistry& registry, const std::wstring& sessionId, const std::wstring& shown, const std::optional<std::wstring>& storedBefore, const std::wstring& title);
 
+    /// <summary>
+    /// Keeps what one title request leaves for the next one of the same session: the good titles of its answer that were not used,
+    /// and every title the session had or was given (AiSessionTitle.h AiTitleSpares; what may still use them is AiTitleGoesOn). It
+    /// replaces what was kept for that session. In memory only, for the sessions named last: the oldest entry gives way.
+    /// The first-prompt naming calls it after its rename, so that a user who does not like the title gets the next one at once.
+    /// Public for the test harness too, which cannot run the model call in front of it.
+    /// </summary>
+    /// <param name="sessionId">The session ("" does nothing).</param>
+    /// <param name="spares">What is left. One without a title and without earlier titles is not worth an entry: nothing is kept.</param>
+    /// <param name="model">The model that wrote them (AiRetitleOutcome::model names it when one is used).</param>
+    void KeepSpareAiTitles(const std::wstring& sessionId, const AiTitle::AiTitleSpares& spares, const std::wstring& model) noexcept;
+
     // ===== titles suggested in the launch dialogs (AI_TITLES.md §14) ======================================================
 
     /// <summary>One request for suggested titles: what the dialog knows about the session that is about to start.</summary>
@@ -202,7 +227,25 @@ namespace Agentmaster
         std::wstring sourceTitle; // a fork: that session's title now: never offered
         std::wstring previousId; // a new session: the session of the tab the user was on a moment ago ("" = none)
         std::vector<std::wstring> seen; // every title this dialog offered so far: a refresh must bring new ones
+        // The refresh button: the ticket of the answer whose titles are on screen (0 = none). The claude that wrote them is asked for
+        // three MORE in the same conversation when it still waits and is still asked about the same thing (TitleSuggestGoesOn);
+        // otherwise it is ended and a new one is asked everything. ⚠ Either way that ticket names nothing afterwards.
+        uint64_t continues{ 0 };
     };
+
+    /// <summary>
+    /// Whether a request may go on with the conversation another one began: everything its claude was told is still so. The message
+    /// decides most (another message is another session to name), then the folder, the automatic name and, for a fork, its source;
+    /// `seen` and `continues` say nothing about what is asked.
+    /// </summary>
+    /// <param name="before">The request the conversation answered last.</param>
+    /// <param name="now">The new one.</param>
+    /// <returns>True when three more titles are all that is asked for.</returns>
+    inline bool TitleSuggestGoesOn(const TitleSuggestRequest& before, const TitleSuggestRequest& now) noexcept
+    {
+        return before.fork == now.fork && before.message == now.message && before.folder == now.folder && before.automaticTitle == now.automaticTitle &&
+               before.sourceId == now.sourceId && before.sourceTitle == now.sourceTitle && before.previousId == now.previousId;
+    }
 
     /// <summary>What came of one request.</summary>
     struct TitleSuggestAnswer
@@ -221,9 +264,10 @@ namespace Agentmaster
 
     /// <summary>
     /// Asks for titles for a session that is about to start. Cheap and non-blocking: a lock and a thread start; the thread reads
-    /// what the request needs and runs one hidden claude (~1-3 s). Works whatever the cog's AI-title switches say: the caller
-    /// decides when to ask by itself, and the refresh button always may. Uses the AI titles' model setting, and the first-prompt
-    /// naming's instructions as the style rules.
+    /// what the request needs and asks one hidden claude (~1-3 s), or, for a refresh, the one that wrote the titles on screen
+    /// (TitleSuggestRequest::continues: under a second, and nothing is read again). Works whatever the cog's AI-title switches say:
+    /// the caller decides when to ask by itself, and the refresh button always may. Uses the AI titles' model setting, and the
+    /// first-prompt naming's instructions as the style rules.
     /// </summary>
     /// <param name="request">What to go on.</param>
     /// <param name="done">Called once with the answer. May be empty when the ticket is handed to a session at once
@@ -233,9 +277,16 @@ namespace Agentmaster
     uint64_t RequestTitleSuggestions(TitleSuggestRequest request, TitleSuggestDone done) noexcept;
 
     /// <summary>
-    /// Nobody waits for this request any more: its claude is ended within ~100 ms, and its answer is forgotten when it is there
-    /// already. Also how a dialog says that it took the answer. An unknown ticket, 0 and one that was handed to a session do
-    /// nothing.
+    /// The dialog has the answer: the titler forgets it, and its claude goes on waiting for a refresh (TitleSuggestRequest::continues),
+    /// at most kTitleSuggestIdleMs. ⚠ Whoever calls this still calls CancelTitleSuggestions when the dialog closes: until then the
+    /// waiting claude holds its memory. An unknown ticket, 0 and one whose answer is not there yet do nothing.
+    /// </summary>
+    /// <param name="ticket">RequestTitleSuggestions' ticket.</param>
+    void TakeTitleSuggestions(uint64_t ticket) noexcept;
+
+    /// <summary>
+    /// Nobody waits for this request any more, nor will anyone go on from it: its claude is ended within ~100 ms, and its answer is
+    /// forgotten when it is there already. An unknown ticket, 0 and one that was handed to a session do nothing.
     /// </summary>
     /// <param name="ticket">RequestTitleSuggestions' ticket.</param>
     void CancelTitleSuggestions(uint64_t ticket) noexcept;

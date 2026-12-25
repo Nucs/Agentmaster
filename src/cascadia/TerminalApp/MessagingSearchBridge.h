@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Agentmaster — MessagingSearchBridge: the Telegram bot's "Search" topic agent (MESSAGING.md §5.4, D24, §21.7).
-// The process's ONE telegram-search conversation — the Sessions page's search agent (Sonnet 5.5, its two tool servers,
+// The process's ONE telegram-search conversation — the Sessions page's search agent (its model, its two tool servers,
 // its system prompt) in a conversation of its own, so a search from the phone never changes the list on the PC's
 // Sessions page — and the bridges that attach the messaging service to it, behind the plain Msg::SearchBridge seam.
 // Like the page's SharedSessionSearchAgent(), the conversation is made on first use and lives for the process: a stop

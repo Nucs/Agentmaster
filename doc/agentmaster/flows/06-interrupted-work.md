@@ -41,7 +41,7 @@ watch, a background agent) goes on after a restart stopped that work: Claude Cod
 before the previous session ended" wakes nothing, so the window that started the claude again sends it "Resume" through the
 agentmaster-link mod, with what stopped as a system-reminder (INT-13).
 **2026-12-21 (NOT BUILT):** a turn that DIES on an API error while background work it started still runs reads Error at once
-(it read Running over the dead turn), and is never interrupted: a Sonnet 5.5 judge decides whether the work can just be
+(it read Running over the dead turn), and is never interrupted: a Sonnet judge decides whether the work can just be
 restarted (a dev server — then the restart of INT-12) or not (a build, a test run, an agent — then "Continue" goes to the SAME
 claude through the session link, the work left running) (INT-14).
 **2026-12-24 (NOT BUILT):** a turn that is cut off AGAIN before its continuation wrote a reply (the user's report of session
@@ -723,7 +723,7 @@ a restart answered "Restart interrupted", or with the cog's switch off.
 > mid-response — the automatic restart* → *Background work at the error — continue in place*
 
 **Promise.** A turn that dies on an API error the automatic restart heals while a shell it started in the background (or a
-background agent) still runs reads **Error** at once — never Running over a dead turn — and is never interrupted: a Sonnet 5.5
+background agent) still runs reads **Error** at once — never Running over a dead turn — and is never interrupted: a Sonnet
 judge reads the conversation and each shell's full command; work that can just be restarted (a dev server, a watcher) is
 restarted like any session, anything else is CONTINUED IN PLACE — "Continue" goes to the same claude through the session link
 on the series' schedule, and the work keeps running. Without a session link the session waits for the work to end.

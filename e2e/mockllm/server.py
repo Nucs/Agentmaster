@@ -263,7 +263,9 @@ class Handler(BaseHTTPRequestHandler):
         if kind == "unknown":
             self._send(body, Response(elements=[Element("text", text="Mock.")]), entry, why="side:unknown")
             return
-        # The agent loop (or a subagent): the turn's script, or the default reply.
+        # The agent loop (or a subagent), or one of Agentmaster's title calls: the turn's script, or the default reply. A title
+        # call is no turn anyone watches, so it never waits for the turn floor.
+        no_floor = kind == "titles"
         session = entry.get("session") or ""
         turn_index = script_idx if script_idx is not None else cls.last_user_index(msgs)
         turn = cls.turn_key(session, msgs, turn_index)
@@ -275,13 +277,13 @@ class Handler(BaseHTTPRequestHandler):
             return
         if the_plan is None:
             reply = Response(elements=[Element("text", text=str(st.config.get("default_reply") or "OK"))])
-            self._floor(started, False)
+            self._floor(started, no_floor)
             self._send(body, reply, entry, why="default", k=0)
             return
         k = sum(1 for m in msgs[script_idx + 1:] if isinstance(m, dict) and m.get("role") == "assistant")
         entry["k"] = k
         if k >= len(the_plan.responses):
-            self._floor(started, the_plan.fast)
+            self._floor(started, the_plan.fast or no_floor)
             self._send(body, Response(elements=[Element("text", text="mock: script done")]), entry, why="past-end", k=k)
             return
         resp = the_plan.responses[k]
@@ -309,7 +311,7 @@ class Handler(BaseHTTPRequestHandler):
                        entry, why="bad-tool-input", flag="script_error", detail="; ".join(problems))
             return
         if resp.final:
-            self._floor(started, the_plan.fast)
+            self._floor(started, the_plan.fast or no_floor)
         self._send(body, resp, entry, why=why, k=k)
 
     def _floor(self, started: float, fast: bool) -> None:

@@ -163,7 +163,7 @@ Rules:
     /// sources (no CLAUDE.md, no hooks, no user settings), no tools, no MCP server, no session file, two API retries at most,
     /// the effort through the settings' environment (the effort variable beats --effort).
     /// </summary>
-    /// <param name="model">The model id ("claude-sonnet-5-5").</param>
+    /// <param name="model">The model id (AppSettings::voiceCorrectionModel; the default is kAssistantModel).</param>
     /// <param name="effort">The effort level ("low").</param>
     /// <param name="systemPromptFile">The file holding CorrectionSystemPrompt().</param>
     /// <param name="userPrompt">BuildCorrectionUserPrompt's text.</param>
@@ -199,7 +199,7 @@ Rules:
     /// </summary>
     /// <param name="claudeExe">The engine's claude.exe ("" = no correction: a failure "Claude Code was not found").</param>
     /// <param name="profileDir">The active profile.</param>
-    /// <param name="model">The model id ("claude-sonnet-5-5").</param>
+    /// <param name="model">The model id (AppSettings::voiceCorrectionModel; the default is kAssistantModel).</param>
     /// <param name="effort">The effort level ("low").</param>
     /// <param name="text">The primary transcript (after the dictionary pass).</param>
     /// <param name="glossary">The glossary line.</param>

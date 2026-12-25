@@ -34,6 +34,7 @@
 // (settings-typed ids are printable), so it can never collide with something a user configured.
 static constexpr std::wstring_view kSpecifyModelSentinel = L"" "specify-model";
 #include "AgentMaster/AiSessionTitle.h" // AI_TITLES.md — the TAB TITLES section's AI title model (its default and the "" / "off" reading)
+#include "AgentMaster/AssistantModels.h" // kAssistantModel / kAssistantModelName — the model choices of the AI titles, the voice correction and the notification summary
 #include "AgentMaster/NotificationCard.h" // NOTIFICATIONS.md §11 — the Notifications tab's STYLE choice (ParseNotificationStyle / NotificationStyleToken)
 #include "AgentMaster/NotificationSummary.h" // NOTIFICATIONS.md §11.4 — the AI summary model's default and its "" / "off" reading
 #include "AgentMaster/ClaudeSpawn.h" // NewSessionId (prompt ids)
@@ -1267,7 +1268,7 @@ namespace winrt::TerminalApp::implementation
         {
             _setMsgThinking.Items().Append(winrt::box_value(w));
         }
-        AgentSetTip(_setMsgThinking, L"How much the Search topic's agent (the Sessions page's search agent, Sonnet 5.5, in a conversation of its own) thinks before it answers. High by default; low is the fastest. There is no off: with thinking off, every request fails. Applies to the next Search process.");
+        AgentSetTip(_setMsgThinking, winrt::hstring{ L"How much the Search topic's agent (the Sessions page's search agent, " + std::wstring{ ::Agentmaster::kAssistantModelName } + L", in a conversation of its own) thinks before it answers. High by default; low is the fastest. There is no off: with thinking off, every request fails. Applies to the next Search process." });
         panel.Children().Append(_setMsgThinking);
         // §21.11: what a topic shows by default (/verbose in a topic sets its own), and how Claude's Markdown goes.
         _setMsgVerbose = ToggleSwitch{};
@@ -1439,10 +1440,10 @@ namespace winrt::TerminalApp::implementation
         panel.Children().Append(_setMsgVoiceDictionary);
         _setMsgVoiceCorrection = ComboBox{};
         _setMsgVoiceCorrection.Header(winrt::box_value(L"AI correction"));
-        _setMsgVoiceCorrection.Items().Append(winrt::box_value(L"Claude Sonnet 5.5 (the most exact)"));
+        _setMsgVoiceCorrection.Items().Append(winrt::box_value(winrt::hstring{ L"Claude " + std::wstring{ ::Agentmaster::kAssistantModelName } + L" (the most exact)" })); // index 0 == kAssistantModel
         _setMsgVoiceCorrection.Items().Append(winrt::box_value(L"Claude Haiku 5.5 (faster, a little less exact)"));
         _setMsgVoiceCorrection.Items().Append(winrt::box_value(L"Off (the engine\x2019s words, after your dictionary)"));
-        AgentSetTip(_setMsgVoiceCorrection, L"After the engine, one hidden Claude Code call fixes what it misheard: it gets the transcript, the vocabulary above and, from a worker that runs two engines, the second engine\x2019s hearing, and returns the same words corrected. Sonnet 5.5 (the default) transcribed the test recordings word for word; Haiku 5.5 is faster and a little less exact. Each note is one model call on this PC\x2019s Claude Code login, and its text (never the audio) goes to Anthropic, as the prompt it becomes does anyway. When the call fails (no Claude Code, no answer within 60 s), the engine\x2019s words go on and the posted transcript says why.");
+        AgentSetTip(_setMsgVoiceCorrection, winrt::hstring{ L"After the engine, one hidden Claude Code call fixes what it misheard: it gets the transcript, the vocabulary above and, from a worker that runs two engines, the second engine\x2019s hearing, and returns the same words corrected. " + std::wstring{ ::Agentmaster::kAssistantModelName } + L" (the default) is the most exact; Haiku 5.5 is faster and a little less exact. Each note is one model call on this PC\x2019s Claude Code login, and its text (never the audio) goes to Anthropic, as the prompt it becomes does anyway. When the call fails (no Claude Code, no answer within 60 s), the engine\x2019s words go on and the posted transcript says why." });
         panel.Children().Append(_setMsgVoiceCorrection);
         _setMsgVoiceEcho = ToggleSwitch{};
         _setMsgVoiceEcho.Header(winrt::box_value(L"Post the transcript under the voice note"));
@@ -2043,7 +2044,7 @@ namespace winrt::TerminalApp::implementation
         _setNotifySummaryModel = ComboBox{};
         _setNotifySummaryModel.Header(winrt::box_value(L"AI summary model"));
         _setNotifySummaryModel.Items().Append(winrt::box_value(L"Haiku 5.5 (default, fastest)")); // index 0 == claude-haiku-5-5
-        _setNotifySummaryModel.Items().Append(winrt::box_value(L"Sonnet 5.5")); // index 1 == claude-sonnet-5-5
+        _setNotifySummaryModel.Items().Append(winrt::box_value(winrt::hstring{ ::Agentmaster::kAssistantModelName })); // index 1 == kAssistantModel
         AgentSetTip(_setNotifySummaryModel, L"The model that writes the summary. The notification waits for it, so the fastest is the default.");
         panel.Children().Append(_setNotifySummaryModel);
         panel.Children().Append(SettingsSeparator(L"DELIVERY"));
@@ -2621,9 +2622,9 @@ namespace winrt::TerminalApp::implementation
         panel.Children().Append(_setAiTitleOther);
         _setAiTitleModel = ComboBox{};
         _setAiTitleModel.Header(winrt::box_value(L"AI title model"));
-        _setAiTitleModel.Items().Append(winrt::box_value(L"Sonnet 5.5 (default)")); // index 0 == claude-sonnet-5-5
+        _setAiTitleModel.Items().Append(winrt::box_value(winrt::hstring{ std::wstring{ ::Agentmaster::kAssistantModelName } + L" (default)" })); // index 0 == kAiTitleDefaultModel
         _setAiTitleModel.Items().Append(winrt::box_value(L"Haiku 5.5 (faster)")); // index 1 == claude-haiku-5-5
-        AgentSetTip(_setAiTitleModel, L"The model that names a new session, that suggests the titles in the new-session card and the fork dialog, and that writes the title of Rename Automatically and of Telegram's /retitle. Each title, or set of three, is one hidden Claude Code call on this PC's login, a few seconds. A new session's title is written from its first prompt (the first 2,000 characters) and up to 20 titles of your other tabs: a few hundred tokens. A title you ask for is written from the conversation instead \x2014 your messages and Claude's final replies, 80,000 characters at the most (about 20,000 tokens).");
+        AgentSetTip(_setAiTitleModel, L"The model that names a new session, that suggests the titles in the new-session card and the fork dialog, and that writes the title of Rename Automatically and of Telegram's /retitle. Each time it is asked, one hidden Claude Code call on this PC's login writes several titles in a few seconds: a dialog shows three, a session takes the best of five and the others come next when you ask for another one. A new session's title is written from its first prompt (the first 2,000 characters) and up to 20 titles of your other tabs: a few hundred tokens. A title you ask for is written from the conversation instead \x2014 your messages and Claude's final replies, 80,000 characters at the most (about 20,000 tokens).");
         panel.Children().Append(_setAiTitleModel);
         // AI_TITLES.md §7a — THE INSTRUCTIONS (the user's request of 2026-12-02): each naming call's system prompt in a box of
         // its own, always shown and scrolling inside, starting on today's built-in prompt — the user's picks that day: "Two
@@ -3716,7 +3717,7 @@ namespace winrt::TerminalApp::implementation
         }
         if (_setNotifySummaryModel)
         {
-            // Items: 0 Haiku 5.5 (the default, also for "" and "off"), 1 Sonnet 5.5, and a third one for any other id the file
+            // Items: 0 Haiku 5.5 (the default, also for "" and "off"), 1 kAssistantModel, and a third one for any other id the file
             // names — shown as it is and written back by the Save (the AI title model's rule). A third item an earlier open added
             // goes first: the cog seeds again on every open.
             while (_setNotifySummaryModel.Items().Size() > 2)
@@ -3729,7 +3730,7 @@ namespace winrt::TerminalApp::implementation
             {
                 _setNotifySummaryModel.SelectedIndex(0);
             }
-            else if (model == L"claude-sonnet-5-5")
+            else if (model == ::Agentmaster::kAssistantModel)
             {
                 _setNotifySummaryModel.SelectedIndex(1);
             }
@@ -3857,7 +3858,7 @@ namespace winrt::TerminalApp::implementation
                 }
                 _msgVoiceCorrectionCustom.clear();
                 const std::wstring& model = _appSettings.voiceCorrectionModel;
-                if (model == L"claude-sonnet-5-5")
+                if (model == ::Agentmaster::kAssistantModel)
                 {
                     _setMsgVoiceCorrection.SelectedIndex(0);
                 }
@@ -4161,7 +4162,7 @@ namespace winrt::TerminalApp::implementation
         }
         if (_setAiTitleModel)
         {
-            // Items: 0 Sonnet 5.5 (the default, also for "" and "off"), 1 Haiku 5.5, and a third one for any other id the file
+            // Items: 0 kAiTitleDefaultModel (also for "" and "off"), 1 Haiku 5.5, and a third one for any other id the file
             // names — shown as it is and written back by the Save, so a hand-chosen model survives the cog. A third item an
             // earlier open added goes first: the cog seeds again on every open.
             while (_setAiTitleModel.Items().Size() > 2)
@@ -5214,7 +5215,7 @@ namespace winrt::TerminalApp::implementation
         {
             // No selection (-1) reads as the default, like a missing field; the third item writes back the id it shows.
             const int32_t pick = _setNotifySummaryModel.SelectedIndex();
-            _appSettings.notifySummaryModel = pick == 1                                         ? std::wstring{ L"claude-sonnet-5-5" } :
+            _appSettings.notifySummaryModel = pick == 1                                         ? std::wstring{ ::Agentmaster::kAssistantModel } :
                                               (pick == 2 && !_notifySummaryModelCustom.empty()) ? _notifySummaryModelCustom :
                                                                                                   std::wstring{ ::Agentmaster::kNotifySummaryDefaultModel };
         }
@@ -5323,10 +5324,10 @@ namespace winrt::TerminalApp::implementation
             {
                 // No selection (-1) reads as the default, like a missing field; the fourth item writes back the id it shows.
                 const int32_t correction = _setMsgVoiceCorrection.SelectedIndex();
-                _appSettings.voiceCorrectionModel = correction == 1                                         ? L"claude-haiku-5-5" :
-                                                    correction == 2                                         ? L"off" :
+                _appSettings.voiceCorrectionModel = correction == 1                                         ? std::wstring{ L"claude-haiku-5-5" } :
+                                                    correction == 2                                         ? std::wstring{ L"off" } :
                                                     (correction == 3 && !_msgVoiceCorrectionCustom.empty()) ? _msgVoiceCorrectionCustom :
-                                                                                                              L"claude-sonnet-5-5";
+                                                                                                              std::wstring{ ::Agentmaster::kAssistantModel };
             }
             const std::wstring typedKey{ _setMsgVoiceKey.Password() };
             if (!typedKey.empty())
@@ -6503,8 +6504,8 @@ namespace winrt::TerminalApp::implementation
         box.MaxLength(static_cast<int32_t>(::Agentmaster::AiTitle::kAiTitleInstructionsMaxChars));
         ScrollViewer::SetVerticalScrollBarVisibility(box, ScrollBarVisibility::Auto);
         AgentSetTip(box, retitle ?
-                             L"The whole system prompt of Rename Automatically (the right-click menus) and of Telegram's /retitle: what the model is told when you ask for a new title of a session. It starts on Agentmaster's own instructions; add your own rules on how to title, or rewrite it. The model also gets the conversation, the folder, the title the tab has now, the default titles, up to 20 titles of your other tabs and, with /retitle, your wish \x2014 those are added by Agentmaster and cannot be edited away here.\n\nSaved as your own only when it differs from the default; an emptied box goes back to the default. Applies to the next title you ask for." :
-                             L"The whole system prompt of the AI title a new session gets at its first prompt: what the model is told. It starts on Agentmaster's own instructions; add your own rules on how to title (a prefix, a language, a length), or rewrite it. The model also gets the folder, the default titles, up to 20 titles of your other tabs as a reference for your style, and the first message \x2014 those are added by Agentmaster and cannot be edited away here.\n\nSaved as your own only when it differs from the default; an emptied box goes back to the default. Applies to the next session named.");
+                             L"The whole system prompt of Rename Automatically (the right-click menus) and of Telegram's /retitle: what the model is told when you ask for a new title of a session. It starts on Agentmaster's own instructions; add your own rules on how to title, or rewrite it. The model also gets the conversation, the folder, the title the tab has now, the default titles, up to 20 titles of your other tabs and, with /retitle, your wish \x2014 those are added by Agentmaster and cannot be edited away here. It is always asked for five titles, the best first: the session takes that one, and the others come next when you ask again.\n\nSaved as your own only when it differs from the default; an emptied box goes back to the default. Applies to the next title you ask for." :
+                             L"The whole system prompt of the AI title a new session gets at its first prompt: what the model is told. It starts on Agentmaster's own instructions; add your own rules on how to title (a prefix, a language, a length), or rewrite it. The model also gets the folder, the default titles, up to 20 titles of your other tabs as a reference for your style, and the first message \x2014 those are added by Agentmaster and cannot be edited away here. It is always asked for five titles, the best first: the session takes that one, and the others come next when you click Rename Automatically.\n\nSaved as your own only when it differs from the default; an emptied box goes back to the default. Applies to the next session named.");
         // Through the page's weak reference, the mods switches' idiom: the box lives in the overlay this page owns, and a handler
         // holding the page strongly would keep it alive.
         box.TextChanged([weak = get_weak()](const IInspectable&, const TextChangedEventArgs&) {

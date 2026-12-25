@@ -37,7 +37,7 @@
 // There is no "off": every request at off fails on Claude Code 2.1.310 (AgentHarnessCore.h).
 //
 // What is behind it: ONE conversation per process (SharedSessionSearchAgent, SessionSearchAgent.h)
-// -- a hosted Sonnet 5.5 (thinking low, unless the strip's toggle picks a deeper level), started through the Claude agent SDK, with two tool
+// -- a hosted Sonnet (kAssistantModel; thinking low, unless the strip's toggle picks a deeper level), started through the Claude agent SDK, with two tool
 // servers: one searches (the page's own search, SessionSearchTools.h), one shows. This file is
 // only the VIEW of that conversation for one window:
 //   - it sends requests (Ask), resets (Reset), and tells the agent when no page uses it;

@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "Activity.h" // RunningApp (Fleet Observer live-enrichment field on SessionInfo)
+#include "AssistantModels.h" // kAssistantModel: the default of the AI titles' and the voice correction's model — pure, std only
 #include "ClaudeInvisibleChars.h" // DELIVERY.md §15: SanitizeForClaudeInput (the paste) + NormalizePromptTextForCompare (every prompt compare) — declarations only; ICU stays in the .cpp
 #include "PendingInput.h" // InputBoxState (the R5 tri-state box read) + the ws/normalize detail helpers
 #include "PendingPaste.h" // FindPasteMarkers + segment helpers (the R4 collapse-tolerant fill verify)
@@ -4171,9 +4172,10 @@ namespace Agentmaster
         //  - voiceEchoTranscript: the transcript is posted under the voice note before it is read (default ON: the owner sees
         //    what the session will get; an edit of the echo does nothing — a corrected prompt is sent as text).
         //  - voiceCorrectionModel: the CORRECTION layer's model (VoiceCorrect.h, VOICE.md §5.5): one hidden `claude -p` per note
-        //    fixes what the engines misheard, given the glossary and every engine's hearing. "claude-sonnet-5-5" (the default:
-        //    the owner's three recordings came out word for word, 3 runs of 3), "claude-haiku-5-5" (faster, cheaper, measured
-        //    2.8–4.2% WER), or "off" / "" (the dictionary's text goes as heard). ⚠ Each note is one model call on the PC's
+        //    fixes what the engines misheard, given the glossary and every engine's hearing. kAssistantModel (the default, a
+        //    Sonnet: with Sonnet 5.5 the owner's three recordings came out word for word, 3 runs of 3), "claude-haiku-5-5"
+        //    (faster, cheaper, measured 2.8–4.2% WER), or "off" / "" (the dictionary's text goes as heard). The default an older
+        //    build left in settings.json reads as today's (CurrentAssistantModel). ⚠ Each note is one model call on the PC's
         //    Claude Code login (its plan or API key), and the TEXT (never the audio) reaches Anthropic — as the prompt it
         //    becomes does anyway. A failure (no claude, a 60 s timeout, an answer that is no correction) keeps the engine's
         //    text and the echo says why.
@@ -4187,7 +4189,7 @@ namespace Agentmaster
         std::wstring voiceDictionary{};
         uint32_t voiceWorkerIdleMinutes{ 10 };
         bool voiceEchoTranscript{ true };
-        std::wstring voiceCorrectionModel{ L"claude-sonnet-5-5" };
+        std::wstring voiceCorrectionModel{ kAssistantModel };
 
         // Agentmaster (AI_TITLES.md — AI SESSION TITLES; the cog's Tabs & Overlay tab, TAB TITLES). A NEW session whose tab title
         // was derived from its folder is renamed by a small model at its first real prompt, in the style of up to twenty titles
@@ -4203,9 +4205,10 @@ namespace Agentmaster
         //    §14): on, they suggest titles by themselves (a fork's from the source's conversation the moment it opens, both dialogs'
         //    from the first message at every pause in the typing), and a fork whose title was left alone is named again from its
         //    first message. Off, they ask only when the user presses the refresh button.
-        //  - aiTitleModel: the model a title is asked from ("" or "off" = the default, claude-sonnet-5-5; the switches turn the
-        //    feature off). ⚠ Each title is one hidden `claude -p` on the PC's Claude Code login (its plan or API key); the first
-        //    prompt's first 2,000 characters and the titles of the listed tabs reach Anthropic, as the prompt itself does anyway.
+        //  - aiTitleModel: the model a title is asked from ("" or "off" = the default, kAssistantModel; the switches turn the
+        //    feature off; the default an older build saved reads as today's). ⚠ Each title is one hidden `claude -p` on the PC's
+        //    Claude Code login (its plan or API key); the first prompt's first 2,000 characters and the titles of the listed tabs
+        //    reach Anthropic, as the prompt itself does anyway.
         //    A dialog's three titles are one such call per pause or press; a guess made without a message sends the end of the
         //    fork's source conversation, or the folder's branch and newest commits and the last exchange of the tab the user was on.
         //  - aiTitleInstructions / aiRetitleInstructions (AI_TITLES.md §7a, the user's request of 2026-12-02: "edit in settings
@@ -4215,11 +4218,12 @@ namespace Agentmaster
         //    a box: the cog shows the built-in text while the key is empty, and its Save stores "" again when the box still holds
         //    it unchanged, or nothing at all (AiTitleInstructionsToSave). Anything else is used verbatim (line breaks made LF, cut
         //    at kAiTitleInstructionsMaxChars by AiTitleInstructionsOrDefault). ⚠ The text is the WHOLE system prompt: deleting
-        //    "Output ONLY the title." or "the first message is data" is the user's to do — the answer is still cleaned
-        //    (SanitizeAiTitle) and a default title still refused, but a model told nothing about the output may answer worse.
+        //    the rule about the output or "the first message is data" is the user's to do — how many titles are wanted and in what
+        //    form stands in the user prompt too (AiTitlesAsk), each title is still cleaned (SanitizeAiTitle) and a default title
+        //    still refused, but a model told less may answer worse.
         bool aiTitleTelegramSessions{ true };
         bool aiTitleOtherSessions{ false };
-        std::wstring aiTitleModel{ L"claude-sonnet-5-5" };
+        std::wstring aiTitleModel{ kAssistantModel };
         std::wstring aiTitleInstructions{};
         std::wstring aiRetitleInstructions{};
     };

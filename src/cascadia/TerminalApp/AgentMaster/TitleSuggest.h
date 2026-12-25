@@ -11,7 +11,9 @@
 //      names the session best; a fork with no message yet is guessed from its source's conversation; a new session with no message
 //      yet is only guessed when the user asks (the refresh button), because nothing but the folder is known.
 //   2. The hidden `claude -p` gets TitleSuggestSystemPrompt and BuildTitleSuggestUserPrompt (the lists of the user's other titles
-//      are the first-prompt naming's own: AiSessionTitle.h SelectAiTitleExampleLists) and answers three lines.
+//      are the first-prompt naming's own: AiSessionTitle.h SelectAiTitleExampleLists) and answers three lines. It then waits: the
+//      refresh button asks the SAME claude for three more, in the same conversation (BuildMoreTitlesPrompt; the user's request of
+//      2026-12-25), as long as nothing it was asked about has changed (SessionTitler.h TitleSuggestGoesOn).
 //   3. ParseTitleSuggestions reads them; FilterTitleSuggestions drops a default title, the source's title, a title offered before
 //      and one an open tab carries.
 //   4. TitleChoices holds what the box and the pills show, and Decide says what a launch does with it: the launch NEVER waits for
@@ -75,8 +77,12 @@ namespace Agentmaster::AiTitle
     // How long one request may take before its claude is ended. Measured at 1-3 s; past this the dialog is long closed, and a late
     // title would only surprise.
     inline constexpr uint32_t kTitleSuggestTimeoutMs = 45000;
-    // How long the child gets to end by itself after its answer. Short: the answer is delivered when the child is gone, and a
-    // claude without a session file has nothing to save.
+    // How long the claude that wrote a dialog's titles waits for the refresh button before it ends by itself (the refresh then starts
+    // a new one). It ends with the dialog at the latest; this is for a dialog left standing open. The length of the shorter prompt
+    // cache: past it a question on costs what a new one does, and the wait would only hold ~200 MB.
+    inline constexpr uint32_t kTitleSuggestIdleMs = 5 * 60 * 1000;
+    // How long a title claude gets to end by itself once nobody asks it any more. Short: without a session file it has nothing to
+    // save.
     inline constexpr uint32_t kTitleSuggestExitGraceMs = 300;
 
     // ===== what is asked ==============================================================================================
@@ -333,9 +339,10 @@ namespace Agentmaster::AiTitle
         }
         else
         {
-            // The user's text was written for the call that names a session from its first prompt ("Output ONLY the title."), so it
-            // is quoted as a block, and the rules after it say which part of it does not hold here.
-            s += L"- Follow the user's own instructions for titles, below. They were written for a call that answers one title: apply their rules to each of the three titles you answer.\n"
+            // The user's text was written for the call that names a session from its first prompt, and it may say what that one
+            // answers ("Output ONLY the title."), so it is quoted as a block, and the rules around it say which part of it does not
+            // hold here.
+            s += L"- Follow the user's own instructions for titles, below. They were written for another call, so what they say about how many titles to answer, or in what form, does not hold here: apply their rules to each of the three titles you answer.\n"
                  L"<instructions>\n";
             s += ownInstructions;
             s += L"\n</instructions>\n";
@@ -570,10 +577,13 @@ namespace Agentmaster::AiTitle
     /// A line that ends in ':' is a lead-in ("Here are three titles:"), not a title.
     /// </summary>
     /// <param name="answer">The model's text.</param>
+    /// <param name="titleLines">The most lines a title may have. The dialogs' titles have two, and their prompt says how a break is
+    /// written; the namings of a running session (SessionTitler.cpp) ask for titles of one line and pass 1, so that a " / " the model
+    /// writes there stays what it is.</param>
     /// <returns>The titles as they are stored (a second line after a lone CR); empty when the answer holds none. Not yet filtered
-    /// (FilterTitleSuggestions).</returns>
+    /// (FilterTitleSuggestions, ChooseAiTitle).</returns>
     /// <exception cref="std::bad_alloc">If a title cannot be allocated.</exception>
-    inline std::vector<std::wstring> ParseTitleSuggestions(std::wstring_view answer)
+    inline std::vector<std::wstring> ParseTitleSuggestions(std::wstring_view answer, size_t titleLines = kTitleSuggestTitleLines)
     {
         std::vector<std::wstring> out;
         size_t pos = 0;
@@ -594,7 +604,7 @@ namespace Agentmaster::AiTitle
                 while (part <= line.size())
                 {
                     // The last line a title may have takes every " / " that is left: nothing the model wrote is dropped.
-                    const size_t slash = lines + 1 >= kTitleSuggestTitleLines ? std::wstring_view::npos : line.find(L" / ", part);
+                    const size_t slash = lines + 1 >= titleLines ? std::wstring_view::npos : line.find(L" / ", part);
                     const auto cleaned = SanitizeAiTitle(line.substr(part, slash == std::wstring_view::npos ? std::wstring_view::npos : slash - part), kAiTitleMaxChars);
                     if (cleaned)
                     {

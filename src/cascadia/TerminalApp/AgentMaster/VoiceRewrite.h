@@ -21,13 +21,14 @@
 #include <string>
 #include <string_view>
 
+#include "AssistantModels.h" // kAssistantModel
 #include "Json.h"
 #include "VoiceCorrect.h" // QuoteCommandLineArg
 
 namespace Agentmaster::Voice
 {
     /// <summary>The model a rewrite runs on when the correction is switched off (its setting then names none): the correction's own default.</summary>
-    inline constexpr std::wstring_view kRewriteDefaultModel = L"claude-sonnet-5-5";
+    inline constexpr std::wstring_view kRewriteDefaultModel = kAssistantModel;
 
     /// <summary>
     /// How long one rewrite may take. The whole text is written out again, so the time grows with it: 1-3 s for a usual one, 6 s for 4,800

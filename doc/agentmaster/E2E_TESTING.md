@@ -299,6 +299,7 @@ default answer and can be scripted separately.
 | `main` | tools present, not one of the below | the turn's script (§4.3), else `reply "OK"` |
 | `title` | system prompt contains "naming a coding session"; `output_config.format` JSON schema with `title` | `{"title": <the turn's title directive, or "Mock session">}` |
 | `compact` | the last USER message contains "CRITICAL: Respond with TEXT ONLY" | `<summary>` + a fixed summary (scriptable: `compact "…"`) |
+| `titles` | no tools, and the system prompt contains "the terminal tab of a": Agentmaster's own hidden title calls (AI_TITLES.md) | the script in the message or conversation the call quotes (§4.3), else `reply "OK"`; asked for more in the same conversation, the step after `next`; no turn floor |
 | `subagent` | system prompt of a Task/Agent subagent (marker to pin in Phase 1) | the script inside the subagent's prompt (the parent passes it in the `Agent` tool input — nesting is free) |
 | `classifier` | auto-mode permission classifier (only without bypass) | "allow" (marker to pin when a test needs auto mode) |
 | `unknown` | any request with no tools that matches none of the above | `reply "OK"` + an `[unknown-kind]` line → an ambient failure, so a new Claude Code side request is noticed the day it appears |

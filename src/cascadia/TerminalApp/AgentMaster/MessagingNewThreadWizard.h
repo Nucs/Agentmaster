@@ -695,13 +695,13 @@ namespace Agentmaster::Msg
         const size_t a = text.find_first_not_of(L" \t\r\n");
         if (a == std::wstring_view::npos)
         {
-            return fail(L"Send a model id, like claude-opus-5-5[1m].");
+            return fail(L"Send a model id, like claude-opus-5-6[1m].");
         }
         const size_t b = text.find_last_not_of(L" \t\r\n");
         const std::wstring_view id = text.substr(a, b - a + 1);
         if (id.find_first_of(L" \t\r\n") != std::wstring_view::npos)
         {
-            return fail(L"A model id is one word, with no spaces (like claude-opus-5-5[1m]).");
+            return fail(L"A model id is one word, with no spaces (like claude-opus-5-6[1m]).");
         }
         if (id.size() > kNewThreadModelIdMaxChars)
         {
@@ -710,13 +710,13 @@ namespace Agentmaster::Msg
         const auto isAlnum = [](wchar_t c) { return (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z') || (c >= L'0' && c <= L'9'); };
         if (!isAlnum(id.front()))
         {
-            return fail(L"A model id starts with a letter or a digit (like claude-opus-5-5[1m]).");
+            return fail(L"A model id starts with a letter or a digit (like claude-opus-5-6[1m]).");
         }
         for (const wchar_t c : id)
         {
             if (!isAlnum(c) && std::wstring_view{ L"-_.:/[]" }.find(c) == std::wstring_view::npos)
             {
-                return fail(L"A model id holds letters, digits and - _ . : / [ ] only (like claude-opus-5-5[1m]).");
+                return fail(L"A model id holds letters, digits and - _ . : / [ ] only (like claude-opus-5-6[1m]).");
             }
         }
         return std::wstring{ id };
@@ -3248,7 +3248,7 @@ namespace Agentmaster::Msg
         {
             v.html = detail::NewThreadNoticeLine(w) + detail::NewThreadFolderLine(w) + L"\n\n\U0001F9E0 <b>Model</b> \x2014 optional.\n<i>Default is " +
                      (w.settingsModel.empty() ? std::wstring{ L"Claude Code\x2019s own default model" } : L"the settings model, <code>" + TgEscapeHtml(w.settingsModel) + L"</code>") +
-                     L". Or tap \u270F Specify\x2026 and send a model id (like <code>claude-opus-5-5[1m]</code>), or send <code>/model &lt;id&gt;</code>.</i>";
+                     L". Or tap \u270F Specify\x2026 and send a model id (like <code>claude-opus-5-6[1m]</code>), or send <code>/model &lt;id&gt;</code>.</i>";
             if (w.offerAddPresets)
             {
                 v.html += L"\n<i>No presets yet \x2014 add one at the PC: Settings \u2699 \u2192 Presets \u2192 TEMPLATES.</i>";
@@ -3284,7 +3284,7 @@ namespace Agentmaster::Msg
         }
         case NewThreadStep::ModelSpecify:
             v.html = detail::NewThreadNoticeLine(w) + detail::NewThreadFolderLine(w) +
-                     L"\n\n\u270F <b>Send the model id</b> as your next message \x2014 like <code>claude-opus-5-5[1m]</code>.\n<i>Letters, digits and - _ . : / [ ] only, no spaces.</i>" +
+                     L"\n\n\u270F <b>Send the model id</b> as your next message \x2014 like <code>claude-opus-5-6[1m]</code>.\n<i>Letters, digits and - _ . : / [ ] only, no spaces.</i>" +
                      detail::NewThreadHeldLine(r.held.size());
             if (w.modelTimer > 0 && w.modelTimer < kNewThreadTimerCount)
             {

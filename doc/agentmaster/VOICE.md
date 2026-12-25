@@ -32,7 +32,7 @@ integration in Agentmaster.
 with the session's VOCABULARY — the names of its project (its folder, its CLAUDE.md), a developer glossary and the owner's
 own dictionary. The engine's text then goes through a DICTIONARY PASS that respells split or misheard names ("Con PTY",
 "Agent Master", "Jason L" → ConPTY, Agentmaster, JSONL) and never touches an everyday word, and then through the
-CORRECTION: one hidden `claude -p` (Sonnet 5.5) gets the glossary and every engine's hearing of the note and returns the
+CORRECTION: one hidden `claude -p` (a Sonnet) gets the glossary and every engine's hearing of the note and returns the
 same words with what was misheard fixed ("Becode a" → "Decode the" where a second engine heard it right). The result is
 posted under the note (🎤) and read exactly like a typed message: a queued prompt, or the answer to an open question card.
 This is FluidVoice's design — word boost + custom dictionary + AI enhancement — with the vocabulary taken from where the
@@ -308,8 +308,8 @@ dictionary pass and hands them to the model as B (C, …). The POC worker's `--f
 large-v3-turbo on the GPU + Parakeet v2 (beam search + the session's hotwords) on the CPU, which costs the second engine's
 ~1 s. The measurement (§4.4): fusion is what turns the correction from 4.2–5.6 % into 0.0 %.
 
-**Cost and privacy.** One model call per note on the PC's own Claude Code login (its plan or API key); Sonnet 5.5 by
-default (`voiceCorrectionModel`), Haiku 5.5 or off in the cog. The TEXT reaches Anthropic — the same text then becomes the
+**Cost and privacy.** One model call per note on the PC's own Claude Code login (its plan or API key); Sonnet 5.6 by
+default (`voiceCorrectionModel`; §4.4 was measured with 5.5), Haiku 5.5 or off in the cog. The TEXT reaches Anthropic — the same text then becomes the
 session's prompt, which reaches Anthropic anyway; the audio never does.
 
 ### 5.6 A note in the 🔎 Search topic: the fleet's vocabulary (2026-11-03)
@@ -579,7 +579,7 @@ queued as the new session's first prompt once the pick launched it, a typed mess
 | `voiceDictionary` | "" | The owner's dictionary (§5.4). |
 | `voiceWorkerIdleMinutes` | 10 | 0–1440; the worker ends after this long without a note. |
 | `voiceEchoTranscript` | on | The transcript is posted under the note before it is read. |
-| `voiceCorrectionModel` | `claude-sonnet-5-5` | The correction's model (§5.5): `claude-sonnet-5-5` · `claude-haiku-5-5` · `off` (or ""); any other id typed into settings.json is passed to claude's `--model` as is (the cog shows it as "Another model" and keeps it). |
+| `voiceCorrectionModel` | `claude-sonnet-5-6` | The correction's model (§5.5): `claude-sonnet-5-6` · `claude-haiku-5-5` · `off` (or ""); the `claude-sonnet-5-5` an older build saved as its default reads as it; any other id typed into settings.json is passed to claude's `--model` as is (the cog shows it as "Another model" and keeps it). |
 
 The service takes these at the engine's start and at every cog Save. ⚠ A hand edit of `settings.json` while Agentmaster
 runs reaches it only at the next start: the cog edits an in-memory copy, and a Save before that restart writes the cog's

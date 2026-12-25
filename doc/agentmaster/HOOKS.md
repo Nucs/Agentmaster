@@ -1780,7 +1780,7 @@ that owns it.
      widens 2 → 8 → 32 MiB while the heartbeat reads `shell` and no shell is named.
   2. *No model needed* (`PreJudgeBackgroundWork`): `busy` (an agent, teammate or workflow — always work) or a live agent ->
      MustNotInterrupt; a `shell` heartbeat with no shell named -> MustNotInterrupt; nothing live -> Restartable.
-  3. *The shells*: one hidden `claude -p` — Sonnet 5.5 (`kBackgroundWorkJudgeModel`), effort low, AI titles' clean recipe, the
+  3. *The shells*: one hidden `claude -p` — a Sonnet (`kBackgroundWorkJudgeModel`), effort low, AI titles' clean recipe, the
      system prompt in `<profile>\auto-restart-judge\system.txt` — reads the conversation's last 3 turns (Compact, 24K
      characters at most) and each shell's FULL command, how long it ran and the end of its output (40 lines, escapes stripped),
      and answers JSON per shell: `restartable` (runs until stopped, loses nothing when started again: a dev server, a watcher,

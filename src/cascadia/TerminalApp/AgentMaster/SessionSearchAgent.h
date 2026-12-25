@@ -19,7 +19,7 @@
 //     record of it (the harness record) and the last shown list, both in <profile>\harness\.
 //
 // The model and the tools are fixed here on purpose — the feature is "the fastest useful
-// answer", not a configurable chat: Sonnet 5.5, no built-in tools, two in-process tool servers.
+// answer", not a configurable chat: the assistants' Sonnet, no built-in tools, two in-process tool servers.
 // The one thing the user picks is the THINKING LEVEL (the strip's "thinking off" toggle; the
 // user's request of 2026-10-14): off (the default, and the fastest) or adaptive thinking at one of
 // Claude Code's effort levels. A change applies from the next request, to the running process
@@ -41,6 +41,7 @@
 
 #include "AgentHarness.h" // HarnessState / HarnessUsage
 #include "AiToggleSignal.h" // AiSearchUnseen — the answer the AI toggles signal until a view shows it (SessionSearchSnapshot::unseen)
+#include "AssistantModels.h" // kAssistantModel
 #include "SessionSearchTools.h" // SessionCatalog
 #include "TranscriptStore.h" // SessionIndexEntry
 
@@ -156,7 +157,7 @@ namespace Agentmaster
         bool persist{ true };
 
         std::wstring name{ L"sessions-search" }; // the conversation key (file names, the child's AM_HARNESS mark)
-        std::wstring model{ L"claude-sonnet-5-5" };
+        std::wstring model{ kAssistantModel };
         // The thinking level the agent STARTS with (SetThinkingLevel changes it). Low = adaptive
         // thinking at effort low: the fastest level that works. ⚠ Off is not offered: the agent
         // runs it as Low (OfferedHarnessThinkingLevel, in the constructor), because every request

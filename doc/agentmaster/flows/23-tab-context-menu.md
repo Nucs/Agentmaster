@@ -386,6 +386,11 @@ typed meanwhile is never overwritten; when no title comes, the old one stands an
 3. **One at a time.** *Do:* click it with a held answer, open the menu again. *Expect:* the line is disabled until the title is in.
 4. **The other menus.** *Do:* the same from a side panel card, a board card, a tree row, a Sessions row (below Edit Title).
    *Expect:* the same result; `(session menu)` / `(sessions page)` in the `[nav]` line.
+5. **Another one.** *Do:* click it again, with no prompt sent since. *Expect:* the next title is there at once, with no request to the
+   model (four times: the first answer held five titles). *Do:* once more. *Expect:* the model is asked for five more in the same
+   conversation; none of the titles so far comes back. *Do:* send a prompt, click again. *Expect:* a new answer, from the
+   conversation with that prompt in it. *Check:* [MOCK] the number of `titles` requests; [LOG] `… (left from the answer before, 3 more
+   titles ready)`, `… 5 more asked in the same conversation …`.
 
 **Edge cases**
 - **E1 Renamed by hand meanwhile** (F2 while the answer is held) → the typed title stays; `it was renamed while the model named it`.
@@ -458,7 +463,9 @@ line has a submenu of models any more. The launch never waits for the AI, and a 
    two more as pills under it. *Do:* click a pill. *Expect:* it goes into the box and lights, and the first title joins as the
    third pill. *Do:* Tab in the title box. *Expect:* the title is text now, the keyboard still in the box. *Do:* launch. *Expect:*
    the session has that title and keeps it. *Check:* [LOG] `[ai-title] titles #N asked (new session, from its message…)` → `->
-   “…”, “…”, “…”`.
+   “…”, “…”, “…”`. *Do:* ⟳ again before the launch. *Expect:* three others, sooner than the first ones, none seen before. *Check:*
+   [MOCK] the second `titles` request holds the first question, its answer and "Answer with 3 more"; [LOG] `asked (…, after #N)`, `…
+   3 more in the same conversation`. *Do:* change the message, ⟳. *Expect:* titles for the new message, from a new conversation.
 6. **What was typed survives.** *Do:* `+`, type half a message, click into the terminal; `+` again. *Expect:* the text is back.
    *Do:* Esc until the card closes; `+` again. *Expect:* an empty box.
 7. **A fork that goes on with a turn.** *Do:* t1 running; Fork session…; type a message. *Expect:* above the buttons **Fork a

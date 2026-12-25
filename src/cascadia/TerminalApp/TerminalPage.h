@@ -4599,7 +4599,7 @@ namespace winrt::TerminalApp::implementation
         // ---- 2026-12-21: BACKGROUND WORK AT THE ERROR — continue in place, or restart when the judge finds nothing to interrupt
         //      (ConnectionLostRestart.h "BACKGROUND WORK AT THE ERROR", BackgroundWorkJudge.h; HOOKS.md) ----
         // ASK THE JUDGE about the background work the session's claude still runs (RequestBackgroundWorkJudgment: the transcript's
-        // live tasks, the pre-judgment, the cache, a hidden Sonnet 5.5 call for each shell still unjudged), once per Error episode;
+        // live tasks, the pre-judgment, the cache, a hidden Sonnet call for each shell still unjudged), once per Error episode;
         // its outcome comes back on this window's UI thread (_FinishBackgroundWorkJudge). A judge refused (two already run) is asked
         // again at the next tick: the track's ask flag is cleared. UI thread.
         //   sessionId — the session; track — its track (the episode's); info — its fresh record (pid, heartbeat, title, error).

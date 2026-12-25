@@ -19,7 +19,7 @@
 //   2. WHAT NEEDS NO MODEL (PreJudgeBackgroundWork): a background agent, teammate or workflow is always work (claude's heartbeat
 //      reads "busy" for them) — MustNotInterrupt; a running shell the transcript cannot name — MustNotInterrupt; nothing running
 //      at all under an idle heartbeat — Restartable.
-//   3. THE SHELLS: each live shell is judged by a hidden `claude -p` (Sonnet 5.5, the AI titles' clean recipe: no tools, no MCP,
+//   3. THE SHELLS: each live shell is judged by a hidden `claude -p` (a Sonnet, the AI titles' clean recipe: no tools, no MCP,
 //      no settings, no session file) that reads the conversation's last turns and the shell's FULL command, how long it has run
 //      and the end of its output: "restartable" (it runs until stopped and loses nothing when started again: a dev server, a
 //      watcher, a log tail), "ends-soon" or "long-job" (finite work a restart would interrupt). The verdict per shell is cached
@@ -45,6 +45,7 @@
 #include <utility>
 #include <vector>
 
+#include "AssistantModels.h" // kAssistantModel
 #include "BackgroundWorkTypes.h" // BackgroundWorkVerdict — what the judge hands the registry gate; LiveBackgroundTask / LiveTaskIsShell
 #include "BackgroundWorkWake.h" // StoppedWorkKind / StoppedWorkKindWord — the kinds a launch reads as; kBackgroundWakeFieldCap
 
@@ -52,8 +53,11 @@ namespace Agentmaster
 {
     // ===== the constants ======================================================================================================
 
-    /// <summary>The judge's model: Sonnet 5.5 — the user's own words ("Spawn sonnet 5.5 to decide (judge) …", 2026-12-21).</summary>
-    inline constexpr std::wstring_view kBackgroundWorkJudgeModel = L"claude-sonnet-5-5";
+    /// <summary>
+    /// The judge's model: a Sonnet, by the user's own words ("Spawn sonnet 5.5 to decide (judge) …", 2026-12-21) — the version all
+    /// of Agentmaster's assistants run on.
+    /// </summary>
+    inline constexpr std::wstring_view kBackgroundWorkJudgeModel = kAssistantModel;
 
     /// <summary>
     /// The judge's effort (AI titles' kAiTitleEffort): telling a dev server from a build needs the command and a glance at the
@@ -474,10 +478,10 @@ namespace Agentmaster
     /// <summary>
     /// Starts a judgment of a session's live background work on a thread of its own and returns at once: the transcript's live
     /// work (ReadLiveBackgroundWorkForTranscript, the claude's start from its pid), the pre-judgment, the cache, then — for the
-    /// shells still unjudged — one hidden call (Sonnet 5.5) with the conversation's last turns, each shell's full command and the
-    /// end of its output. At most kBackgroundWorkJudgeMaxConcurrent run at once: one more is refused (false), and the window asks
-    /// again at its next tick. Claude Code must be found (the engine's claude.exe) when a call is needed; without it the verdict is
-    /// MustNotInterrupt.
+    /// shells still unjudged — one hidden call (kBackgroundWorkJudgeModel) with the conversation's last turns, each shell's full
+    /// command and the end of its output. At most kBackgroundWorkJudgeMaxConcurrent run at once: one more is refused (false), and
+    /// the window asks again at its next tick. Claude Code must be found (the engine's claude.exe) when a call is needed; without
+    /// it the verdict is MustNotInterrupt.
     /// </summary>
     /// <param name="request">What to judge (copied).</param>
     /// <param name="done">Called once when the verdict is ready — only when the result is true.</param>

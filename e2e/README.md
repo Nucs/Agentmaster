@@ -229,7 +229,11 @@ since=mark)`), then the UI.
   itself closes it (2026-12-24, `::test_click_on_close_closes_this_tab` +
   `test_side_panel.py::test_card_menu_close_line_closes_the_cards_tab`; flows/23 TCM-13, flows/02 SP-02 phase 11); TCM-F3 =
   the new-session card and the fork dialog take a title and a first message, and no menu has a submenu of models
-  (2026-12-25, `test_launch_dialogs.py`; flows/23 TCM-14; the TCM and SP-F tests are all written, not run yet). A test of
+  (2026-12-25, `test_launch_dialogs.py`; flows/23 TCM-14); TCM-F4 = asked again for a title, ⟳ goes on in the same conversation
+  and Rename Automatically takes the next title of the same answer (2026-12-25,
+  `test_launch_dialogs.py::test_refresh_goes_on_in_the_same_conversation`,
+  `test_tab_menu.py::test_rename_automatically_again_takes_the_next_title`; flows/23 TCM-12, TCM-14; the TCM and SP-F tests are
+  all written, not run yet). A test of
   what comes AFTER such a launch uses `launchdialogs.fork_from` / `new_session_from`, which do the old submenu or the new
   dialog, whichever the build has. An existing test whose exact list the feature extends accepts every form meanwhile
   (`test_tab_menu.py::test_menu_fits_the_tab`, `DEACTIVATE_IDLE` / `DEACTIVATE_WAITING`;

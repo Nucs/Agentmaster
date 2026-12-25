@@ -18,6 +18,8 @@
 #include <string>
 #include <vector>
 
+#include "AssistantModels.h" // kAssistantModel
+
 namespace Agentmaster::Voice
 {
     /// <summary>
@@ -39,8 +41,9 @@ namespace Agentmaster::Voice
         uint32_t idleMinutes{ 10 }; // the worker process ends after this long without a note (0 = after each note)
         std::wstring profileDir; // the active profile (the API key's Credential Manager target, voice.log)
         // The CORRECTION layer (VoiceCorrect.h): the model that fixes what the engines misheard, given the glossary and every
-        // engine's hearing ("" or "off" = no correction). Sonnet 5.5 is what transcribed the owner's recordings word for word.
-        std::wstring correctionModel{ L"claude-sonnet-5-5" };
+        // engine's hearing ("" or "off" = no correction). A Sonnet by default: with Sonnet 5.5 the owner's recordings came out word
+        // for word, with Haiku 5.5 a little less exact (VOICE.md §4.4).
+        std::wstring correctionModel{ kAssistantModel };
         std::wstring correctionEffort{ L"low" };
     };
 

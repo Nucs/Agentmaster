@@ -43,6 +43,7 @@
 #include <vector>
 
 #include "AgentHarnessCore.h" // HarnessRecord / HarnessUsage / HarnessInventory
+#include "AssistantModels.h" // kAssistantModel
 #include "Json.h" // json::Value — a tool's arguments
 
 namespace Agentmaster
@@ -151,7 +152,7 @@ namespace Agentmaster
         // Must be thread-safe and must not throw.
         std::function<std::wstring()> claudeExe;
 
-        std::wstring model{ L"claude-sonnet-5-5" }; // the --model value
+        std::wstring model{ kAssistantModel }; // the --model value
         // The START values of the model's reasoning. HarnessConversation::SetThinking replaces both
         // later; every process start (also after a park or a reset) uses the newest values.
         std::wstring effort{ L"low" }; // low | medium | high | xhigh | max; empty or unknown = Claude Code's default

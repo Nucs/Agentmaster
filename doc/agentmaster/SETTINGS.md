@@ -109,7 +109,7 @@ Shift+Tab cycle inside the card.
   restart; else it waits for a sign-in; a sign-in after the error wakes it at once (10 s apart); its tries are paced 30 s, 1,
   2, 4, 8, 16, then 30 minutes, for 6 hours. Never twice for one error row; an unsent draft is carried across and typed back
   (only the user typing right now holds it, at most 30 s); it waits while a delivery owns the box; background work claude still
-  runs (a background shell, an agent) goes to a Sonnet 5.5 judge first: only work that can just be restarted (a dev server, a
+  runs (a background shell, an agent) goes to a Sonnet judge first: only work that can just be restarted (a dev server, a
   watcher) is restarted, anything else is continued IN PLACE ("Continue" through the session link; nothing ends) or, with no
   link, waited for (HOOKS.md *Background work at the error*); the tab badge and the Telegram card show the plan with Restart now / Stop; one toast only if it gives up;
   a healed series' Prompt Queue Runner gets back the mode stop-on-error took. An error that needs the user (a limit, credits,
@@ -243,7 +243,7 @@ Shift+Tab cycle inside the card.
   `original` reads as `card`. Greyed with the master.
 - `notifySummary` (true) and `notifySummaryModel` ("claude-haiku-5-5"): STYLE ▸ the AI summary on each notification
   (one hidden `claude -p` per notification; the notification waits for it at most 20 s) and its model (Haiku 5.5,
-  Sonnet 5.5, or a hand-written id kept as is; "" / "off" = Haiku) (§11.4).
+  Sonnet 5.6, or a hand-written id kept as is; "" / "off" = Haiku) (§11.4).
 
 ## Messaging ([MESSAGING.md](MESSAGING.md) §21)
 
@@ -279,7 +279,7 @@ Shift+Tab cycle inside the card.
   Manager, `Agentmaster:voice:api-key:<profile leaf>`), `voiceLanguage` (`en`; empty = the engine detects it),
   `voiceUseSessionContext` (true: the folder's name and CLAUDE.md join the vocabulary), `voiceDictionary` (the owner's
   dictionary: `Word` or `spoken, forms => Word` per line), `voiceWorkerIdleMinutes` (10, 0–1440), `voiceEchoTranscript`
-  (true: the transcript is posted under the note first), `voiceCorrectionModel` (`claude-sonnet-5-5`: one hidden `claude -p`
+  (true: the transcript is posted under the note first), `voiceCorrectionModel` (`claude-sonnet-5-6`: one hidden `claude -p`
   per note corrects what the engines misheard, with the glossary and every engine's hearing, VOICE.md §5.5; the cog's AI
   correction offers `claude-haiku-5-5` and `off`; another model id is passed to `--model` as is; each note is one model call
   on the PC's Claude Code login, and its text reaches Anthropic). Applied at the next note.
@@ -321,9 +321,12 @@ Shift+Tab cycle inside the card.
   - `aiTitleOtherSessions` (false): every other new session (the launch row, the `+` launcher, Open New Session Here, the
     Sessions page), and whether the new-session card and the fork dialog suggest titles BY THEMSELVES (AI_TITLES.md §14;
     2026-12-25, NOT BUILT). Off, they suggest only at a click on ⟳.
-  - `aiTitleModel` (`claude-sonnet-5-5`; the cog offers Haiku 5.5 too, and keeps another id written in the file; `""` and `off`
-    read as the default). Each title is one hidden `claude -p` on the PC's Claude Code login. Also the model of a title asked for:
-    **Rename Automatically** in the menus and Telegram's `/retitle` (AI_TITLES.md §13, §12), and of the dialogs' suggestions.
+  - `aiTitleModel` (`claude-sonnet-5-6`; the cog offers Haiku 5.5 too, and keeps another id written in the file; `""` and `off`
+    read as the default). Each time it is asked, one hidden `claude -p` on the PC's Claude Code login writes several titles
+    (AI_TITLES.md §15). Also the model of a title asked for: **Rename Automatically** in the menus and Telegram's `/retitle`
+    (AI_TITLES.md §13, §12), and of the dialogs' suggestions. ⚠ The default of the three assistants' settings (`aiTitleModel`,
+    `voiceCorrectionModel`, and `notifySummaryModel`'s Sonnet) is ONE id, `kAssistantModel` (AssistantModels.h). Every Save writes
+    it out, so an id that an earlier build had as its default (`claude-sonnet-5-5`) reads as today's at the load.
   - `aiTitleInstructions` / `aiRetitleInstructions` (`""` = Agentmaster's built-in prompt): the WHOLE system prompt of the
     first-prompt naming and of a title asked for (Rename Automatically, Telegram's `/retitle`), as the user wrote it in the cog's two "AI title instructions" boxes (each
     starts on the built-in text; a box saved unchanged or empty stores `""`, so the default keeps following later builds;
