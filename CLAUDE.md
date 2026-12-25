@@ -16,7 +16,7 @@
 | Install | Identity | Version | Runs from | Commit |
 |---|---|---|---|---|
 | production | `Agentmaster` | 0.8.0.25 | the loose layout `Q:\agentmaster-layouts\Release` (the build server's Release build `x20261222-1`, built on the worker2 site and installed by `amb install`) | `31f3d7537` |
-| dev | `AgentmasterDev` | 0.0.1.46 | the loose layout `Q:\agentmaster-layouts\Debug` (the build server's Debug build `w20261224-1`, built on the worker site and installed by `amb install`) | `82314c911` |
+| dev | `AgentmasterDev` | 0.0.1.47 | the loose layout `Q:\agentmaster-layouts\Debug-B` (the build server's Debug build `x20261225-1`, built on the worker2 site and installed by `amb install`) | `41be9e08b` |
 
 - Whether a commit is in a build: `git merge-base --is-ancestor <commit> <build commit>`.
 - A hash in parentheses is the one a build's binaries (and the build server's records) carry for that commit before the private-data scrub of the history; `refs/backup/pre-scrub-2026-11-03/` keeps those commits in this clone only (never push it). The table's first hash is the commit in the published history.
