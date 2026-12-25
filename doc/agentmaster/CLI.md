@@ -758,10 +758,11 @@ Re-check this list when `agentcli.cpp` changes, and drop a gap once it is fixed.
 - **The default profile folder is still created** when it is missing (`ResolveProfileDir`, `AgentmasterStateDir`), the one thing
   the CLI writes; a folder named by `--profile` or `--instance` must exist (§5).
 - **A Ctrl+C during a long `--wait` leaves the console at UTF-8**: the process ends without giving the code page back.
-- **A bare `agentmaster` can find another install** than the one you mean: the machine PATH comes before the user's. On the user's PC
-  it is the all-users copy in `C:\Program Files\Agentmaster` (v0.8.1), whose unpackaged CLI reads the profile of the
-  inherited `AGENTMASTER_PROFILE` (§7 step 3) and still has the older routing rule. `type -a agentmaster` (bash) or
-  `where agentmaster` (cmd) shows which file the name finds; `--instance release|dev` picks the profile.
+- **A bare `agentmaster` can find another install** than the one you mean: the machine PATH comes before the user's, so an install
+  for all users hides the package's alias, and its unpackaged CLI reads the profile of the inherited `AGENTMASTER_PROFILE`
+  (§7 step 3). `type -a agentmaster` (bash) or `where agentmaster` (cmd) shows which file the name finds;
+  `--instance release|dev` picks the profile. (The user's PC had such a copy from 2026-10-22, §2a and §2c, until it was
+  uninstalled on 2026-12-04: the name finds the package's alias there, checked 2026-12-25.)
 - **A Debug build of the CLI once failed on every verb** (2026-10-06 to 2026-10-09, locally linked: `0xC0000409` in `exit()`, after the
   output). Control Flow Guard refused the call that destroys a `std::codecvt` facet, which exists as soon as a file is read
   through `std::ifstream`: the facet's vtable pointed at an incremental-link thunk missing from the image's guard table
