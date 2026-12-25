@@ -463,6 +463,16 @@ namespace Agentmaster::Msg
                     _stateDirty = true;
                 }
             }
+            else if (t.phase == TicketPhase::Failed && q && q->status == PromptStatus::Sent && q->echoed)
+            {
+                // DELIVERY.md §22: the prompt was judged undelivered, and its message was reported after all. "👎 Not delivered"
+                // is then untrue, and its 🔁 Retry would say the same words twice: the ticket ends as for any prompt that was
+                // picked up. (A Retry already tapped moved it on to Requeued, which stays.)
+                t.phase = TicketPhase::Sent;
+                t.sentAtMs = q->sentAtUnixMs > 0 ? q->sentAtUnixMs : now;
+                ++_ticketGen[promptId];
+                _stateDirty = true;
+            }
             rec = t;
             gen = _ticketGen[promptId];
             undoOpen = rec.phase == TicketPhase::Removed && rec.undoUntilMs > now && _queueUndo.count(promptId) > 0;

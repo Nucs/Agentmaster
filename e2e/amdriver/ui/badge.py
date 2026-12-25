@@ -3,8 +3,9 @@ read for what it says about the Prompt Queue Runner (flows/03 PQR).
 
 What it shows (AgentTabOverlay.cpp `_Refresh`):
     row 1   the model, the status (a colored glyph and its word), the action buttons (folder, copy, pencil, mail),
-            then " · " separators around the runner's MODE BUTTON — "Auto", "Paused", "Paused → Auto" (the
-            interrupt hold), each followed by " (Off globally)" while the toolbar's global pause is on — and, while
+            then " · " separators around the runner's MODE BUTTON — "Auto", "Paused", "Paused → Auto" (a pause that
+            ends by itself: the interrupt hold, and since 2026-12-25 an error's), each followed by " (Off globally)"
+            while the toolbar's global pause is on — and, while
             prompts are queued, "⏳N" (how many are Pending)
     row 2   the working folder and the branch (dim)
     row 3   while a prompt is Pending: "⏳ <its first line>", led by "❓ held — answer the question  " when the last

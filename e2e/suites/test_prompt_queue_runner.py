@@ -34,6 +34,10 @@ keeps it, an interrupt hold included (PQR-K8, fixed in code, NOT BUILT: its test
 which re-stamps the cog's default); Restart session starting no settle window (PQR-K6) and `/clear` leaving the queue
 with the old conversation (PQR-K7) are accepted behavior, so their tests prove the behavior.
 
+Since 2026-12-25 an error pauses the runner only until the session works again (PQR-K13, fixed in code, NOT BUILT; the
+owner's report "autorunner sometimes just goes to paused"): the four tests that had the pause last until the user re-armed
+the runner now have it end by itself. They are `needs_fix`: a build without the fix stays Paused, and they fail there.
+
 Each flow's edge cases follow its main tests (added 2026-10-26): the text a prompt carries (an invisible character,
 Hebrew and an emoji, line breaks, 2,000 characters), the queue edited mid-drain, the send budget, the global pause's
 corners, Send now's targets (a selected row, a parked tab), the interrupt hold's corners (Paused already, a second
@@ -57,7 +61,7 @@ from amdriver.session import Session
 from amdriver.terminal import parse_input_box
 from amdriver.timeline import StateTimeline, engine_story
 from amdriver.ui.dialogs import Dialog
-from amdriver.ui.queue import global_paused, set_global_pause
+from amdriver.ui.queue import ERROR_HOLD, global_paused, set_global_pause
 from amdriver.waits import WaitTimeout, wait_until
 
 SETTLE_S = 40.0
@@ -287,6 +291,25 @@ def _nth_send(am, s, since: int, n: int, timeout_s: float = 30.0) -> float:
     """
     return wait_until(lambda: (lambda xs: xs[n - 1] if len(xs) >= n else None)(_sends(am, s, since)), timeout_s,
                       what=f"the runner's send #{n} into {s.short}")
+
+
+def _runner_back_at(am, s, since: int, timeout_s: float = STATE_WAIT_S) -> float:
+    """Wait until the runner of a session that stopped on an error goes back to Auto by itself, and say when
+    (autorunner.log `[stop-on-error] resumed <id> (Off -> Full: the session is out of Error)`; DELIVERY.md §22).
+
+    Args:
+        am: The app.
+        s: The Session.
+        since: An autorunner.log mark taken before the error.
+        timeout_s: How long.
+    Returns:
+        The moment of its newest such line (wall clock).
+    Raises:
+        WaitTimeout: When it never did (a build without PQR-K13's fix).
+    """
+    line = rf"\[stop-on-error\] resumed {s.id} \(Off -> Full: the session is out of Error\)"
+    am.profile.autorunner.wait(line, since=since, timeout_s=timeout_s)
+    return am.profile.autorunner.stamped(line, since=since)[-1][0].timestamp()
 
 
 def _skips(am, s, since: int) -> list[str]:
@@ -1699,11 +1722,13 @@ def test_a_teammate_message_does_not_resume_the_interrupt_hold(am, s1):
 
 @pytest.mark.p1
 @pytest.mark.flow("PQR-07")
+@pytest.mark.needs_fix("PQR-K13")
 @pytest.mark.slow
-def test_an_api_error_after_the_resume_leaves_the_runner_paused_for_good(am, s1):
-    """PQR-07 E7: during the interrupt hold the user's next message resumes Auto — and its turn ends in an API error:
-    stop-on-error pauses the runner, a backstop pause that is sticky (it clears the hold), so the user's FOLLOWING
-    message resumes nothing and the queued prompt keeps waiting.
+def test_an_api_error_after_the_resume_holds_the_runner_until_the_session_works_again(am, s1):
+    """PQR-07 E7 (PQR-K13's fix, `needs_fix`): during the interrupt hold the user's next message resumes Auto — and its turn
+    ends in an API error: stop-on-error pauses the runner, now for the error ("Paused → Auto once the session works
+    again"). The user's FOLLOWING message gets a turn running, which gives Auto back, and the queued prompt goes after
+    that turn. (Without the fix the pause was for good: that message resumed nothing and the prompt kept waiting.)
 
     Args:
         am: The app.
@@ -1715,13 +1740,14 @@ def test_an_api_error_after_the_resume_leaves_the_runner_paused_for_good(am, s1)
     am.profile.hooks.wait(rf"\[interrupt-resume\] {s1.short} autorunner Off -> Full \(your message arrived\)",
                           since=marks.hooks, timeout_s=60)
     am.profile.autorunner.wait(rf"\[stop-on-error\] paused {s1.id}", since=marks.autorunner, timeout_s=STATE_WAIT_S)
-    am.window.queue.open(s1.title).wait_mode("Paused")
-    mark = am.profile.hooks.mark()
+    am.window.queue.open(s1.title).wait_mode(ERROR_HOLD)
+    assert not _turns(am, "p2 [[", marks.seq), "a queued prompt was sent into a session that reads Error"
     s1.ask('retry [[mock reply "ok"]]', wait="sent")
-    time.sleep(5)  # a resume is decided at the message's UserPromptSubmit
-    assert not am.profile.hooks.find(rf"\[interrupt-resume\] {s1.short}", since=mark)
-    assert am.window.queue.open(s1.title).mode() == "Paused"
-    _assert_no_turn(am, "p2 [[", marks.seq, HOLD_CHECK_S, "stop-on-error paused the runner for good")
+    back_at = _runner_back_at(am, s1, marks.autorunner)
+    am.window.queue.open(s1.title).wait_mode("Auto")
+    _turn_at(am, "p2 [[", marks.seq)
+    sends = _sends(am, s1, marks.autorunner)
+    assert len(sends) == 2 and sends[1] >= back_at + SETTLE_S - EARLY_S, _why(am, s1, marks)
 
 
 # ---- PQR-08 · a question holds the queue ------------------------------------------------------------------------------------
@@ -2035,12 +2061,14 @@ ERROR_SCRIPT = 'bad [[mock error 400 invalid_request_error "Output blocked by co
 
 @pytest.mark.p0
 @pytest.mark.flow("PQR-11")
+@pytest.mark.needs_fix("PQR-K13")
 @pytest.mark.slow
-def test_an_api_error_pauses_the_runner_until_the_user_re_arms_it(am, s1):
-    """PQR-11 phases 1–2: a queued turn ends in an API error: Error, and stop-on-error pauses the session's runner
-    ("[stop-on-error] paused", the toggle reads Paused); the next queued prompt waits. A retry typed in the terminal
-    brings the session back to waiting-for-you — and the pause is sticky: nothing is sent until the user re-arms the
-    runner, and then the prompt goes by itself, within one settle window.
+def test_an_api_error_pauses_the_runner_until_the_session_works_again(am, s1):
+    """PQR-11 phases 1–2 (PQR-K13's fix, `needs_fix`): a queued turn ends in an API error: Error, and stop-on-error pauses the
+    session's runner ("[stop-on-error] paused"; the badge and the toggle say that it comes back by itself); the next
+    queued prompt waits past a whole settle window while the session reads Error. A retry typed in the terminal gets a
+    turn running: the runner is on Auto again, and the prompt goes by itself a settle window after the retry's turn.
+    (Without the fix the pause was for good: the prompt waited until the user re-armed the runner.)
 
     Args:
         am: The app.
@@ -2049,27 +2077,24 @@ def test_an_api_error_pauses_the_runner_until_the_user_re_arms_it(am, s1):
     marks = _marks(am)
     pane = am.window.queue.open(s1.title)
     with StateTimeline(am.window, s1.title) as tl:
+        clock = Clock(tl)
         tl.wait("waiting-for-you", 60)
         pane.queue(ERROR_SCRIPT, 'after [[mock reply "a"]]')
         s1.select()
         _turn_at(am, "bad [[", marks.seq)
         tl.wait("error", STATE_WAIT_S)
         am.profile.autorunner.wait(rf"\[stop-on-error\] paused {s1.id}", since=marks.autorunner, timeout_s=30)
-        assert am.window.queue.open(s1.title).mode() == "Paused"
+        am.window.badge.wait_mode("Paused → Auto")
+        am.window.queue.open(s1.title).wait_mode(ERROR_HOLD)
+        _assert_no_turn(am, "after [[", marks.seq, HOLD_CHECK_S, "the session reads Error")
         s1.select()
-        clock = Clock(tl)
-        n = clock.mark()
         s1.ask('retry [[mock reply "ok"]]', wait="sent")
-        clock.entered("waiting-for-you", n)
-        _assert_no_turn(am, "after [[", marks.seq, HOLD_CHECK_S, "the runner was paused by the error")
-        pane = am.window.queue.open(s1.title)
-        assert pane.mode() == "Paused"
-        t_arm = time.time()
-        assert pane.click_toggle() == "Auto"
-        _turn_at(am, "after [[", marks.seq, timeout_s=RELEASE_S + ARRIVE_S)
-    sent_at = _nth_send(am, s1, marks.autorunner, 2)
-    assert 0 <= sent_at - t_arm <= RELEASE_S, f"after {sent_at - t_arm:.1f} s after the re-arm"
-    assert "autorunner off" in _skips(am, s1, marks.autorunner), _why(am, s1, marks, tl)
+        back_at = _runner_back_at(am, s1, marks.autorunner)
+        am.window.badge.wait_mode("Auto")
+        _turn_at(am, "after [[", marks.seq)
+    sends = _sends(am, s1, marks.autorunner)
+    assert len(sends) == 2 and sends[1] > back_at, _why(am, s1, marks, tl)
+    clock.assert_settled_send(sends[1], what="after")
 
 
 @pytest.mark.p1
@@ -2142,6 +2167,7 @@ def test_an_api_error_claude_code_retries_away_never_pauses_the_runner(am, s1):
 
 @pytest.mark.p1
 @pytest.mark.flow("PQR-11")
+@pytest.mark.am_settings(autoRestartOnConnectionLost=False)
 @pytest.mark.slow
 def test_a_stream_cut_mid_response_pauses_the_runner(am, s1):
     """PQR-11 E2: the connection is cut while a queued turn streams: Claude Code writes "Connection lost mid-response"
@@ -2149,7 +2175,8 @@ def test_a_stream_cut_mid_response_pauses_the_runner(am, s1):
     past a whole settle window (Restart session's rewind of such a turn: flows/06 INT-01).
 
     Args:
-        am: The app.
+        am: The app (settings.json turns the automatic restart off before the start: it would restart this very session at
+            once, and the turn that runs again ends the pause under test).
         s1: F-S.
     """
     marks = _marks(am)
@@ -2165,7 +2192,8 @@ def test_a_stream_cut_mid_response_pauses_the_runner(am, s1):
     am.profile.scanner.wait(rf"\[recon-error\] {s1.id} \(API Error: Connection lost mid-response", since=marks.scanner,
                             timeout_s=30)
     am.profile.autorunner.wait(rf"\[stop-on-error\] paused {s1.id}", since=marks.autorunner, timeout_s=30)
-    assert am.window.queue.open(s1.title).mode() == "Paused"
+    # "Paused" alone on a build without PQR-K13's fix: what is under test, that nothing is sent, is the same on both.
+    assert am.window.queue.open(s1.title).mode() in ("Paused", ERROR_HOLD)
     _assert_no_turn(am, "after [[", marks.seq, HOLD_CHECK_S, "the turn's stream was cut: the session reads error")
 
 
@@ -2547,11 +2575,14 @@ def test_a_paused_queue_stays_paused_across_a_restart_and_nothing_sent_is_sent_a
 
 @pytest.mark.p0
 @pytest.mark.flow("PQR-15")
+@pytest.mark.needs_fix("PQR-K13")
 @pytest.mark.slow
-def test_a_turn_cut_off_by_a_quit_pauses_the_runner_and_holds_the_queue(am, s1):
-    """PQR-15 phase 3: the app quits while a queued turn runs and another prompt waits. After the reopen the cut-off
-    turn reads Error and stop-on-error pauses the runner (Claude Code continues the turn by itself on its resume,
-    `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1`), so the waiting prompt is not sent after the turn: the user decides.
+def test_a_turn_cut_off_by_a_quit_holds_the_queue_until_it_went_on(am, s1):
+    """PQR-15 phase 3 (PQR-K13's fix, `needs_fix`): the app quits while a queued turn runs and another prompt waits. After the
+    reopen the cut-off turn reads Error and stop-on-error pauses the runner; Claude Code continues the turn by itself on
+    its resume (`CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1`), which gives Auto back, and the waiting prompt goes a settle
+    window after that turn — never into the session while it is cut off. (Without the fix every restart of the app left the
+    runner of each session it had cut off Paused for good.)
 
     Args:
         am: The app.
@@ -2567,17 +2598,21 @@ def test_a_turn_cut_off_by_a_quit_pauses_the_runner_and_holds_the_queue(am, s1):
     am.mock.release("g1")
     am.start()
     am.profile.autorunner.wait(rf"\[stop-on-error\] paused {s1.id}", since=marks.autorunner, timeout_s=STATE_WAIT_S)
-    _assert_no_turn(am, "p2", marks.seq, HOLD_CHECK_S, "the turn was cut off by the quit")
-    assert am.window.queue.open(s1.title).mode() == "Paused"
+    back_at = _runner_back_at(am, s1, marks.autorunner)
+    _turn_at(am, "p2", marks.seq)
+    sends = _sends(am, s1, marks.autorunner)
+    assert len(sends) == 2 and sends[1] >= back_at + SETTLE_S - EARLY_S, _why(am, s1, marks)
+    assert am.window.queue.open(s1.title).mode() == "Auto"
 
 
 @pytest.mark.p0
 @pytest.mark.flow("PQR-15")
+@pytest.mark.needs_fix("PQR-K13")
 @pytest.mark.slow
-def test_a_turn_cut_off_by_a_crash_pauses_the_runner_and_holds_the_queue(am, s1):
-    """PQR-15 E1: the app's GUI is killed (a crash: no close flush) while a queued turn runs and another prompt waits.
-    The restart reads the cut-off turn as error and stop-on-error pauses the runner, exactly as after a quit: the
-    waiting prompt is not sent after the turn — the user decides.
+def test_a_turn_cut_off_by_a_crash_holds_the_queue_until_it_went_on(am, s1):
+    """PQR-15 E1 (PQR-K13's fix, `needs_fix`): the app's GUI is killed (a crash: no close flush) while a queued turn runs and
+    another prompt waits. The restart reads the cut-off turn as error and stop-on-error pauses the runner, exactly as
+    after a quit — until the turn goes on, which gives Auto back: the waiting prompt goes a settle window after it.
 
     Args:
         am: The app.
@@ -2592,8 +2627,11 @@ def test_a_turn_cut_off_by_a_crash_pauses_the_runner_and_holds_the_queue(am, s1)
     am.mock.release("g1")
     am.start()
     am.profile.autorunner.wait(rf"\[stop-on-error\] paused {s1.id}", since=marks.autorunner, timeout_s=STATE_WAIT_S)
-    _assert_no_turn(am, "c2 [[", marks.seq, HOLD_CHECK_S, "the turn was cut off by the crash")
-    assert am.window.queue.open(s1.title).mode() == "Paused"
+    back_at = _runner_back_at(am, s1, marks.autorunner)
+    _turn_at(am, "c2 [[", marks.seq)
+    sends = _sends(am, s1, marks.autorunner)
+    assert len(sends) == 2 and sends[1] >= back_at + SETTLE_S - EARLY_S, _why(am, s1, marks)
+    assert am.window.queue.open(s1.title).mode() == "Auto"
 
 
 @pytest.mark.p0
@@ -2603,8 +2641,8 @@ def test_a_prompt_sent_just_before_a_quit_is_never_sent_again(am, s1):
     """PQR-15 E2 (Rule #4): the app quits right after the runner decided to send a prompt — the prompt is Sent, its
     echo maybe not yet seen. After the reopen it is history (SENT), never queued again and never typed again, and the
     queue is not stuck behind it: a prompt queued after the reopen goes (no false "awaiting injection pickup"). If the
-    quit cut the prompt's own turn, the reopen reads it as a cut-off turn and stop-on-error pauses the runner; the
-    test then re-arms it, as the user would.
+    quit cut the prompt's own turn, the reopen reads it as a cut-off turn and stop-on-error pauses the runner until that
+    turn went on; on a build without PQR-K13's fix it stays Paused, and the test re-arms it, as the user had to.
 
     Args:
         am: The app.

@@ -607,6 +607,12 @@ namespace Agentmaster
         // known): a replayed OLD identical line (ts before the prompt's send) never vouches for a
         // NEW send, while a late-READ fresh line still consumes (deliberately no recency window —
         // the line's own time is the staleness filter, not our read time). Thread-safe.
+        //
+        // Agentmaster (DELIVERY.md §22): a line that matches no Sent row's words gets a second look (PromptBehindMessage,
+        // DraftCarry.h): it can be the delivery of a prompt that claude rewrote, or of one a verdict has already marked
+        // Failed. That prompt is then Sent and echoed, its row takes the message as claude got it, the runner takes back
+        // the mode the verdict took, and this notifies. ⚠ Never pass protocol traffic (a teammate's report, a task
+        // notification): a prompt that was nothing but a paste label would be credited with it.
         void NoteExternalPrompt(const std::wstring& id, const std::wstring& text, int64_t observedUnixMs = 0);
 
         // Agentmaster (the INTERRUPT HOLD — DELIVERY.md §14): the SessionScanner sighted the user's
@@ -756,10 +762,14 @@ namespace Agentmaster
         //   promptId        — the prompt whose bytes just reached the ConPTY ("" is a no-op).
         //   committedRender — the verified read-back of a collapsed fill (the box text, e.g.
         //                     "[Pasted text #3 +31 lines]"); "" for an exact commit and every unverified path.
-        //   throws          — std::bad_alloc when the render's copy cannot be allocated (the stamp is then
-        //                     already written; the render keeps its previous value); std::system_error
-        //                     from the registry mutex's lock.
-        void MarkPromptInjected(const std::wstring& id, const std::wstring& promptId, const std::wstring& committedRender = {});
+        //   commitVerified  — DELIVERY.md §22 (QueuedPrompt::commitVerified): the box was read back as holding
+        //                     exactly this prompt right before the Enter, so a message claude reports next is this
+        //                     prompt even with other words. ⚠ Pass true from the verified send only: after a blind
+        //                     paste + Enter it would credit the prompt with a message that was the user's draft.
+        //   throws          — std::bad_alloc when the render's copy cannot be allocated (the stamp and the
+        //                     verified mark are then already written; the render keeps its previous value);
+        //                     std::system_error from the registry mutex's lock.
+        void MarkPromptInjected(const std::wstring& id, const std::wstring& promptId, const std::wstring& committedRender = {}, bool commitVerified = false);
 
         // Return a Sent prompt to Pending — the shared body of the Rule-#4 rollback every send path
         // already performed inline, now also reachable from the hosting window when an accepted

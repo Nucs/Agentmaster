@@ -186,8 +186,10 @@ box — for real (it does not come back after the next send). Shift+click keeps 
 - **E1 Mid-turn** (Running) → the clear does not interrupt the turn (no Esc used).
 - **E2 Question guard** → the mail-queued prompt passes it (PQR-08 phase 4).
 - **E3 A multi-row draft** → cleared down to one empty row (no blank lines left).
-- **E4 A draft with a paste placeholder** → queued as rendered today (the open follow-up: expanding at queue
-  time); expect Claude to receive the label text — document the result.
+- **E4 A draft with a paste placeholder** (a line typed, then four lines pasted) → queued with the pasted text in the
+  label's place; sent, it is one message with those words. Nobody has the text any more (restart the app between the
+  paste and the click) → "Queue it without the paste?": Cancel leaves the draft in the box and queues nothing; Queue it
+  anyway queues the label. (PQR-K14's fix, PENDING_INPUT.md §8f, NOT BUILT; before, the label was queued without a word.)
 - **E5 Codex tab** → no mail button.
 
 ---

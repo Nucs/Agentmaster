@@ -23,8 +23,9 @@ command (`/model x`, `/add-dir`) no longer fails the queue.
  typed in the terminal ─────────────────────────────────────────────────────────────────► history (SENT, "typed")
 
  a session's runner        Auto ◄──toggle──► Paused        Auto ──Esc──► "Paused → Auto on your next message" ──your message──► Auto
-                            │                                  │
-                            └── stopOnError / lost-send / give-up / merge verdict ──► Paused (sticky)
+                            │
+                            ├── stopOnError ──► "Paused → Auto once the session works again" ──a turn runs again──► Auto   (PQR-K13)
+                            └── lost-send / give-up / merge verdict ──► "Paused, a prompt did not reach Claude" ──toggle──► Auto
 
  the app                   Pause all (one process-wide state; every window, every badge) ◄──► Resume (re-asks every held queue)
 ```
@@ -333,8 +334,10 @@ until the user's own next message, which then resumes the previous mode.
   no resume.
 - **E6 Type-ahead before Esc** (accepted gap) → that prompt cannot resume the hold; the next real message
   or the toggle does.
-- **E7 A backstop pause wins.** While held, the next turn ends in an API error → stop-on-error turns the
-  hold into a sticky Paused; the following message does NOT resume Auto.
+- **E7 An error after the resume.** The user's next message resumes Auto and its turn ends in an API error →
+  stop-on-error pauses the runner for the error (`Paused → Auto once the session works again`); the message after it
+  gets a turn running, which gives Auto back, and p2 goes after that turn. (PQR-K13's fix, NOT BUILT; before, that pause
+  was for good.) An error while the hold still stands changes nothing: the hold waits for the user's message.
 - **E8 An old marker.** A resumed session whose transcript ends on an interrupt older than 60 s → no hold.
 - **E9 Restart while held** → the hold is part of the session's persisted mode (since 2026-10-26, PQR-K8's fix,
   NOT BUILT): the reopened session still reads `Paused → Auto on your next message`, nothing goes by itself, and the
@@ -436,15 +439,18 @@ by itself once the tab starts.
 > **Since** 0.7.7 · **P0** · **Needs** mock (`error`), cog switches · **Spec** DELIVERY.md §12, CLAUDE.md *Enter-retry*, *lost-send*
 
 **Promise.** When a turn fails or a send cannot be proven, the runner stops that session's queue and says
-why — it never re-sends blindly and never sends into a broken session.
+why — it never re-sends blindly and never sends into a broken session. After a failed turn it goes on by itself once
+the session works again; after an unproven send it waits for the user.
 
 **Phases**
 1. **Stop on error.** *Do:* queue `bad [[mock error 400 invalid_request_error "prompt is too long: 1 > 0"]]`
    and `after [[mock reply "a"]]`. *Expect:* the session reads Error (crimson dot, board Error column, the
-   card shows the message); the runner goes Paused; `after` stays Pending. *Check:* [LOG]
-   `[stop-on-error] <sid8>`; [TR] `isApiErrorMessage: true`.
-2. **Recover.** *Do:* re-arm Auto; type `retry [[mock reply "ok"]]` in the terminal. *Expect:* the
-   session leaves Error (Running → Waiting); then `after` goes after the settle.
+   card shows the message); the runner is paused (the badge `Paused → Auto`, the toggle `Paused → Auto once the session
+   works again`); `after` stays Pending. *Check:* [LOG] `[stop-on-error] paused <id>`; [TR] `isApiErrorMessage: true`.
+2. **Recover.** *Do:* type `retry [[mock reply "ok"]]` in the terminal. *Expect:* the session leaves Error
+   (Running → Waiting) and the runner is on Auto again without a click; then `after` goes after the settle.
+   *Check:* [LOG] `[stop-on-error] resumed <id> (Off -> Full: the session is out of Error)`. (PQR-K13's fix, NOT BUILT;
+   before, the runner stayed Paused until the user re-armed it.)
 3. **stopOnError OFF.** *Do:* cog → Prompt Queue Runner → stop on error off; new session; repeat 1.
    *Expect:* Error, but the mode stays Auto; `after` waits for the session to leave Error, then goes.
 
@@ -453,13 +459,15 @@ why — it never re-sends blindly and never sends into a broken session.
 - **E2 A cut stream** (`say "half"; drop`) → Error "Connection lost mid-response" → paused (and see
   06-interrupted-work INT-01 for the rewind on Restart).
 - **E3 Eaten Enter** → `[enter-retry] <sid8> press k/3` until the turn starts; after 3 presses with no
-  start → `[enter-retry-giveup]`, the prompt `Failed`, the runner Paused. Never a press into a foreign
+  start → `[enter-retry-giveup]`, the prompt `Failed`, the runner Paused (6 s after the last press while the box still
+  holds the prompt, 20 s after it once the box does not: its report may be slow, DELIVERY.md §22). Never a press into a foreign
   draft or an open menu. ⚠ Hard to provoke on purpose: the dormant gate (PQR-10) and the settle hold keep
   a send away from a claude that is still starting, which is how the Enter used to be eaten. Provoke it
   with a test-only hold of the TUI's input (not built), or keep it to the m5 coverage of `DecideEnterRetry`
   and assert only "never a double message" here.
-- **E4 Lost send** (a Sent prompt with no echo, at rest 15 s, injected) → `Failed` + Paused,
-  `[lost-send]` in both logs; never resent automatically.
+- **E4 Lost send** (a Sent prompt with no echo, at rest 15 s, injected) → `Failed` + Paused
+  (`Paused, a prompt did not reach Claude`), `[lost-send]` in both logs; never resent automatically. When its message is
+  reported after all, the verdict is taken back: Sent again, Auto again, `[delivery-confirmed]` (PQR-K14's fix).
 - **E5 Reclaim** (Sent but never injected, gate expired) → back to Pending (`[send-reclaim]`), mode
   untouched, retried.
 
@@ -563,10 +571,11 @@ cut off is never followed blindly.
    2026-10-24: the restored launch re-stamped the cog's default, so a queue left Paused came back Auto and both
    prompts went once the tab had started and settled — PQR-K8.)
 3. **Mid-turn quit.** *Do:* Auto session with `p1 [[mock hold g1; …]]` running and `p2` queued; quit.
-   *Expect after reopen:* the session reads **Error** (a cut-off turn), the runner is Paused
+   *Expect after reopen:* the session reads **Error** (a cut-off turn), the runner is paused
    (stop-on-error); p2 not sent. If the session was the focused tab or woken by the restore wake, its
-   claude continues the turn (`CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1`) → Running → Waiting; the runner
-   stays Paused until re-armed.
+   claude continues the turn (`CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1`) → Running → Waiting; the runner is on
+   Auto again once it runs, and p2 goes after the settle. (PQR-K13's fix, NOT BUILT; before, it stayed Paused until
+   re-armed.)
 
 **Edge cases**
 - **E1 A crash** (kill the GUI process only) instead of a quit → same as phase 3.
@@ -650,7 +659,7 @@ run on the default"): a window's reopen and the Sessions page's Resume here brou
 and its queue went by itself once the tab had started and settled. An interrupt hold (Esc's "Paused → Auto on your
 next message") was transient and voided the same way. With the cog's default on Auto, a restart also undid every
 automatic pause — stop-on-error, the Enter-retry give-up, the lost-send verdict; such a pause now survives a
-restart too, until the user re-arms the session.
+restart too: an error's until the session works again (PQR-K13), the others until the user re-arms the session.
 
 **The fix.** The restored branch keeps the record's mode (`TerminalPage.AgentSessions.cpp`); the interrupt hold is
 persisted with it (`interruptHeldMode` + `interruptHeldUnixMs` beside `mode: Off`, written only while a hold is
@@ -738,6 +747,37 @@ started after 3 Enter retries; marked Failed, autorunner paused)` — and only t
 the command (its echo is in the transcript), but the prompt is already Failed and is never matched to the echo; the
 runner stays Paused. Claude Code most likely spends those Enters on its path completion (not pinned). A folder INSIDE
 the session's folder is added at once, no dialog, and its echo counts the delivery (run `pqr5`).
+
+### PQR-K13 · An error pauses the runner for good — **fixed in code 2026-12-25** (NOT BUILT)
+
+> **P0** · Reported by the owner on 2026-12-25: "autorunner sometimes just goes to paused" · tests (`needs_fix`):
+> `test_prompt_queue_runner.py::test_an_api_error_pauses_the_runner_until_the_session_works_again`,
+> `…::test_an_api_error_after_the_resume_holds_the_runner_until_the_session_works_again`,
+> `…::test_a_turn_cut_off_by_a_quit_holds_the_queue_until_it_went_on`,
+> `…::test_a_turn_cut_off_by_a_crash_holds_the_queue_until_it_went_on`
+
+*Do:* queue two prompts, let the first one's turn fail (or quit the app during it), then get the session working again.
+*Correct:* the queue waits while the session reads Error, and goes on by itself after it. *Was:* stop-on-error's pause had no end
+but the user's click. An app restart cuts every running turn off, such a tab reads Error for about 20 s until its turn goes
+on, and the runner stayed Paused behind it: 185 such pauses in 70 days on the owner's install, 21 of the 24 paused runners among
+its 44 active sessions. This was the documented rule ("the user decides"), and these tests proved it.
+
+**The fix** (DELIVERY.md §22): the pause ends when the session is out of Error with its claude running, whoever healed it
+(`ErrorHoldEnds`, `Scheduler::OnObserved`); the badge and the toggle say so meanwhile; the pause and its reason are saved with
+the mode.
+
+### PQR-K14 · A draft queued from a tab loses its long paste, and its delivery is judged lost — **fixed in code 2026-12-25** (NOT BUILT)
+
+> **P0** · Reported by the owner on 2026-12-25 ("i lost a message"); known since the paste journal as an open follow-up
+> (PENDING_INPUT.md §8e) · no e2e test yet: the unit tests `TestQueuedDraftText` and `TestPromptBehindMessage`; the flow is DRF-05 E4
+
+*Do:* type a line, paste four lines, click the badge's mail button. *Correct:* the queue holds the pasted text, and the runner
+sends it as one message. *Was:* the queue held the label (`[Pasted text #4 +8 lines]`) and the box was cleared. Sent while Claude
+Code still knew the paste, the message arrived whole but with other words than were sent, so it was recorded as typed by the
+user, and the prompt was judged lost: Failed, the runner Paused. Sent later, Claude saw only the label.
+
+**The fix:** the queue gets the text out of the session's paste journal, and the user is asked when nobody has it
+(PENDING_INPUT.md §8f); a delivered prompt is recognized in a message Claude Code rewrote, or reported late (DELIVERY.md §22).
 
 ## Reclassified: accepted behavior (not defects)
 

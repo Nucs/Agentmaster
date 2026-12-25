@@ -102,7 +102,8 @@ namespace Agentmaster
         std::wstring effort; // its effort level; "" = the default
         uint32_t queued{ 0 }; // prompts waiting in its Prompt Queue (Pending)
         // Its Prompt Queue Runner (SessionRunnerWord): "auto", "paused", "held" (paused by an interrupt until the user's
-        // next message), each with " (Pause all on)" while the global pause holds every session.
+        // next message, or by an error until the session works again), each with " (Pause all on)" while the global pause
+        // holds every session.
         std::wstring runner;
         bool unread{ false }; // it finished or asked something the user has not looked at yet (SessionLooksUnread)
         bool draft{ false }; // an unsent draft sits in its input box

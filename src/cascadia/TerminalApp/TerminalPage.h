@@ -2001,6 +2001,7 @@ namespace winrt::TerminalApp::implementation
         // dialog closes, and in its catch, or the notice could never show again for the window's life.
         bool _presetLaunchErrorShowing{ false };
         bool _addPresetsHelpShowing{ false }; // Agentmaster (PRESETS): the "Add presets" dialog is up — a second click while it shows opens nothing (_PromptAddPresets)
+        bool _queueWithoutPasteAsking{ false }; // Agentmaster (PENDING_INPUT.md §8f): the "Queue it without the paste?" question is up — a second click asks nothing more (_AskQueueWithoutPaste)
         // Agentmaster (MESSAGING.md §21.23): true while _RemoteLaunch runs the launch seams for a request from the phone. A
         // refusal those seams would show as a MODAL on the PC — no native claude.exe (_PromptClaudeMissing), a preset that
         // cannot start (_PromptPresetLaunchError) — and the silent refusals of _LaunchClaudeSession are recorded in
@@ -3174,6 +3175,15 @@ namespace winrt::TerminalApp::implementation
         // _addPresetsHelpShowing (re-armed when the dialog closes, and in the catch). Never throws: the body is
         // contained, since an escape from a fire_and_forget would terminate the app.
         winrt::fire_and_forget _PromptAddPresets();
+        // Agentmaster (PENDING_INPUT.md §8f): the mail button's question before it queues a draft that holds a paste label
+        // with no text behind it: "Queue it without the paste?" [Queue it anyway] [Cancel], Cancel the default. ⚠ Without the
+        // question such a message went into the queue as its label and out of the input box, and the user's text was gone.
+        //   sessionId   — whose draft it is (the [nav] line).
+        //   placeholder — the label, as the input box shows it.
+        //   queueAnyway — run on the UI thread when the user says so; any other answer runs nothing, and neither does a
+        //                 question that another dialog of the app replaced (the presenter then answers None).
+        // UI thread. One question at a time per window (_queueWithoutPasteAsking). Never throws: the body is contained.
+        winrt::fire_and_forget _AskQueueWithoutPaste(std::wstring sessionId, std::wstring placeholder, std::function<void()> queueAnyway);
         void _RebuildTagEditorList(); // re-list the GLOBAL tag universe (CollectGlobalTags over sessions ∪ the tags.json registry — max session activity desc, 0-carrier known tags last) with this session's on/off state per row, a right-aligned ✕ delete on 0-carrier rows, + the "K of N tags" footer. Since 2026-10-10: one cached store scan + one lean registry read; while the store is COLD it shows "Loading tags…" instead and the read runs on a pool thread (_WarmTagStoreThenRefresh) — it never opens the store's files on the UI thread
         void _CommitTagEditorAdd(); // the "+" button / Enter: normalize the typed name; an existing tag just applies to this session, a NEW name is cap-gated (AppSettings::maxTags) + takes the picker's color (an explicit pick also recolors an existing tag); re-randomizes the pick after a successful add
         void _UpdateTagEditorAddState(); // TextChanged: show the "+" only when the box holds a usable name; disable + hint when a NEW name would exceed the cap

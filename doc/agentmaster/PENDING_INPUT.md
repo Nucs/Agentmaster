@@ -1,5 +1,9 @@
 # Pending-input monitor — detect an UNSENT draft in a Claude tab's input box
 
+> **2026-12-25 — a draft is queued with its pastes' TEXT (§8f, NOT BUILT yet).** The mail button and the Agent Manager's compose box
+> queued a long paste as the label the box shows, `[Pasted text #4 +8 lines]`. The label means nothing outside that box, so the
+> message was lost.
+>
 > **2026-09-26 — Claude Code's FULLSCREEN renderer (§12).** With `CLAUDE_CODE_NO_FLICKER=1` (or
 > `/tui fullscreen`), Claude Code 2.1.282 draws its whole UI, input box included, in the terminal's
 > ALTERNATE screen buffer. A 2026-09-18 guard (`132e19b5d`) answered "no box" for any alt-buffer screen
@@ -926,6 +930,8 @@ normally answers here: the overlay sits inside the session's own pane, so its wi
 (`Pending` / `OnTurnComplete`, the 56-char flattened label) onto `s.queue`, byte-for-byte what
 `AgentManagerContent::_OnAddPrompt` builds, so the scheduler cannot tell them apart.
 
+**A long paste goes with its text**, not as the label the box shows: §8f.
+
 **Shown for Claude only** (no `❯` box on Codex ⇒ never a draft), with a kind backstop in the handler —
 **in every build since 2026-10-09**. Before, it was also gated on `Profiles::IsDevOrDebugPackage()`:
 the Prompt Queue Runner was a dev-or-debug feature, and in an ordinary release the button would have
@@ -1055,7 +1061,7 @@ placeholder(s) from the paste-cache chars=A->B` · `paste placeholder(s) NOT exp
 match) - copied as rendered` · `paste expansion threw (see the [exc] line) - copied as rendered` ·
 `superseded by a newer copy …` · `the window closed before the paste expansion finished (nothing copied)`.
 
-**Not fixed here — the SEND side of the same label** (see Follow-ups): a queued placeholder is also what
+**Not fixed here — the SEND side of the same label** (fixed since, on 2026-12-25: §8f): a queued placeholder is also what
 the Prompt Queue Runner DELIVERS. In the release log all five placeholder-only mail-queued prompts were
 delivered as the bare 25–26-char label (`[delivered] … verified=exact`), with two outcomes, both wrong:
 - **four** — claude expanded the label through its still-bound paste (the MOVE-clear's discard leaves the
@@ -1064,6 +1070,43 @@ delivered as the bare 25–26-char label (`[delivered] … verified=exact`), wit
   three times into an empty box and marked it **`Failed` — and PAUSED the session's autorunner**;
 - **one** (`d373b992`, the Ctrl+S-stash-era clear, which carried the binding away) — `[ups] chars=26 ->
   echo consumed`: the model received the **literal label**, and the pasted content was silently lost.
+
+### 8f. A draft is queued with its pastes' TEXT (2026-12-25, NOT BUILT yet)
+
+**The report.** "…and i lost a message". A session's queue held `Kindly complete⏎[Pasted text #4 +8 lines]`, moved there with the mail
+button, and nobody could say any more what the label had stood for (DELIVERY.md §22). It is the defect §8e left open. All nine labels
+ever sent from a queue on this PC ended badly: one reached the model as the bare label, and eight arrived whole but were judged lost,
+which paused the runner.
+
+**The rule** (`DraftTextForQueue`, DraftCarry.h, pure). At the click every label is replaced by the text behind it.
+
+- **Only the session's own paste journal answers** (§2c). The paste-cache tier matches a file by its line count. That is good enough for
+  a copy the user looks at, and never for a message that is sent.
+- **All or nothing.** One label without its text leaves the whole draft as it was.
+- **An unresolved label inside a line counts as missing too.** A copy keeps such a label as a quote (§8e). Here a question too many costs
+  a click, and a paste taken for a quote loses the user's words without a sign.
+- A draft without a label is queued exactly as before.
+
+**When nobody has the text** (it was dragged in, it is older than the journal keeps, or the app was restarted since), the user is asked
+before anything happens: *"Queue it without the paste?"*, [Queue it anyway] [Cancel]. Cancel is the default, and the draft stays in the box.
+
+**The two places:**
+
+- **The badge's mail button** (§8d). `_QueueCurrentPrompt` resolves the draft before the box is cleared, because an empty box prunes the
+  journal; `_QueueDraftText` queues it. The badge cannot show a dialog, so the window asks (`TerminalPage::_AskQueueWithoutPaste`).
+- **The compose box** (§8a). It goes on showing the label, as the tab does, so that a later pull can still be compared with it (§8b). The
+  journal is copied at the pull (`_promptPrefillPastes`): the user may send or clear the tab's box before they press Add to queue.
+  `_ComposedPrompt` puts the text in, for Add to queue and for Send now. Those pastes answer only the pulled draft's own labels
+  (`PlaceholdersComeFrom`): an older prompt recalled with Up has labels of another box. **Send now** asks in any case, so a missing paste is
+  said in that question instead of a second one.
+
+**Not covered:** a prompt that was queued before this build keeps its label, and so does a queue template saved from one.
+
+**Logs:** `[pending] <sid8> queue current prompt: live chars=N (1 paste label(s) replaced by their text)`, or `… not queued yet - [Pasted
+text #4 +8 lines] has no copy in the paste journal (asking the user)`; then `[nav] queue-without-paste <sid8> … -> queued anyway |
+cancelled (the draft stays in the box)`.
+
+**Tests:** `TestQueuedDraftText` (tests_summary_anchor.cpp; written, not run yet).
 
 ## 9. The DRAFT SWAP — sending a prompt without eating your unsent draft (built)
 
@@ -1316,8 +1359,7 @@ delivery + pump are WinRT (verified live on the next deploy).
   persist the journal beside the §5 memory (so a restore after an app restart resolves fresh pastes too);
   make the §2b `paste-refs` annotation journal-aware (the board tip still says `unresolved` for a paste the
   journal can expand); let the §10 re-fill use the PIECEWISE fill (restored multi-line drafts would come back
-  inline instead of collapsed); the SEND side of §8e (expand a queued placeholder at queue time) can now use
-  the journal.
+  inline instead of collapsed). ~~The SEND side of §8e~~ — built as §8f, on the journal.
 
 - **Off-switch**: an `AppSettings` flag to disable the pulse (like `showTabOverlay`); v1 is always-on.
 - ~~**Placeholder/dim filtering**~~ — **built as §2d** (the cells' faint attribute: a suggestion in the empty
@@ -1332,18 +1374,10 @@ delivery + pump are WinRT (verified live on the next deploy).
   `lastHumanInputUnixMs` gate has none.)
 - ~~**Expand pastes on copy**~~ — **built as §8e** (`CopyPromptTextExpandingPastes`: the Prompt Queue row
   Copy + every Copy Current Prompt; off-thread, all-or-refuse, as rendered on refusal).
-- **Expand pastes at QUEUE time — the SEND side of §8e.** The overlay MAIL button (§8d) and the compose
-  envelope (§8a → `_OnAddPrompt`) still store the RENDERED draft, so a queued `[Pasted text #N +M lines]`
-  is what the Prompt Queue Runner delivers — measured: 4/5 such sends ended `Failed` + the autorunner PAUSED
-  (claude expanded the label via a still-bound paste, so the echo never matched), and 1/5 reached the model
-  as the literal label (content lost) — §8e *Not fixed here*. The shape: queue as today (the click, the
-  label and the MOVE-clear ordering stay synchronous), then expand off-thread with the same
-  `ExpandPendingDraftPastes` and swap the row's `text` in place — by prompt id, only while it is still
-  `Pending` and still holds the exact rendered text (never under an in-flight delivery). An expanded text
-  is submit-faithful (claude re-collapses the large paste and re-binds it — the §10 property; the delivery
-  verify is already collapse-tolerant, R4), so the echo then matches and the row goes `Sent` normally. A
-  refusal keeps the label; there, the honest option is a visible warning on the row rather than a send
-  that loses the content.
+- ~~**Expand pastes at QUEUE time — the SEND side of §8e**~~ — **built as §8f** (2026-12-25). It differs from the shape
+  sketched here: the journal alone answers, never the paste cache, so it runs at the click with no file read and no
+  second write to the row; and where nobody has the text the user is asked before the draft leaves the box, instead
+  of a warning on a row that has lost it already.
 - **Wire the §8c store's READ side** — the accessors (`GetStoredSessionDraft` / `GetStoredSessionDraftAt`)
   are built + tested but unread, deliberately: for a registry-known session the registry is
   authoritative, so a fallback there could only surface a stale draft (§8c *Precedence*). The sound

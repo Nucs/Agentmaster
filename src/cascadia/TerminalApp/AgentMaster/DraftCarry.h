@@ -389,6 +389,10 @@ namespace Agentmaster
         // not consulted) -- the impure adapter's cue to read the cache and resolve once more.
         bool cacheMightHelp{ false };
         std::wstring refusal; // why complete == false ("" when complete)
+        // The placeholder the refusal is about, as claude shows it ("[Pasted text #4 +8 lines]", "[Image #1]");
+        // "" when complete. For a message to the user, who sees exactly this label in the input box: `refusal`
+        // is worded for the log.
+        std::wstring refusedPlaceholder;
     };
 
     namespace draft_carry_detail
@@ -507,6 +511,7 @@ namespace Agentmaster
             if (ph.kind == DraftPlaceholderKind::Image || ph.kind == DraftPlaceholderKind::Audio)
             {
                 plan.refusal = L"the draft holds an image/audio attachment ([Image #" + std::to_wstring(ph.index) + L"]-style) that cannot be re-attached";
+                plan.refusedPlaceholder = CanonicalDraftPlaceholderText(draft, ph);
                 return plan;
             }
         }
@@ -517,6 +522,7 @@ namespace Agentmaster
                 if (phs[i].index == phs[j].index)
                 {
                     plan.refusal = L"two placeholders share paste id #" + std::to_wstring(phs[i].index) + L" (one is typed text quoting the other) - cannot tell which is the real paste";
+                    plan.refusedPlaceholder = CanonicalDraftPlaceholderText(draft, phs[i]);
                     return plan;
                 }
             }
@@ -650,6 +656,7 @@ namespace Agentmaster
             plan.refusal = L"placeholder " + what + std::to_wstring(ph.index) + (ph.lines >= 0 ? (L" +" + std::to_wstring(ph.lines) + L" lines") : std::wstring{}) +
                            (ph.kind == DraftPlaceholderKind::TruncatedText ? L"...]" : L"]") +
                            L" matches no paste in this session's journal" + (cacheFiles.empty() ? L"" : L" or Claude's paste-cache");
+            plan.refusedPlaceholder = CanonicalDraftPlaceholderText(draft, ph);
             // Only a placeholder tier 2 COULD answer makes a cache read worthwhile: a truncated one (anchors),
             // or a whole-line collapsed one with a count. A mid-line or bare-form placeholder would be refused
             // again after reading up to 64 MiB of cache for nothing.
@@ -1075,5 +1082,228 @@ namespace Agentmaster
             return DraftFillCheck{ DraftFillVerdict::Foreign, landed }; // box content beyond the (prefix of the) plan
         }
         return DraftFillCheck{ DraftFillVerdict::Verified, planned };
+    }
+
+    // ---- A draft that is QUEUED, and the message a queued prompt comes back as (DELIVERY.md section 22) --------
+    //
+    // The prompt queue outlives the input box a draft was typed in, and a placeholder means something only in
+    // that box: claude resolves "[Pasted text #4 +8 lines]" against the pastes its own process holds in memory.
+    // A draft queued as the box shows it is a message with a hole in it. Sent after that claude has gone, it asks
+    // Claude about a label; sent while claude still knows the paste, it comes back as other words than were sent,
+    // so nobody recognizes the delivery. Both halves of the answer are here: a draft becomes its real text BEFORE
+    // it is queued (DraftTextForQueue), and a delivered prompt is recognized in what claude made of it
+    // (PromptBehindMessage).
+
+    // A draft as the queue should store it.
+    struct QueuedDraftText
+    {
+        std::wstring text; // what to queue: every placeholder replaced by its paste, or the draft exactly as given
+        int expanded{ 0 }; // how many placeholders were replaced
+        // The first placeholder whose content nobody has any more ("" = none), as claude shows it. `text` is then the
+        // unchanged draft and STILL HOLDS it: ask the user before queueing, because Claude would get only the label.
+        std::wstring missing;
+    };
+
+    // The text to queue for a draft read out of a session's input box. Only the session's own PASTE JOURNAL may answer:
+    // the paste-cache tier matches a file by its line count, a guess that is good enough for a copy the user looks at and
+    // never for a message that is sent. A placeholder the journal does not know is never taken for typed text quoting one,
+    // whatever its place in the line: a quote queued after one question costs a click, a paste taken for a quote loses the
+    // user's words without a sign.
+    //   draft   -- the draft as the box shows it, or a text the user composed from one (any line endings).
+    //   journal -- the session's paste journal, oldest first (SessionRegistry::PasteJournal), read while the draft still
+    //              stood in the box: the journal is pruned as soon as the box is seen empty.
+    //   returns -- the text, and what could not be resolved. A draft without a placeholder comes back unchanged, line
+    //              endings included; an expanded one has every line break as LF.
+    //   throws  -- std::bad_alloc on allocation failure only.
+    inline QueuedDraftText DraftTextForQueue(std::wstring_view draft, const std::vector<PasteJournalEntry>& journal)
+    {
+        QueuedDraftText out;
+        // Folded first: the grammar and the resolver work on LF, the Agent Manager's compose box stores a line break as CR,
+        // and a placeholder the terminal wrapped has one INSIDE it -- unfolded, that one would pass for typed text.
+        const std::wstring folded = FoldCrToLf(draft);
+        if (!FindDraftPlaceholders(folded).empty())
+        {
+            const auto plan = ResolveDraftCarry(folded, journal, {}, /*unresolvedMidLineIsLiteral*/ false);
+            if (plan.complete)
+            {
+                out.text = DraftCarryExpandedText(plan);
+                out.expanded = plan.fromJournal;
+                return out;
+            }
+            out.missing = plan.refusedPlaceholder;
+        }
+        out.text.assign(draft);
+        return out;
+    }
+
+    // Does every placeholder of `text` stand in `source` too (the same kind, paste number and line count)? For a text the
+    // user went on composing after it was pulled out of a tab: only while its placeholders are the pulled draft's own may
+    // that draft's pastes answer them. An older prompt recalled into the same box brings placeholders of another box, and
+    // a paste of the same length would be put in their place.
+    //   text    -- the composed text (any line endings).
+    //   source  -- the draft as it was pulled.
+    //   returns -- true when none of them is foreign; true for a text without any.
+    //   throws  -- std::bad_alloc on allocation failure only.
+    inline bool PlaceholdersComeFrom(std::wstring_view text, std::wstring_view source)
+    {
+        const auto wanted = FindDraftPlaceholders(FoldCrToLf(text));
+        if (wanted.empty())
+        {
+            return true;
+        }
+        const auto known = FindDraftPlaceholders(FoldCrToLf(source));
+        return std::all_of(wanted.begin(), wanted.end(), [&known](const DraftPlaceholder& w) {
+            return std::any_of(known.begin(), known.end(), [&w](const DraftPlaceholder& k) {
+                return k.kind == w.kind && k.index == w.index && k.lines == w.lines;
+            });
+        });
+    }
+
+    // The question a surface asks before it queues a draft whose paste nobody has any more (QueuedDraftText::missing).
+    // One wording for the tab badge's mail button and the Agent Manager's compose box. The safe answer is the default
+    // one: nothing is queued and the draft stays where it is.
+    inline constexpr const wchar_t* kQueueWithoutPasteTitle = L"Queue it without the paste?";
+    inline constexpr const wchar_t* kQueueWithoutPasteButton = L"Queue it anyway";
+
+    // That question's text.
+    //   placeholder -- the label the message holds (QueuedDraftText::missing), as the user sees it in the input box.
+    //   returns     -- what would be lost, the two ways to keep it, and when "anyway" is right.
+    //   throws      -- std::bad_alloc on allocation failure only.
+    inline std::wstring QueueWithoutPasteText(const std::wstring& placeholder)
+    {
+        return L"This message holds " + placeholder +
+               L", and Agentmaster has no copy of what was pasted there. The queue would keep only that label, so Claude would never see what is behind it.\n\n"
+               L"To keep it, send the message yourself with Enter in the tab, or paste the text in again and queue that. "
+               L"If you only wrote about the label, queue it anyway.";
+    }
+
+    // Could `messageText` be the queued prompt `promptText` after claude rewrote it on the way in? The loose half of the
+    // delivery evidence, for a message that came right after a VERIFIED commit only (PromptBehindMessage asks it nowhere
+    // else): the box then held nothing but that prompt, so the question is no more than "is there any sign that this is
+    // some other message?". Compared without line breaks, spaces, invisible characters and claude's paste tags.
+    //   * A prompt with placeholders: the words around them stand in the message, in their order (claude put the pastes
+    //     in their places). A prompt that is nothing but a placeholder has no words to compare: yes.
+    //   * Any other prompt: the message holds all of it (something was put around it), or still has at least half of it at
+    //     its two ends (something inside it was changed). A prompt under kMergeDetectMinChars never matches here: claude
+    //     has no reason to rewrite a short one, and "ok" stands in half of what people type.
+    //   messageText -- the message as claude reported it (hook or transcript).
+    //   promptText  -- the delivered prompt as it was queued.
+    //   returns     -- true when nothing speaks against it.
+    //   throws      -- std::bad_alloc on allocation failure only.
+    inline bool MessageCouldBePrompt(std::wstring_view messageText, std::wstring_view promptText)
+    {
+        using draft_carry_detail::CompareKey;
+        const std::wstring message = CompareKey(messageText);
+        if (message.empty())
+        {
+            return false;
+        }
+        const auto placeholders = FindDraftPlaceholders(promptText);
+        if (!placeholders.empty())
+        {
+            size_t at = 0; // where the search for the next words starts in the message
+            const auto wordsFollow = [&](std::wstring_view words) {
+                const std::wstring key = CompareKey(words);
+                const size_t hit = key.empty() ? at : message.find(key, at);
+                if (hit == std::wstring::npos)
+                {
+                    return false;
+                }
+                at = hit + key.size();
+                return true;
+            };
+            size_t from = 0;
+            for (const auto& ph : placeholders)
+            {
+                if (!wordsFollow(promptText.substr(from, ph.begin - from)))
+                {
+                    return false;
+                }
+                from = ph.end;
+            }
+            return wordsFollow(promptText.substr(from));
+        }
+        const std::wstring prompt = CompareKey(promptText);
+        if (prompt.size() < kMergeDetectMinChars)
+        {
+            return false;
+        }
+        if (message.find(prompt) != std::wstring::npos)
+        {
+            return true;
+        }
+        const size_t both = (std::min)(prompt.size(), message.size());
+        size_t head = 0;
+        while (head < both && prompt[head] == message[head])
+        {
+            ++head;
+        }
+        size_t tail = 0; // counted past the head only, so no character counts twice
+        while (tail < both - head && prompt[prompt.size() - 1 - tail] == message[message.size() - 1 - tail])
+        {
+            ++tail;
+        }
+        return (head + tail) * 2 >= prompt.size();
+    }
+
+    // How far a message's own time may lie from a prompt's injection stamp and still be that prompt's message.
+    // Before it: the stamp is taken right AFTER the Enter was written, and claude may have submitted by then.
+    inline constexpr int64_t kPromptMessageEarlyMs = 2000;
+    // After it, for a message with OTHER words than the prompt: past the last Enter the rescue presses (about 15 s after
+    // the send, Scheduler.h) and the slowest hook measured (17 s); a later message is more likely the user's next one.
+    inline constexpr int64_t kPromptMessageLateMs = 30000;
+    // After it, for a message with the prompt's OWN words: the words are the proof, so this is only a bound that keeps a
+    // prompt lost long ago from taking a message the user types today.
+    inline constexpr int64_t kPromptSameWordsLateMs = 10 * 60 * 1000;
+
+    // Which delivered prompt is behind a message claude reported? The second look, for a message that the plain echo match
+    // (the same words, within seconds of the send) did not claim. A prompt can be behind it when Agentmaster delivered it
+    // (Autorun, with an injection stamp), no message was found for it yet, and
+    //   * the message has its very words, up to kPromptSameWordsLateMs after the injection: a report that came late, also
+    //     one that came after the prompt had been judged undelivered -- so a Failed prompt counts too; or
+    //   * its commit was VERIFIED (QueuedPrompt::commitVerified), the message came within kPromptMessageLateMs, and nothing
+    //     speaks against it (MessageCouldBePrompt): claude rewrote it. A command ("/...", "!...") is left out: its own echo
+    //     in the transcript vouches for it.
+    // The oldest delivery answers first, since messages come back in the order they were sent.
+    // WARNING: ask only with a message a person could have written. A prompt that is nothing but a placeholder matches ANY text,
+    // a teammate's report included (IsNoiseUserPrompt, TranscriptStore.h).
+    //   queue         -- the session's queue (under the registry's lock: the answer points into it).
+    //   messageText   -- the message as claude reported it.
+    //   messageUnixMs -- when it was submitted: the hook's fire time or the transcript line's own time. 0 = unknown: then
+    //                    nothing can be told, and the answer is none.
+    //   returns       -- the prompt, valid until the queue changes; nullptr when the message is nobody's.
+    //   throws        -- std::bad_alloc on allocation failure only.
+    inline QueuedPrompt* PromptBehindMessage(std::vector<QueuedPrompt>& queue, std::wstring_view messageText, int64_t messageUnixMs)
+    {
+        if (messageUnixMs == 0)
+        {
+            return nullptr;
+        }
+        std::wstring messageKey; // worked out for the first candidate: nearly every message has none
+        QueuedPrompt* found = nullptr;
+        for (auto& p : queue)
+        {
+            if (p.origin != PromptOrigin::Autorun || p.injectedAtUnixMs == 0 || p.echoed ||
+                (p.status != PromptStatus::Sent && p.status != PromptStatus::Failed))
+            {
+                continue;
+            }
+            const int64_t after = messageUnixMs - p.injectedAtUnixMs;
+            if (after < -kPromptMessageEarlyMs || after > kPromptSameWordsLateMs || (found && found->injectedAtUnixMs <= p.injectedAtUnixMs))
+            {
+                continue;
+            }
+            if (messageKey.empty())
+            {
+                messageKey = NormalizePromptTextForCompare(messageText);
+            }
+            const bool isCommand = !p.text.empty() && (p.text.front() == L'/' || p.text.front() == L'!');
+            if (NormalizePromptTextForCompare(p.text) == messageKey ||
+                (p.commitVerified && !isCommand && after <= kPromptMessageLateMs && MessageCouldBePrompt(messageText, p.text)))
+            {
+                found = &p;
+            }
+        }
+        return found;
     }
 }

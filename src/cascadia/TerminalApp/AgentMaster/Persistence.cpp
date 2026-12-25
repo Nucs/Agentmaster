@@ -679,6 +679,20 @@ namespace Agentmaster
             o.Set(L"interruptHeldMode", json::Value::MkStr(ToString(a.interruptHeldMode)));
             o.Set(L"interruptHeldUnixMs", json::Value::MkNum(static_cast<double>(a.interruptHeldUnixMs)));
         }
+        // Agentmaster (DELIVERY.md §22): the two pauses the engine makes on its own, saved for the same reason and only while
+        // they stand. The ERROR HOLD: an app restart cuts running turns off, so the pause and the recovery that ends it are
+        // often in two different runs — forgotten, the session worked again and its queue never did. The pause after an
+        // UNDELIVERED prompt: nothing gives it back after a restart, but the user must still be told why the runner is Paused.
+        if (ErrorHoldActive(a))
+        {
+            o.Set(L"stopOnErrorPausedMode", json::Value::MkStr(ToString(a.stopOnErrorPausedMode)));
+            o.Set(L"stopOnErrorPausedEpisodeMs", json::Value::MkNum(static_cast<double>(a.stopOnErrorPausedEpisodeMs)));
+        }
+        if (WhyRunnerPaused(a) == RunnerPauseCause::Undelivered)
+        {
+            o.Set(L"undeliveredPausedMode", json::Value::MkStr(ToString(a.undeliveredPausedMode)));
+            o.Set(L"undeliveredPausedPromptId", json::Value::MkStr(a.undeliveredPausedPromptId));
+        }
         return o;
     }
 
@@ -699,6 +713,27 @@ namespace Agentmaster
         if (!InterruptHoldActive(a) || a.interruptHeldUnixMs <= 0)
         {
             ClearInterruptHold(a);
+        }
+        // The error hold and the pause after an undelivered prompt (DELIVERY.md §22), by the same rule: kept only under a
+        // Paused mode that nothing before them explains, so a hand-edited record can never hold two reasons at once. ⚠ After
+        // the interrupt hold's check: ClearInterruptHold forgets these too. Every key is looked up before anything is
+        // decided — a key the loader never asks for would be carried along as unknown (PERSISTENCE.md §17).
+        const AutorunnerMode errorPaused = AutorunnerModeFromString(v.StrAt(L"stopOnErrorPausedMode", L"Off"));
+        const int64_t errorEpisodeMs = v.I64At(L"stopOnErrorPausedEpisodeMs");
+        const AutorunnerMode undeliveredPaused = AutorunnerModeFromString(v.StrAt(L"undeliveredPausedMode", L"Off"));
+        const std::wstring undeliveredPromptId = v.StrAt(L"undeliveredPausedPromptId");
+        if (a.mode == AutorunnerMode::Off && WhyRunnerPaused(a) == RunnerPauseCause::None)
+        {
+            if (errorPaused != AutorunnerMode::Off)
+            {
+                a.stopOnErrorPausedMode = errorPaused;
+                a.stopOnErrorPausedEpisodeMs = errorEpisodeMs;
+            }
+            else if (undeliveredPaused != AutorunnerMode::Off)
+            {
+                a.undeliveredPausedMode = undeliveredPaused;
+                a.undeliveredPausedPromptId = undeliveredPromptId;
+            }
         }
         if (const auto* ap = v.Find(L"approval"); ap && ap->type == json::Value::Type::Obj)
         {
@@ -3854,6 +3889,10 @@ namespace Agentmaster
                 // PERSISTENCE.md §14: a one-shot mark the app spends when the session's claude starts — never brought back from
                 // the shadow, or a session that started since would be started again at the next app start.
                 L"sessions[].busyAtAppRestart",
+                // DELIVERY.md §22: why the engine paused a runner, forgotten at every mode decision. Brought back after an older
+                // build ran, the error hold would switch a runner on that the user has paused there.
+                L"sessions[].autorunner.stopOnErrorPausedMode", L"sessions[].autorunner.stopOnErrorPausedEpisodeMs",
+                L"sessions[].autorunner.undeliveredPausedMode", L"sessions[].autorunner.undeliveredPausedPromptId",
             };
             std::vector<RepairTarget> targets = {
                 { profileDir + L"\\sessions.json", L"sessions.json", &SessionsRoundTrip, true, &kSessionsVolatile },

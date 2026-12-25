@@ -848,6 +848,27 @@ namespace Agentmaster
             untagged = std::move(next);
             text = untagged;
         }
+        // DELIVERY.md §22: claude's paste handler writes every TAB as four spaces, so a prompt with a TAB in it comes back —
+        // from the hook, the transcript and the box — with other characters than were queued. Folded here, on both sides, like
+        // the line breaks: a delivered prompt with an indented snippet was judged lost over it. Nobody types a TAB into
+        // claude's box (the key completes there), so this can only make a text equal to its own delivered form.
+        std::wstring untabbed;
+        if (text.find(L'\t') != std::wstring_view::npos)
+        {
+            untabbed.reserve(text.size() + 16);
+            for (const wchar_t c : text)
+            {
+                if (c == L'\t')
+                {
+                    untabbed.append(4, L' ');
+                }
+                else
+                {
+                    untabbed.push_back(c);
+                }
+            }
+            text = untabbed;
+        }
         if (!TextNeedsClaudeInvisibleScan(text))
         {
             return std::wstring{ text }; // no CR, no candidate, nothing to compose: the key is the text

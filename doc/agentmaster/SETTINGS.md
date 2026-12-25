@@ -145,7 +145,8 @@ Shift+Tab cycle inside the card.
 ## Prompt Queue Runner and delivery
 
 - Stamped onto every new session: `defaultAutorunnerMode` (`Full` = Auto), `maxAutoSends` (100),
-  `stopOnError` (true), `pauseOnHumanInput` (true; ⚠ it has no feeder, so it never pauses anything).
+  `stopOnError` (true: an error pauses the session's runner until the session works again, DELIVERY.md §22),
+  `pauseOnHumanInput` (true; ⚠ it has no feeder, so it never pauses anything).
 - The four switches every send path reads (DELIVERY.md, PENDING_INPUT.md):
   - `preserveDraftOnSend` (true): the draft swap — an unsent draft is taken out of the box around a
     send and put back (§9).

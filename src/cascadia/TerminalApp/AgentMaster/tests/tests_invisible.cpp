@@ -261,6 +261,10 @@ void TestClaudeInputSanitize()
     CHECK(NormalizePromptTextForCompare(std::wstring{ L'a', static_cast<wchar_t>(0xD800), L'b' }) == L"a\uFFFDb", "key: a lone surrogate reads as U+FFFD");
     CHECK(NormalizePromptTextForCompare(L"\u05D1\u05BC\u05B8") == NormalizePromptTextForCompare(L"\u05D1\u05B8\u05BC"), "key HEBREW: niqqud order-insensitive (NFC)");
     CHECK(NormalizePromptTextForCompare(L"\u05E9\u05DC\u200F\u05D5\u05DD\u200E") == L"\u05E9\u05DC\u05D5\u05DD", "key HEBREW: direction marks dropped");
+    // DELIVERY.md §22: claude's paste handler writes a TAB as four spaces, so a prompt with an indented snippet comes back changed.
+    CHECK(NormalizePromptTextForCompare(L"if (x)\n\treturn;\t// done") == L"if (x)\n    return;    // done", "key: a TAB reads as claude's four spaces");
+    CHECK(NormalizePromptTextForCompare(L"\u05E9\u05DC\u05D5\u05DD\t\u05E2\u05D5\u05DC\u05DD") == L"\u05E9\u05DC\u05D5\u05DD    \u05E2\u05D5\u05DC\u05DD", "key HEBREW: ...on the slow path too");
+    CHECK(PromptTextsEquivalent(L"a\tb", L"a    b") && !PromptTextsEquivalent(L"a\tb", L"a b"), "equivalent: a TAB is four spaces, never one");
 
     // ---- the compares that consume the key ----
     CHECK(PromptTextsEquivalent(L"\u05E9\u05DC\u05D5\u05DD \u200B\u05E2\u05D5\u05DC\u05DD", L"\u05E9\u05DC\u05D5\u05DD \u05E2\u05D5\u05DC\u05DD"),

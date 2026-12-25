@@ -430,6 +430,54 @@ void TestPersistence()
               "interrupt hold: a held SemiAuto (a removed mode, read as Off) holds nothing");
     }
 
+    // The two pauses the engine makes on its own (DELIVERY.md §22) are part of the persisted mode as well: the ERROR HOLD, because
+    // the app restart that cut a turn off is often followed by another before the session works again, and the pause after an
+    // UNDELIVERED prompt, because the user must still be told why the runner is Paused. A Paused nobody but the user made stays
+    // without either.
+    {
+        const auto record = [](const wchar_t* id) {
+            SessionInfo s;
+            s.id = id;
+            s.title = id;
+            s.workingDir = L"C:/w";
+            s.autorunner.mode = AutorunnerMode::Off;
+            return s;
+        };
+        auto error = record(L"error-1");
+        error.autorunner.stopOnErrorPausedMode = AutorunnerMode::Full;
+        error.autorunner.stopOnErrorPausedEpisodeMs = 1792900000456;
+        auto lost = record(L"lost-1");
+        lost.autorunner.mode = AutorunnerMode::Full;
+        PauseForUndeliveredPrompt(lost.autorunner, L"prompt-7");
+        const auto back = DeserializeSessions(SerializeSessions({ error, lost }));
+        CHECK(back.size() == 2 && ErrorHoldActive(back[0].autorunner) && back[0].autorunner.stopOnErrorPausedMode == AutorunnerMode::Full &&
+                  back[0].autorunner.stopOnErrorPausedEpisodeMs == 1792900000456,
+              "error hold: the mode it gives back and its episode round-trip");
+        CHECK(back.size() == 2 && WhyRunnerPaused(back[1].autorunner) == RunnerPauseCause::Undelivered && back[1].autorunner.undeliveredPausedMode == AutorunnerMode::Full &&
+                  back[1].autorunner.undeliveredPausedPromptId == L"prompt-7",
+              "undelivered pause: the reason and its prompt round-trip");
+        const auto byUser = SerializeSessions({ record(L"user-1") });
+        CHECK(byUser.find(L"stopOnErrorPaused") == std::wstring::npos && byUser.find(L"undeliveredPaused") == std::wstring::npos, "pause records: absent from a Paused the user chose");
+        error.autorunner.mode = AutorunnerMode::Full; // the user switched it back on; a record under Auto means nothing
+        CHECK(SerializeSessions({ error }).find(L"stopOnErrorPaused") == std::wstring::npos, "error hold: not written once the runner is on Auto");
+
+        // What a hand edit or a half-written record can hold: at most one reason is loaded, and none under Auto.
+        const auto loaded = [](const std::wstring& autorunnerJson) {
+            const auto r = DeserializeSessions(L"{\"version\":1,\"sessions\":[{\"id\":\"x\",\"title\":\"x\",\"workingDir\":\"C:/w\",\"autorunner\":" +
+                                               autorunnerJson + L"}]}");
+            return r.size() == 1 ? r[0].autorunner : AutorunnerState{};
+        };
+        const auto underAuto = loaded(L"{\"mode\":\"Full\",\"stopOnErrorPausedMode\":\"Full\",\"stopOnErrorPausedEpisodeMs\":5,\"undeliveredPausedMode\":\"Full\"}");
+        CHECK(underAuto.mode == AutorunnerMode::Full && underAuto.stopOnErrorPausedMode == AutorunnerMode::Off && underAuto.undeliveredPausedMode == AutorunnerMode::Off,
+              "pause records: dropped under Auto");
+        const auto withHold = loaded(L"{\"mode\":\"Off\",\"interruptHeldMode\":\"Full\",\"interruptHeldUnixMs\":1792900000123,\"stopOnErrorPausedMode\":\"Full\"}");
+        CHECK(WhyRunnerPaused(withHold) == RunnerPauseCause::Interrupted && withHold.stopOnErrorPausedMode == AutorunnerMode::Off, "pause records: the interrupt hold is the one reason kept");
+        const auto both = loaded(L"{\"mode\":\"Off\",\"stopOnErrorPausedMode\":\"Full\",\"undeliveredPausedMode\":\"Full\",\"undeliveredPausedPromptId\":\"p\"}");
+        CHECK(WhyRunnerPaused(both) == RunnerPauseCause::Error && both.undeliveredPausedMode == AutorunnerMode::Off && both.undeliveredPausedPromptId.empty(), "pause records: an error hold before an undelivered pause");
+        CHECK(WhyRunnerPaused(loaded(L"{\"mode\":\"Off\",\"stopOnErrorPausedMode\":\"SemiAuto\",\"undeliveredPausedMode\":\"SemiAuto\"}")) == RunnerPauseCause::None,
+              "pause records: a removed mode (read as Off) is nothing to give back");
+    }
+
     // Codex managed session: the agent kind + the rollout resume target (codexSessionId) round-trip,
     // and a default (Claude) session carries NEITHER key, so an all-Claude sessions.json is unchanged.
     {

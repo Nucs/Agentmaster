@@ -639,6 +639,12 @@ namespace
         CHECK(SessionRunnerWord(s, false) == L"held", "runner: held by an interrupt until the user's next message");
         s.autorunner.interruptHeldMode = AutorunnerMode::Off;
         s.autorunner.interruptHeldUnixMs = 0;
+        s.autorunner.stopOnErrorPausedMode = AutorunnerMode::Full;
+        CHECK(SessionRunnerWord(s, false) == L"held", "runner: held by an error until the session works again (DELIVERY.md 22)");
+        s.autorunner.stopOnErrorPausedMode = AutorunnerMode::Off;
+        s.autorunner.undeliveredPausedMode = AutorunnerMode::Full;
+        CHECK(SessionRunnerWord(s, false) == L"paused", "runner: paused after an undelivered prompt - only the user switches it back");
+        s.autorunner.undeliveredPausedMode = AutorunnerMode::Off;
 
         // ---- why the next queued prompt waits ----
         CHECK(SessionQueuedCount(s) == 0 && DescribeQueueWait(s, now, 0, false).empty(), "queue wait: nothing queued -> nothing to say");
@@ -657,6 +663,12 @@ namespace
         s.state = SessionState::WaitingForInput;
         s.stateChangedAtUnixMs = now - 120000;
         CHECK(DescribeQueueWait(s, now, 0, false).find(L"paused for this session") != std::wstring::npos, "queue wait: the runner paused for this session");
+        s.autorunner.stopOnErrorPausedMode = AutorunnerMode::Full;
+        CHECK(DescribeQueueWait(s, now, 0, false).find(L"once the session works again") != std::wstring::npos, "queue wait: the error hold names what ends it");
+        s.autorunner.stopOnErrorPausedMode = AutorunnerMode::Off;
+        s.autorunner.undeliveredPausedMode = AutorunnerMode::Full;
+        CHECK(DescribeQueueWait(s, now, 0, false).find(L"did not reach Claude") != std::wstring::npos, "queue wait: the pause after an undelivered prompt names it");
+        s.autorunner.undeliveredPausedMode = AutorunnerMode::Off;
         s.autorunner.mode = AutorunnerMode::Full;
         CHECK(DescribeQueueWait(s, now, 0, true).find(L"Pause all is on") != std::wstring::npos, "queue wait: Pause all");
         CHECK(DescribeQueueWait(s, now, 0, false).find(L"it goes out now") != std::wstring::npos, "queue wait: a settled, ready session sends it now");

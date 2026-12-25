@@ -8706,7 +8706,7 @@ small things: the merge's part bookkeeping, the left-over mark, and the optional
   | What happened | The ticket |
   |---|---|
   | the prompt was picked up (its echo, or claude took it mid-turn) | a reply is deleted (older than 47 h: edited to "📤 Sent HH:MM" without buttons, §21.51); an own post keeps its words and gains "📤 Sent HH:MM". The "📤 sent from the queue" line and 🫡 (§21.44) take over, as before |
-  | failed (a lost send, a refused delivery) | it BECOMES the failure notice: "👎 Not delivered — the prompt never became a message (…); the runner stays Auto / is Paused", with `🔁 Retry` · `🗑 Dismiss`. A prompt that had no ticket gets the same notice as a new reply under its message (§21.57.9 fix 3) |
+  | failed (a lost send, a refused delivery) | it BECOMES the failure notice: "👎 Not delivered — the prompt never became a message (…); the runner stays Auto / is Paused", with `🔁 Retry` · `🗑 Dismiss`. When its message is reported after all (DELIVERY.md §22, 2026-12-25, NOT BUILT yet), the notice ends as a picked-up prompt's ticket: a Retry would say the same words twice. A prompt that had no ticket gets the same notice as a new reply under its message (§21.57.9 fix 3) |
   | removed (🗑, a ❌ reply, ✖ in `/queue`, `/unqueue`, the PC's Delete) | "🗑 Removed from the queue" with `↩ Undo` for 2 minutes; then the button goes (one edit). A removed prompt that had no ticket gets this one as a new reply, so Undo has a button to sit on |
   | merged into the one above | "🔗 Merged into 1️⃣", without buttons |
   | the user deleted the message (§21.57.6), or the session's record is gone | deleted (older than 47 h: "✖ No longer in the queue") |

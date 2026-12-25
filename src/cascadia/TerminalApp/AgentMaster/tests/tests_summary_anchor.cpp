@@ -2458,3 +2458,60 @@ void TestDraftCarry()
         fs::remove_all(dir, ec);
     }
 }
+
+// DELIVERY.md §22 — a draft that is QUEUED, and the message a queued prompt comes back as: DraftCarry.h's last section. The report
+// behind it (2026-12-25): a tab's draft was queued as its input box showed it, "Kindly complete\n[Pasted text #4 +8 lines]", and
+// what the label had stood for was gone for good. Pins the text to queue (DraftTextForQueue), whose pastes may answer a composed
+// text (PlaceholdersComeFrom), the question's words, and the loose compare a verified delivery is recognized by
+// (MessageCouldBePrompt). Who asks them, and when: TestPromptBehindMessage (tests_spawn_sched.cpp).
+void TestQueuedDraftText()
+{
+    std::wprintf(L"-- DraftCarry (a draft that is queued, the message it comes back as) --\n");
+    const std::wstring NL(1, static_cast<wchar_t>(10));
+    const std::wstring CR(1, static_cast<wchar_t>(13)); // the Agent Manager's compose box breaks its lines with it
+    const std::wstring four = L"alpha" + NL + L"beta" + NL + L"gamma" + NL + L"delta"; // 3 newlines — collapse-eligible
+    const auto entry = [](std::wstring text, int64_t ms) { return PasteJournalEntry{ NormalizePastedTextLikeClaude(text), ms }; };
+    const std::wstring draft = L"Kindly complete:" + NL + L"[Pasted text #3 +3 lines]";
+
+    // 1. The text to queue.
+    {
+        const auto plain = DraftTextForQueue(L"fix the tests\r\nthen push", { entry(four, 1) });
+        CHECK(plain.text == L"fix the tests\r\nthen push" && plain.expanded == 0 && plain.missing.empty(), "queue draft: without a label it stays exactly as given, line endings included");
+        const auto whole = DraftTextForQueue(draft, { entry(four, 1) });
+        CHECK(whole.text == L"Kindly complete:" + NL + four && whole.expanded == 1 && whole.missing.empty(), "queue draft: the paste stands in its label's place");
+        const auto composed = DraftTextForQueue(L"Kindly complete:" + CR + L"[Pasted text #3 +3 lines]" + CR + L"today", { entry(four, 1) });
+        CHECK(composed.text == L"Kindly complete:" + NL + four + NL + L"today" && composed.expanded == 1, "queue draft: a compose box's CR line breaks");
+        const auto wrapped = DraftTextForQueue(L"Kindly complete the list in [Pasted" + CR + L"text #3 +3" + CR + L"lines]", { entry(four, 1) });
+        CHECK(wrapped.expanded == 1 && wrapped.missing.empty() && wrapped.text.find(L"[Pasted") == std::wstring::npos, "queue draft: a label the terminal wrapped, its line breaks CR");
+        const auto lost = DraftTextForQueue(draft, {});
+        CHECK(lost.text == draft && lost.expanded == 0 && lost.missing == L"[Pasted text #3 +3 lines]", "queue draft: nobody has the paste -> the draft unchanged, its label named");
+        CHECK(DraftTextForQueue(draft, { entry(four + NL + L"epsilon", 1) }).missing == L"[Pasted text #3 +3 lines]", "queue draft: a paste of another size is not it");
+        CHECK(DraftTextForQueue(L"see [Pasted text #3 +3 lines] for the list", {}).missing == L"[Pasted text #3 +3 lines]", "queue draft: an unresolved label inside a line is asked about too, never taken for a quote");
+        const auto image = DraftTextForQueue(L"look at [Image #1]", { entry(four, 1) });
+        CHECK(image.missing == L"[Image #1]" && image.text == L"look at [Image #1]", "queue draft: a picture cannot be queued");
+        const auto half = DraftTextForQueue(L"[Pasted text #1 +3 lines]" + NL + L"[Pasted text #2 +8 lines]", { entry(four, 1) });
+        CHECK(half.expanded == 0 && half.missing == L"[Pasted text #2 +8 lines]" && half.text.rfind(L"[Pasted text #1", 0) == 0, "queue draft: one paste missing -> none is replaced");
+    }
+    // 2. Whose pastes may answer a text the user went on composing.
+    {
+        CHECK(PlaceholdersComeFrom(L"no label at all", draft) && PlaceholdersComeFrom(L"no label at all", L""), "own pastes: a text without a label needs none");
+        CHECK(PlaceholdersComeFrom(L"first this:" + CR + L"[Pasted text #3 +3 lines]" + CR + L"then report", draft), "own pastes: the pulled draft, edited around its label");
+        CHECK(!PlaceholdersComeFrom(L"[Pasted text #4 +3 lines]", draft), "own pastes: another paste number is another box's");
+        CHECK(!PlaceholdersComeFrom(L"[Pasted text #3 +9 lines]", draft), "own pastes: another size too");
+        CHECK(!PlaceholdersComeFrom(L"[Pasted text #3 +3 lines]", L""), "own pastes: nothing was pulled, so nothing answers");
+        CHECK(QueueWithoutPasteText(L"[Pasted text #4 +8 lines]").find(L"This message holds [Pasted text #4 +8 lines],") == 0, "the question names the label the user sees");
+    }
+    // 3. Could this message be that prompt?
+    {
+        const std::wstring queued = draft + NL + L"and report";
+        CHECK(MessageCouldBePrompt(L"Kindly complete:" + NL + four + NL + L"and report", queued), "message: the words around the label, in their order");
+        CHECK(!MessageCouldBePrompt(L"and report" + NL + four + NL + L"Kindly complete:", queued), "message: ...in another order it is another message");
+        CHECK(!MessageCouldBePrompt(L"Kindly complete the parser", queued), "message: ...and with some of them missing too");
+        CHECK(MessageCouldBePrompt(four, L"[Pasted text #3 +3 lines]"), "message: a prompt that is only a label has no words to compare");
+        CHECK(!MessageCouldBePrompt(L"  " + NL, L"[Pasted text #3 +3 lines]"), "message: nothing said is no message");
+        CHECK(MessageCouldBePrompt(L"[from the queue]" + NL + L"run the suite", L"run the suite"), "message: text put around the prompt");
+        CHECK(MessageCouldBePrompt(L"read K:/source/x/notes.md and fix it", L"read @notes.md and fix it"), "message: something inside the prompt written out");
+        CHECK(!MessageCouldBePrompt(L"please stop", L"read @notes.md and fix it"), "message: other words");
+        CHECK(!MessageCouldBePrompt(L"ok, then go on", L"ok"), "message: a short prompt stands in half of what people type");
+    }
+}

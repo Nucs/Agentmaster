@@ -529,6 +529,18 @@ namespace Agentmaster
         // so an exact commit clears an older value) and cleared by RollbackPromptToPending.
         // TRANSIENT (NOT persisted — Persistence.cpp must not write it; a restored prompt has no box to be in).
         std::wstring committedRender;
+        // Agentmaster (DELIVERY.md §22 — a VERIFIED commit): the input box was read back as holding exactly this prompt's
+        // fill right before the Enter that submitted it (TerminalPage::_InjectPromptVerified). The next message this
+        // session's claude reports is then this prompt, also when claude rewrote it on the way in (a paste put in the place
+        // of its "[Pasted text #N]" label, a tag round a long paste): PromptBehindMessage (DraftCarry.h) accepts such a
+        // message for a verified commit only. Without it a delivered prompt whose words came back changed was judged lost
+        // after its turn, marked Failed, and the runner went to Paused.
+        // ⚠ False for a blind paste + Enter: the box may have held the user's draft too, so only the prompt's exact text
+        // proves that send.
+        // Written with injectedAtUnixMs by SessionRegistry::MarkPromptInjected (every injection overwrites it) and cleared by
+        // RollbackPromptToPending; it says nothing while that stamp is 0, which is all a fresh send resets.
+        // TRANSIENT (NOT persisted, like the stamp it qualifies).
+        bool commitVerified{ false };
         // Agentmaster (the STATE SETTLE hold — DELIVERY.md §16): when this prompt ENTERED the queue as
         // waiting work (system-clock ms; 0 == not stamped yet). The Tests Autorunner types a prompt in
         // only once the session has held a sendable status for the whole settle window, counted from
@@ -1493,9 +1505,11 @@ namespace Agentmaster
         // UserPromptSubmit or the transcript's user line, push or pull; the echo of a user Send-now
         // counts, protocol noise like a teammate delivery does not). A mode the USER sets meanwhile
         // (the Auto-Testing header toggle / the overlay cycle) CANCELS the pending resume (both fields
-        // cleared — the human's explicit choice wins), as does every engine pause backstop
-        // (stop-on-error / enter-retry give-up / lost-send / the merge verdict), so a backstop pause is
-        // never silently undone by the next message. interruptHeldUnixMs = the marker line's own
+        // cleared — the human's explicit choice wins), as does every verdict that a prompt was not
+        // delivered (enter-retry give-up / lost-send / the merge verdict), so such a pause is never
+        // silently undone by the next message. An ERROR in the session leaves the hold alone: a held
+        // runner sends nothing, so there is nothing to pause (Scheduler::OnObserved; until 2026-12-25 it
+        // turned the hold into a plain Off for good). interruptHeldUnixMs = the marker line's own
         // transcript timestamp: the resume ANCHOR — only a message stamped AFTER it resumes (a late-
         // forwarded UPS of the killed turn, or a replayed older transcript line, never does).
         // PERSISTED with the mode since 2026-10-26 (Persistence.cpp writes both only while a hold is
@@ -1504,18 +1518,31 @@ namespace Agentmaster
         // both were transient, and a reopened session re-stamped the cog's default mode.)
         AutorunnerMode interruptHeldMode{ AutorunnerMode::Off };
         int64_t interruptHeldUnixMs{ 0 };
-        // Agentmaster (HOOKS.md "Connection lost mid-response — the automatic restart"): the mode the STOP-ON-ERROR
-        // backstop (Scheduler::OnObserved) took away when it paused this runner, and the Error episode it paused in (that
-        // episode's SessionInfo::stateChangedAtUnixMs). Read ONLY by the automatic restart after a cut-off response, which
-        // gives the mode back once the restarted session runs the turn again (ShouldGiveRunnerBackAfterRestart,
-        // ConnectionLostRestart.h): a healed turn must not leave its queue paused for good, which nobody would notice until
-        // the queue was found stalled hours later. Off / 0 == nothing to give back. Every explicit mode decision forgets it
-        // (ClearInterruptHold — the user's pick on the badge, the Manager or Telegram, and every other engine pause), so
-        // the give-back can never undo a choice made after the pause, and the episode stamp keeps an older pause from being
-        // given back by the restart of a later, unrelated error. TRANSIENT: never persisted (Persistence.cpp writes the
-        // runner's fields one by one, and a pause outliving the run has no restart left to give it back).
+        // Agentmaster (the ERROR HOLD — DELIVERY.md §22): the mode the STOP-ON-ERROR backstop (Scheduler::OnObserved) took
+        // away when it paused this runner, and the Error episode it paused in (that episode's
+        // SessionInfo::stateChangedAtUnixMs). Off / 0 == nothing to give back. The pause protects a queue from a session in
+        // trouble, so it ends with the trouble: once the session is out of Error with its claude running (ErrorHoldEnds,
+        // Scheduler.h), whoever healed it — the user's message, a Restart, the restore wake, the automatic restart —, the
+        // runner takes this mode back. ⚠ Without that a pause was for good: every app restart cuts running turns off, such a
+        // tab reads Error for the ~20 s until its turn goes on, and the queue then stood still with nothing on screen to say
+        // why (21 of the 24 paused runners among 44 active sessions, 2026-12-25).
+        // The automatic restart reads the episode stamp too (ShouldGiveRunnerBackAfterSeries, ConnectionLostRestart.h): its own
+        // give-back stays as a belt. Every explicit mode decision forgets the record (ClearInterruptHold — the user's pick on
+        // the badge, the Manager or Telegram, and every other engine pause), so a give-back never undoes a later choice.
+        // PERSISTED with the mode while the hold is active (Persistence.cpp): the restart that cut the turn off is often
+        // followed by another before the session works again.
         AutorunnerMode stopOnErrorPausedMode{ AutorunnerMode::Off };
         int64_t stopOnErrorPausedEpisodeMs{ 0 };
+        // Agentmaster (DELIVERY.md §22 — the pause after an UNDELIVERED prompt): the mode a delivery verdict took away when it
+        // judged that a prompt never became a message of its own (the Enter-retry give-up, the lost send, a merge), and that
+        // prompt's id; Off / "" == no such pause. Two readers: every surface that shows the mode says WHY it is Paused
+        // (RunnerPauseReason), and a late report of that very prompt proves the verdict wrong and takes the pause back with it
+        // (SessionRegistry's ConfirmDeliveredPrompt). ⚠ Nothing else ends it: a prompt that really vanished needs the user's
+        // eye before the rest of its queue goes on.
+        // Set by PauseForUndeliveredPrompt, forgotten by ClearInterruptHold. PERSISTED with the mode while the pause stands, so
+        // the reason survives a restart (the late report cannot: the injection stamps it is judged by are transient).
+        AutorunnerMode undeliveredPausedMode{ AutorunnerMode::Off };
+        std::wstring undeliveredPausedPromptId;
     };
 
     // Agentmaster (the INTERRUPT HOLD — DELIVERY.md §14): the PURE rules over AutorunnerState, shared by
@@ -1566,11 +1593,11 @@ namespace Agentmaster
     }
 
     // Cancel a pending resume (the user set the mode / a backstop paused). The mode itself is untouched.
-    // Agentmaster (HOOKS.md "Connection lost mid-response — the automatic restart"): it also forgets the stop-on-error
-    // pause the automatic restart would give back (AutorunnerState::stopOnErrorPausedMode / …EpisodeMs). Both are
-    // automations that would re-arm the runner LATER on their own, and every caller of this function is a mode decision
-    // that outranks them — the user's pick, an engine backstop pausing for its own reason, an interrupt hold resumed by the
-    // user's message — so one call ends both. ⚠ The stop-on-error backstop records its pause AFTER calling this.
+    // Agentmaster (DELIVERY.md §22): it forgets EVERY record of why the runner is paused, not the interrupt hold alone — the
+    // error hold (AutorunnerState::stopOnErrorPausedMode / …EpisodeMs) and the pause after an undelivered prompt
+    // (undeliveredPausedMode / …PromptId) too. Each of them would switch the runner back on LATER by itself, or name an old
+    // reason for a pause, and every caller of this function is a mode decision that outranks them: the user's pick, an engine
+    // backstop pausing for its own reason, a hold that ends. ⚠ So a backstop writes its own record AFTER calling this.
     //   a — the session's runner state (edited in place; the mode itself is untouched).
     // Never throws.
     inline void ClearInterruptHold(AutorunnerState& a) noexcept
@@ -1579,6 +1606,8 @@ namespace Agentmaster
         a.interruptHeldUnixMs = 0;
         a.stopOnErrorPausedMode = AutorunnerMode::Off;
         a.stopOnErrorPausedEpisodeMs = 0;
+        a.undeliveredPausedMode = AutorunnerMode::Off;
+        a.undeliveredPausedPromptId.clear();
     }
 
     // PARK: an interrupt on a non-Off (Auto) autorunner -> Off, the mode remembered, the marker stamp kept as
@@ -1612,6 +1641,142 @@ namespace Agentmaster
             return AutorunnerMode::Off;
         }
         const AutorunnerMode resumed = a.interruptHeldMode;
+        a.mode = resumed;
+        ClearInterruptHold(a);
+        return resumed;
+    }
+
+    // ---- Why a runner is paused, and what ends the pause (DELIVERY.md §22) ------------------------------------
+    //
+    // A runner reads Off for four reasons, and only one of them is the user's own choice: they switched it off; they
+    // interrupted a turn (the interrupt hold above); the session stopped on an error (the error hold); a prompt was judged
+    // undelivered. Until 2026-12-25 the last two looked exactly like the first and never ended by themselves, so a queue the
+    // user believed was running stood still for good. These rules are the one place that tells them apart; the scheduler, the
+    // registry and every surface that shows the mode ask them.
+
+    // Is the runner paused because the session stopped on an error, with the mode it had remembered? The interrupt hold's
+    // twin (InterruptHoldActive): keyed on mode == Off, so a record left under a mode the user set since is inert.
+    //   a       — the session's runner state.
+    //   returns — true while a stop-on-error pause stands. Never throws.
+    inline bool ErrorHoldActive(const AutorunnerState& a) noexcept
+    {
+        return a.mode == AutorunnerMode::Off && a.stopOnErrorPausedMode != AutorunnerMode::Off;
+    }
+
+    // Ends an error hold: the runner takes back the mode the stop-on-error pause took. WHEN it may end is ErrorHoldEnds'
+    // question (Scheduler.h: the session is out of Error and its claude runs) — ask it first, inside the same registry update.
+    //   a       — the session's runner state (edited in place).
+    //   returns — the mode it is back to; Off when no error hold stood (nothing changed then). Never throws.
+    inline AutorunnerMode ResumeErrorHold(AutorunnerState& a) noexcept
+    {
+        if (!ErrorHoldActive(a))
+        {
+            return AutorunnerMode::Off;
+        }
+        const AutorunnerMode resumed = a.stopOnErrorPausedMode;
+        a.mode = resumed;
+        ClearInterruptHold(a);
+        return resumed;
+    }
+
+    // Which mode does a paused runner come back to BY ITSELF — on the user's next message (the interrupt hold) or once the
+    // session works again (the error hold)? What every surface shows as "Paused → Auto".
+    //   a       — the session's runner state.
+    //   returns — that mode; Off when it is running, or when only the user switches it back on. Never throws.
+    inline AutorunnerMode RunnerComesBackAs(const AutorunnerState& a) noexcept
+    {
+        if (InterruptHoldActive(a))
+        {
+            return a.interruptHeldMode;
+        }
+        return ErrorHoldActive(a) ? a.stopOnErrorPausedMode : AutorunnerMode::Off;
+    }
+
+    // Why a runner is paused, as far as the engine knows (WhyRunnerPaused).
+    enum class RunnerPauseCause : uint8_t
+    {
+        None, // it runs; or it is Paused and no engine rule did it: the user's own choice, or a pause older than these records
+        Interrupted, // the user interrupted a turn (Esc): back to Auto on their next message
+        Error, // the session stopped on an error: back to Auto once the session works again
+        Undelivered, // a queued prompt never became a message of its own: stays Paused until the user switches it back
+    };
+
+    // The cause behind a Paused runner. At most one record stands at a time (each pause goes through ClearInterruptHold
+    // first), so the order below only decides for a hand-edited file.
+    //   a       — the session's runner state.
+    //   returns — the cause; None for a running one. Never throws.
+    inline RunnerPauseCause WhyRunnerPaused(const AutorunnerState& a) noexcept
+    {
+        if (InterruptHoldActive(a))
+        {
+            return RunnerPauseCause::Interrupted;
+        }
+        if (ErrorHoldActive(a))
+        {
+            return RunnerPauseCause::Error;
+        }
+        return a.mode == AutorunnerMode::Off && a.undeliveredPausedMode != AutorunnerMode::Off ? RunnerPauseCause::Undelivered : RunnerPauseCause::None;
+    }
+
+    // The sentence that tells the USER why the runner is paused and what brings it back — one wording for the tab badge, the
+    // Agent Manager's toggle and the board card, so no two of them can explain the same pause differently. It says "Auto":
+    // the only mode a pause can take away.
+    //   a       — the session's runner state.
+    //   returns — a static string, never null; L"" when no engine rule paused it. Never throws.
+    inline const wchar_t* RunnerPauseReason(const AutorunnerState& a) noexcept
+    {
+        switch (WhyRunnerPaused(a))
+        {
+        case RunnerPauseCause::Interrupted:
+            return L"Paused because you interrupted a turn (Esc). It goes back to Auto by itself on your next message.";
+        case RunnerPauseCause::Error:
+            return L"Paused because the session stopped on an error. It goes back to Auto by itself once the session works again.";
+        case RunnerPauseCause::Undelivered:
+            return L"Paused because a queued prompt did not reach Claude as a message of its own: the Prompt Queue shows it as failed. Send it again if you still need it, then switch the runner back to Auto.";
+        case RunnerPauseCause::None:
+        default:
+            return L"";
+        }
+    }
+
+    // Pauses the runner because a delivered prompt never became a message of its own (the Enter-retry give-up, the lost
+    // send, a merge), and remembers what that took away. Call it inside the registry update that marks the prompt Failed.
+    // What it takes is the mode the runner has, or the one a pending hold would have given back: the pause outranks that
+    // hold (a queue past a vanished prompt must not go on by itself), and if the verdict proves wrong the runner gets back
+    // what the user really had. A runner the user had paused has nothing to lose, so nothing is recorded for it. A second
+    // undelivered prompt keeps the first one's record: only that one still names a mode.
+    //   a        — the session's runner state (edited in place: mode Off afterwards).
+    //   promptId — the prompt judged undelivered.
+    //   returns  — nothing.
+    //   throws   — std::bad_alloc when the id cannot be copied; the runner is paused and the mode recorded by then.
+    inline void PauseForUndeliveredPrompt(AutorunnerState& a, const std::wstring& promptId)
+    {
+        if (WhyRunnerPaused(a) == RunnerPauseCause::Undelivered)
+        {
+            return;
+        }
+        const AutorunnerMode taken = a.mode != AutorunnerMode::Off ? a.mode : RunnerComesBackAs(a);
+        a.mode = AutorunnerMode::Off;
+        ClearInterruptHold(a);
+        if (taken != AutorunnerMode::Off)
+        {
+            a.undeliveredPausedMode = taken;
+            a.undeliveredPausedPromptId = promptId;
+        }
+    }
+
+    // Takes an undelivered pause back: the prompt it was made for turned out to be delivered. Only for THAT prompt — a
+    // pause made for another prompt still stands on its own verdict.
+    //   a        — the session's runner state (edited in place).
+    //   promptId — the prompt whose message arrived after all.
+    //   returns  — the mode the runner is back to; Off when no pause stood for this prompt (nothing changed). Never throws.
+    inline AutorunnerMode ResumeAfterWrongVerdict(AutorunnerState& a, const std::wstring& promptId) noexcept
+    {
+        if (WhyRunnerPaused(a) != RunnerPauseCause::Undelivered || a.undeliveredPausedPromptId != promptId)
+        {
+            return AutorunnerMode::Off;
+        }
+        const AutorunnerMode resumed = a.undeliveredPausedMode;
         a.mode = resumed;
         ClearInterruptHold(a);
         return resumed;

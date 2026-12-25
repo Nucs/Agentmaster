@@ -1743,6 +1743,11 @@ namespace winrt::TerminalApp::implementation
         _onClearDraft = std::move(handler);
     }
 
+    void AgentTabOverlay::SetQueueWithoutPasteHandler(std::function<void(const std::wstring&, std::function<void()>)> handler)
+    {
+        _onQueueWithoutPaste = std::move(handler);
+    }
+
     void AgentTabOverlay::SetShowTranscriptHandler(std::function<void()> handler)
     {
         _onShowTranscript = std::move(handler);

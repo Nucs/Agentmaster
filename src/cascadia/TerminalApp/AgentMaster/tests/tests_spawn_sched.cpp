@@ -1946,16 +1946,39 @@ void TestEnterRetry()
               "R2 draft guard: an empty box presses");
         // The guard never blocks the give-up accounting: at max presses a draft-blocked prompt
         // still resolves through GiveUp's Failed+paused (the guard sits after the GiveUp branch).
+        // DELIVERY.md §22: the box does not show OUR prompt, so it was taken: its report gets the long wait first.
         s.pendingInput = L"human draft";
         s.queue[0].enterRetries = kEnterRetryMax;
-        CHECK(DecideEnterRetry(s, T + kEnterRetryIntervalMs).action == EnterRetryAction::GiveUp,
-              "R2 draft guard: an exhausted ladder still gives up (Failed + paused), draft or not");
+        CHECK(DecideEnterRetry(s, T + kEnterRetryIntervalMs).action == EnterRetryAction::Waiting,
+              "R2 draft guard: an exhausted ladder over a human's draft first waits for a late report");
+        CHECK(DecideEnterRetry(s, T + kEnterRetryLateReportMs).action == EnterRetryAction::GiveUp,
+              "R2 draft guard: ...and then still gives up (Failed + paused), draft or not");
     }
     {
-        // Exhausted the retry budget -> give up (and the caller stops watching + logs).
+        // Exhausted the retry budget, and the box STILL shows our prompt: the last press gets its interval like the ones
+        // before it, then give up (and the caller stops watching + logs).
         auto s = mk(SessionState::WaitingForInput, T, false, kEnterRetryMax);
+        s.pendingInput = L"go";
+        CHECK(DecideEnterRetry(s, T + kEnterRetryIntervalMs - 1).action == EnterRetryAction::Waiting, "max retries, prompt still in the box -> the last press gets its interval");
         const auto r = DecideEnterRetry(s, T + kEnterRetryIntervalMs);
-        CHECK(r.action == EnterRetryAction::GiveUp && r.attempt == kEnterRetryMax, "max retries -> give up");
+        CHECK(r.action == EnterRetryAction::GiveUp && r.attempt == kEnterRetryMax, "max retries, prompt still in the box -> give up");
+        // §20: the placeholder claude drew for it is our prompt too.
+        s.queue[0].text = L"one\ntwo\nthree\nfour";
+        s.queue[0].injectedAtUnixMs = T;
+        s.queue[0].committedRender = L"[Pasted text #2 +3 lines]";
+        s.pendingInput = L"[Pasted text #2 +3 lines]";
+        CHECK(DecideEnterRetry(s, T + kEnterRetryIntervalMs).action == EnterRetryAction::GiveUp, "max retries, its placeholder still in the box -> give up");
+    }
+    {
+        // DELIVERY.md §22, the 2026-11-25 shape: three presses into an EMPTY box. The prompt was taken; its hook came 17 s
+        // after the send, one second after the old verdict (at the first poll past the last press) had failed it.
+        auto s = mk(SessionState::WaitingForInput, T, false, kEnterRetryMax);
+        CHECK(DecideEnterRetry(s, T + 1000).action == EnterRetryAction::Waiting, "max retries, empty box -> a second after the last press nothing is given up");
+        CHECK(DecideEnterRetry(s, T + kEnterRetryLateReportMs - 1).action == EnterRetryAction::Waiting, "max retries, empty box -> the report may be slow: keep waiting");
+        const auto r = DecideEnterRetry(s, T + kEnterRetryLateReportMs);
+        CHECK(r.action == EnterRetryAction::GiveUp && r.promptId == L"rp", "max retries, empty box -> give up once the wait is over");
+        s.queue[0].echoed = true;
+        CHECK(DecideEnterRetry(s, T + kEnterRetryLateReportMs).action == EnterRetryAction::None, "max retries, then the late report -> nothing to give up");
     }
     {
         // Not controllable (no bound injector) -> nothing to re-press Enter on, never retry. This is
@@ -6609,9 +6632,10 @@ void TestInterruptHold()
         CHECK(s && s->autorunner.mode == AutorunnerMode::Off, "user-set: re-arm then Off - nothing lingers to resume");
     }
 
-    // ---- engine pause backstops win over a pending resume ----
+    // ---- an error while held, and the delivery verdicts, which win over a pending resume ----
     {
-        // stop-on-error while held: the hold converts into a real, sticky pause (Scheduler::OnObserved).
+        // stop-on-error while held (Scheduler::OnObserved): a held runner sends nothing, so there is nothing to pause and the
+        // promise stands — back on the user's next message (DELIVERY.md §22).
         auto reg = std::make_shared<SessionRegistry>();
         Scheduler sched{ reg };
         {
@@ -6627,16 +6651,21 @@ void TestInterruptHold()
         reg->Update(L"h5", [](SessionInfo& ss) { ss.state = SessionState::Error; });
         sched.OnObserved(*reg->Get(L"h5"));
         s = reg->Get(L"h5");
-        CHECK(s && s->autorunner.mode == AutorunnerMode::Off && !InterruptHoldActive(s->autorunner), "stop-on-error while held: the hold is cleared (a backstop pause is sticky)");
+        CHECK(s && s->autorunner.mode == AutorunnerMode::Off && InterruptHoldActive(s->autorunner), "stop-on-error while held: the hold stands");
+        CHECK(s && s->autorunner.stopOnErrorPausedMode == AutorunnerMode::Off && s->autorunner.stopOnErrorPausedEpisodeMs == 0,
+              "stop-on-error while held: the error took no mode away, so nothing is recorded for the automatic restart to give back");
         {
             auto ups = UPS(L"h5", L"retry please");
             ups.ts = now + 1000;
             reg->OnHookEvent(ups);
         }
         s = reg->Get(L"h5");
-        CHECK(s && s->autorunner.mode == AutorunnerMode::Off, "stop-on-error: ...so the next message does NOT resume past the error pause");
-        CHECK(s && s->autorunner.stopOnErrorPausedMode == AutorunnerMode::Off && s->autorunner.stopOnErrorPausedEpisodeMs == 0,
-              "stop-on-error while held: the pause took only an interrupt hold's Off, so nothing is recorded for the automatic restart to give back");
+        CHECK(s && s->autorunner.mode == AutorunnerMode::Full && WhyRunnerPaused(s->autorunner) == RunnerPauseCause::None, "stop-on-error while held: ...and the user's next message resumes it");
+        // That message's turn fails as well: now the error is what pauses the runner, on record.
+        reg->Update(L"h5", [](SessionInfo& ss) { ss.state = SessionState::Error; });
+        sched.OnObserved(*reg->Get(L"h5"));
+        s = reg->Get(L"h5");
+        CHECK(s && WhyRunnerPaused(s->autorunner) == RunnerPauseCause::Error && s->autorunner.stopOnErrorPausedMode == AutorunnerMode::Full, "stop-on-error: ...until its turn fails too");
     }
     {
         // HOOKS.md "Connection lost mid-response — the automatic restart": the stop-on-error pause RECORDS the mode it took and
@@ -6750,6 +6779,375 @@ void TestInterruptHold()
         reg.NoteInterrupt(L"h8", now - 100);
         auto s = reg.Get(L"h8");
         CHECK(s && s->autorunner.mode == AutorunnerMode::Full && !InterruptHoldActive(s->autorunner), "archived: an interrupt marker on a closed session parks nothing");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// DELIVERY.md §22 — why a runner is Paused, and what ends it. The user's report of 2026-12-25: "autorunner sometimes just goes
+// to paused". Pins: the pure records and rules (SessionModels.h), when an error pause is over (ErrorHoldEnds), and the
+// scheduler's two halves of it — a session in Error pauses its runner, one that works again gives it back, whoever healed it.
+// ---------------------------------------------------------------------------------------------
+void TestRunnerPauses()
+{
+    std::wprintf(L"Why a runner is Paused, and what ends it (DELIVERY.md 22):\n");
+    const int64_t now = NowMsTest();
+
+    // ---- the pure rules ----
+    {
+        AutorunnerState a;
+        a.mode = AutorunnerMode::Full;
+        CHECK(WhyRunnerPaused(a) == RunnerPauseCause::None && RunnerComesBackAs(a) == AutorunnerMode::Off && std::wstring{ RunnerPauseReason(a) }.empty(),
+              "why: a running runner has nothing to explain");
+        a.mode = AutorunnerMode::Off;
+        CHECK(WhyRunnerPaused(a) == RunnerPauseCause::None && std::wstring{ RunnerPauseReason(a) }.empty(), "why: the user's own Paused has no engine reason");
+
+        AutorunnerState error;
+        error.stopOnErrorPausedMode = AutorunnerMode::Full;
+        error.stopOnErrorPausedEpisodeMs = now;
+        CHECK(ErrorHoldActive(error) && WhyRunnerPaused(error) == RunnerPauseCause::Error && RunnerComesBackAs(error) == AutorunnerMode::Full &&
+                  std::wstring{ RunnerPauseReason(error) }.find(L"stopped on an error") != std::wstring::npos,
+              "why: an error hold names the error and comes back as Auto");
+        CHECK(ResumeErrorHold(error) == AutorunnerMode::Full && error.mode == AutorunnerMode::Full && !ErrorHoldActive(error) && error.stopOnErrorPausedEpisodeMs == 0,
+              "error hold: its end gives the mode back and forgets the record");
+        CHECK(ResumeErrorHold(error) == AutorunnerMode::Off && error.mode == AutorunnerMode::Full, "error hold: nothing to end twice");
+        error.stopOnErrorPausedMode = AutorunnerMode::Full; // a leftover record under a mode set since
+        CHECK(!ErrorHoldActive(error) && WhyRunnerPaused(error) == RunnerPauseCause::None, "error hold: a record under Auto is inert");
+
+        AutorunnerState held;
+        held.mode = AutorunnerMode::Full;
+        TakeInterruptHold(held, now);
+        CHECK(WhyRunnerPaused(held) == RunnerPauseCause::Interrupted && RunnerComesBackAs(held) == AutorunnerMode::Full &&
+                  std::wstring{ RunnerPauseReason(held) }.find(L"interrupted a turn") != std::wstring::npos,
+              "why: an interrupt hold names the interrupt");
+
+        AutorunnerState lost;
+        lost.mode = AutorunnerMode::Full;
+        PauseForUndeliveredPrompt(lost, L"p1");
+        CHECK(lost.mode == AutorunnerMode::Off && WhyRunnerPaused(lost) == RunnerPauseCause::Undelivered && lost.undeliveredPausedMode == AutorunnerMode::Full &&
+                  lost.undeliveredPausedPromptId == L"p1" && RunnerComesBackAs(lost) == AutorunnerMode::Off &&
+                  std::wstring{ RunnerPauseReason(lost) }.find(L"did not reach Claude") != std::wstring::npos,
+              "undelivered: Paused, on record, and it does not promise to come back by itself");
+        PauseForUndeliveredPrompt(lost, L"p2");
+        CHECK(lost.undeliveredPausedMode == AutorunnerMode::Full && lost.undeliveredPausedPromptId == L"p1", "undelivered: a second lost prompt keeps the first one's record (only that one names a mode)");
+        CHECK(ResumeAfterWrongVerdict(lost, L"p2") == AutorunnerMode::Off && lost.mode == AutorunnerMode::Off, "undelivered: another prompt's report does not end this pause");
+        CHECK(ResumeAfterWrongVerdict(lost, L"p1") == AutorunnerMode::Full && lost.mode == AutorunnerMode::Full && lost.undeliveredPausedPromptId.empty(),
+              "undelivered: that prompt's own report takes the pause back");
+
+        AutorunnerState user;
+        PauseForUndeliveredPrompt(user, L"p3");
+        CHECK(user.mode == AutorunnerMode::Off && WhyRunnerPaused(user) == RunnerPauseCause::None, "undelivered: a runner the user had paused loses nothing, so nothing is recorded");
+
+        AutorunnerState heldThenLost;
+        heldThenLost.mode = AutorunnerMode::Full;
+        TakeInterruptHold(heldThenLost, now);
+        PauseForUndeliveredPrompt(heldThenLost, L"p4");
+        CHECK(!InterruptHoldActive(heldThenLost) && WhyRunnerPaused(heldThenLost) == RunnerPauseCause::Undelivered && heldThenLost.undeliveredPausedMode == AutorunnerMode::Full,
+              "undelivered: it outranks an interrupt hold (no resume on the next message) and keeps the mode that hold had");
+        ClearInterruptHold(heldThenLost);
+        CHECK(heldThenLost.mode == AutorunnerMode::Off && WhyRunnerPaused(heldThenLost) == RunnerPauseCause::None, "every mode decision forgets the reason (ClearInterruptHold)");
+    }
+
+    // ---- when an error pause is over ----
+    {
+        auto s = MakeSession(L"eh", SessionState::Running);
+        s.live = true;
+        s.started = true;
+        s.autorunner.stopOnErrorPausedMode = AutorunnerMode::Full;
+        s.autorunner.stopOnErrorPausedEpisodeMs = now;
+        CHECK(ErrorHoldEnds(s), "error over: a turn runs again");
+        s.state = SessionState::WaitingForInput;
+        CHECK(ErrorHoldEnds(s), "error over: a turn finished, or the error was released from the tail");
+        s.state = SessionState::NeedsApproval;
+        CHECK(ErrorHoldEnds(s), "error over: it asks for an approval");
+        s.state = SessionState::Idle;
+        CHECK(ErrorHoldEnds(s), "error over: its claude runs and sits at rest without an error");
+        s.state = SessionState::Error;
+        CHECK(!ErrorHoldEnds(s), "error not over: still in Error");
+        s.state = SessionState::Done;
+        CHECK(!ErrorHoldEnds(s), "error not over: its claude has ended");
+        s.state = SessionState::Idle;
+        s.started = false;
+        CHECK(!ErrorHoldEnds(s), "error not over: a dormant tab's Idle is only what a restore makes of an Error");
+        s.external = true;
+        CHECK(ErrorHoldEnds(s), "error over: an adopted session has no started fact of its own");
+        s.external = false;
+        s.started = true;
+        s.live = false;
+        CHECK(!ErrorHoldEnds(s), "error not over: a closed session");
+        s.live = true;
+        s.autorunner.stopOnErrorPausedMode = AutorunnerMode::Off;
+        CHECK(!ErrorHoldEnds(s), "the user's own Paused is never ended by a session that works");
+    }
+
+    // ---- the scheduler: an error pauses, a recovery gives back, a new error pauses again ----
+    {
+        auto reg = std::make_shared<SessionRegistry>();
+        Scheduler sched{ reg };
+        {
+            auto s = MakeSession(L"er", SessionState::Running);
+            s.live = true;
+            s.started = true;
+            s.autorunner.mode = AutorunnerMode::Full;
+            s.autorunner.stopOnError = true;
+            reg->Upsert(s);
+        }
+        reg->Update(L"er", [](SessionInfo& ss) { ss.state = SessionState::Error; });
+        const auto errored = reg->Get(L"er");
+        sched.OnObserved(*errored);
+        auto s = reg->Get(L"er");
+        CHECK(s && ErrorHoldActive(s->autorunner), "scheduler: an Error pauses the runner, on record");
+        CHECK(s && DecideAdvance(*s, now, 0, false).reason.find(L"error hold") != std::wstring::npos, "DecideAdvance: names the error hold");
+
+        // The user types a retry: the turn runs, and that alone gives the runner back.
+        {
+            auto ups = UPS(L"er", L"try again");
+            ups.ts = NowMsTest();
+            reg->OnHookEvent(ups);
+        }
+        CHECK(reg->Get(L"er")->autorunner.mode == AutorunnerMode::Off, "scheduler: the message itself moves no mode (the registry leaves it to the scheduler)");
+        sched.OnObserved(*reg->Get(L"er"));
+        s = reg->Get(L"er");
+        CHECK(s && s->autorunner.mode == AutorunnerMode::Full && WhyRunnerPaused(s->autorunner) == RunnerPauseCause::None, "scheduler: the session runs again -> Auto is back");
+
+        // An old snapshot of the error, delivered late: the record has moved on, so nothing is paused for it.
+        sched.OnObserved(*errored);
+        s = reg->Get(L"er");
+        CHECK(s && s->autorunner.mode == AutorunnerMode::Full, "scheduler: a late snapshot of an error that is over pauses nothing");
+
+        // It fails again: paused again — a lasting outage still stops the queue.
+        reg->Update(L"er", [](SessionInfo& ss) { ss.state = SessionState::Error; });
+        sched.OnObserved(*reg->Get(L"er"));
+        s = reg->Get(L"er");
+        CHECK(s && ErrorHoldActive(s->autorunner), "scheduler: a new error pauses again");
+
+        // The user picks Paused while it sits in Error: a recovery no longer moves the runner.
+        reg->Update(L"er", [](SessionInfo& ss) {
+            ss.autorunner.mode = AutorunnerMode::Off;
+            ClearInterruptHold(ss.autorunner);
+        });
+        reg->Update(L"er", [](SessionInfo& ss) { ss.state = SessionState::Running; });
+        sched.OnObserved(*reg->Get(L"er"));
+        s = reg->Get(L"er");
+        CHECK(s && s->autorunner.mode == AutorunnerMode::Off, "scheduler: a Paused the user picked meanwhile stays");
+    }
+
+    // ---- the app restart, the shape behind most pauses: the tab comes back dormant and in Error, its turn goes on later ----
+    {
+        auto reg = std::make_shared<SessionRegistry>();
+        Scheduler sched{ reg };
+        {
+            auto s = MakeSession(L"rs", SessionState::Error);
+            s.live = true;
+            s.started = false; // a window-restored tab: its claude is not started yet
+            s.autorunner.mode = AutorunnerMode::Full;
+            s.autorunner.stopOnError = true;
+            reg->Upsert(s);
+        }
+        sched.OnObserved(*reg->Get(L"rs"));
+        auto s = reg->Get(L"rs");
+        CHECK(s && ErrorHoldActive(s->autorunner), "restart: the cut-off turn reads Error and pauses the runner");
+        reg->SetStarted(L"rs", true);
+        sched.OnObserved(*reg->Get(L"rs"));
+        s = reg->Get(L"rs");
+        CHECK(s && ErrorHoldActive(s->autorunner), "restart: a started claude is no recovery while the session still reads Error");
+        reg->Update(L"rs", [](SessionInfo& ss) { ss.state = SessionState::Running; });
+        sched.OnObserved(*reg->Get(L"rs"));
+        s = reg->Get(L"rs");
+        CHECK(s && s->autorunner.mode == AutorunnerMode::Full, "restart: the turn goes on -> the runner is on Auto again");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// DELIVERY.md §22 — the prompt behind a message that does not read like it: claude put a paste in the place of its label, or the
+// report came late. Pins the pure pick (PromptBehindMessage) and both registry seams (the hook, the transcript), the row's text
+// after it, and what a late report undoes: the Failed mark and the pause that verdict made.
+// ---------------------------------------------------------------------------------------------
+void TestPromptBehindMessage()
+{
+    std::wprintf(L"The prompt behind a rewritten or late message (DELIVERY.md 22):\n");
+    const int64_t now = NowMsTest();
+    // The lost message's shape: a typed line and a paste of three line breaks, queued as the input box showed it.
+    const std::wstring asQueued = L"Kindly complete:\n[Pasted text #3 +3 lines]";
+    const std::wstring asSaid = L"Kindly complete:\nstep 4\nthe drawing surface\nits tests\nits documentation";
+    const std::wstring asReported = L"Kindly complete:\n\n\n<pasted_content id=\"8edc\">\nstep 4\nthe drawing surface\nits tests\nits documentation\n</pasted_content id=\"8edc\">\n";
+    const auto delivered = [](const std::wstring& id, const std::wstring& text, int64_t injectedAt, bool verified) {
+        QueuedPrompt p;
+        p.id = id;
+        p.label = text.substr(0, 20);
+        p.text = text;
+        p.status = PromptStatus::Sent;
+        p.origin = PromptOrigin::Autorun;
+        p.sentAtUnixMs = injectedAt;
+        p.injectedAtUnixMs = injectedAt;
+        p.commitVerified = verified;
+        return p;
+    };
+
+    // ---- the pure pick ----
+    {
+        std::vector<QueuedPrompt> q{ delivered(L"a", asQueued, now, true) };
+        CHECK(PromptBehindMessage(q, asReported, now + 600) == &q[0], "pick: a verified prompt is behind its rewritten message");
+        CHECK(PromptBehindMessage(q, asReported, now - 1500) == &q[0], "pick: the stamp is taken after the Enter, so a message may read slightly older");
+        CHECK(PromptBehindMessage(q, asReported, now - 60000) == nullptr, "pick: never behind an older message (a replayed transcript)");
+        CHECK(PromptBehindMessage(q, asReported, now + kPromptMessageLateMs + 1) == nullptr, "pick: other words count for half a minute only");
+        CHECK(PromptBehindMessage(q, asReported, 0) == nullptr, "pick: a message without a time proves nothing");
+        CHECK(PromptBehindMessage(q, L"how is it going?", now + 600) == nullptr, "pick: not behind the user's own next message");
+        q[0].commitVerified = false;
+        CHECK(PromptBehindMessage(q, asReported, now + 600) == nullptr, "pick: after a blind paste only the prompt's own words count");
+        q[0].commitVerified = true;
+        q[0].echoed = true;
+        CHECK(PromptBehindMessage(q, asReported, now + 600) == nullptr, "pick: a prompt with its message found is out");
+        q[0].echoed = false;
+        q[0].injectedAtUnixMs = 0;
+        CHECK(PromptBehindMessage(q, asReported, now + 600) == nullptr, "pick: a prompt that was never typed is out");
+        q[0].injectedAtUnixMs = now;
+        q[0].origin = PromptOrigin::Typed;
+        CHECK(PromptBehindMessage(q, asReported, now + 600) == nullptr, "pick: a message the user typed is no delivery");
+
+        std::vector<QueuedPrompt> late{ delivered(L"b", L"run the suite", now, false) };
+        CHECK(PromptBehindMessage(late, L"run the suite", now + 17000) == &late[0], "pick: its own words, 17 s later");
+        late[0].status = PromptStatus::Failed;
+        CHECK(PromptBehindMessage(late, L"run the suite", now + 60000) == &late[0], "pick: ...also once a verdict called it failed");
+        CHECK(PromptBehindMessage(late, L"run the suite", now + kPromptSameWordsLateMs + 1) == nullptr, "pick: ...but not for ever");
+        late[0].status = PromptStatus::Pending;
+        CHECK(PromptBehindMessage(late, L"run the suite", now + 600) == nullptr, "pick: a waiting prompt is behind nothing");
+
+        std::vector<QueuedPrompt> two{ delivered(L"second", asQueued, now + 1000, true), delivered(L"first", asQueued, now, true) };
+        CHECK(PromptBehindMessage(two, asReported, now + 1500) == &two[1], "pick: the oldest delivery answers first");
+
+        std::vector<QueuedPrompt> command{ delivered(L"c", L"/compact", now, true) };
+        CHECK(PromptBehindMessage(command, L"please run /compact when you are done", now + 600) == nullptr, "pick: a command is vouched for by its own echo, never by a text around it");
+    }
+
+    const auto seed = [&](SessionRegistry& reg, const std::wstring& sid, const std::wstring& pid, const std::wstring& text, bool verified) {
+        auto s = MakeSession(sid, SessionState::WaitingForInput);
+        s.live = true;
+        s.started = true;
+        s.autorunner.mode = AutorunnerMode::Full;
+        reg.Upsert(s);
+        reg.Update(sid, [&](SessionInfo& ss) {
+            QueuedPrompt p;
+            p.id = pid;
+            p.text = text;
+            p.status = PromptStatus::Sent;
+            p.origin = PromptOrigin::Autorun;
+            p.sentAtUnixMs = NowMsTest();
+            ss.queue.push_back(p);
+        });
+        reg.MarkPromptInjected(sid, pid, {}, verified);
+    };
+    const auto hook = [](SessionRegistry& reg, const std::wstring& sid, const std::wstring& text, int64_t afterMs) {
+        auto ups = UPS(sid, text);
+        ups.ts = NowMsTest() + afterMs;
+        reg.OnHookEvent(ups);
+        return ups.ts;
+    };
+
+    // ---- the hook: a queued paste label comes back as the paste ----
+    {
+        SessionRegistry reg;
+        seed(reg, L"b1", L"p1", asQueued, true);
+        CHECK(reg.Get(L"b1")->queue[0].commitVerified, "mark: the verified commit is on the prompt");
+        const int64_t ts = hook(reg, L"b1", asReported, 300);
+        auto s = reg.Get(L"b1");
+        CHECK(s && s->queue.size() == 1 && s->queue[0].status == PromptStatus::Sent && s->queue[0].echoed, "hook: the delivered prompt is recognized, no second row is recorded");
+        CHECK(s && s->queue[0].text == asSaid && s->queue[0].label.rfind(L"Kindly complete: step 4", 0) == 0, "hook: the row says what claude got, without claude's tags");
+        CHECK(s && s->autorunner.mode == AutorunnerMode::Full, "hook: the runner stays on Auto");
+        reg.NoteExternalPrompt(L"b1", asReported, ts + 50);
+        s = reg.Get(L"b1");
+        CHECK(s && s->queue.size() == 1, "hook: the transcript's line of the same message is no second message");
+        hook(reg, L"b1", L"and the docs, please", 2000);
+        s = reg.Get(L"b1");
+        CHECK(s && s->queue.size() == 2 && s->queue[1].origin == PromptOrigin::Typed, "hook: the user's next message is still theirs");
+    }
+    // ---- the transcript alone (no hook): the same ----
+    {
+        SessionRegistry reg;
+        seed(reg, L"b2", L"p2", asQueued, true);
+        int notifies = 0;
+        const auto tok = reg.AddObserver([&](const SessionInfo&, HookEvent) { ++notifies; });
+        reg.NoteExternalPrompt(L"b2", asReported, NowMsTest() + 300);
+        const auto s = reg.Get(L"b2");
+        CHECK(s && s->queue.size() == 1 && s->queue[0].echoed && s->queue[0].text == asSaid, "transcript: the delivered prompt is recognized");
+        CHECK(notifies == 1, "transcript: the row's words moved, so the surfaces are told");
+        reg.RemoveObserver(tok);
+    }
+    // ---- no credit without proof ----
+    {
+        SessionRegistry reg;
+        seed(reg, L"b3", L"p3", asQueued, false);
+        hook(reg, L"b3", asReported, 300);
+        auto s = reg.Get(L"b3");
+        CHECK(s && s->queue.size() == 2 && !s->queue[0].echoed && s->queue[1].origin == PromptOrigin::Typed, "blind paste: a message with other words is recorded as typed, as before");
+
+        SessionRegistry alone;
+        seed(alone, L"b4", L"p4", L"[Pasted text #1 +3 lines]", true);
+        hook(alone, L"b4", L"Another Claude session sent a message:\n<teammate-message teammate_id=\"x\" color=\"red\">\n{\"type\":\"idle_notification\"}\n</teammate-message>", 200);
+        s = alone.Get(L"b4");
+        CHECK(s && s->queue.size() == 1 && !s->queue[0].echoed, "a teammate's report is never the delivery, even of a prompt that is nothing but a label");
+        hook(alone, L"b4", L"one\ntwo\nthree\nfour", 400);
+        s = alone.Get(L"b4");
+        CHECK(s && s->queue.size() == 1 && s->queue[0].echoed && s->queue[0].text == L"one\ntwo\nthree\nfour", "...and the paste it stood for is");
+    }
+    // ---- text around a verified prompt is claude's doing, never a merge with the user's draft ----
+    {
+        SessionRegistry reg;
+        seed(reg, L"b5", L"p5", L"run the whole test suite", true);
+        hook(reg, L"b5", L"[from the queue]\nrun the whole test suite", 300);
+        const auto s = reg.Get(L"b5");
+        CHECK(s && s->queue.size() == 1 && s->queue[0].status == PromptStatus::Sent && s->queue[0].echoed && s->autorunner.mode == AutorunnerMode::Full,
+              "verified: no merge verdict, no pause");
+    }
+    // ---- a late report undoes a wrong verdict ----
+    {
+        const auto failAsLost = [](SessionRegistry& reg, const std::wstring& sid) {
+            reg.Update(sid, [](SessionInfo& ss) {
+                ss.queue[0].status = PromptStatus::Failed;
+                PauseForUndeliveredPrompt(ss.autorunner, ss.queue[0].id);
+            });
+        };
+        SessionRegistry reg;
+        seed(reg, L"b6", L"p6", L"continue with the parser", false);
+        failAsLost(reg, L"b6");
+        CHECK(WhyRunnerPaused(reg.Get(L"b6")->autorunner) == RunnerPauseCause::Undelivered, "late: judged undelivered first");
+        hook(reg, L"b6", L"continue with the parser", 17000);
+        auto s = reg.Get(L"b6");
+        CHECK(s && s->queue.size() == 1 && s->queue[0].status == PromptStatus::Sent && s->queue[0].echoed, "late (hook): the Failed mark is taken back, no second row");
+        CHECK(s && s->autorunner.mode == AutorunnerMode::Full && WhyRunnerPaused(s->autorunner) == RunnerPauseCause::None, "late (hook): ...and the pause with it");
+
+        SessionRegistry pull;
+        seed(pull, L"b7", L"p7", L"continue with the parser", false);
+        failAsLost(pull, L"b7");
+        pull.NoteExternalPrompt(L"b7", L"continue with the parser", NowMsTest() + 17000);
+        s = pull.Get(L"b7");
+        CHECK(s && s->queue.size() == 1 && s->queue[0].status == PromptStatus::Sent && s->autorunner.mode == AutorunnerMode::Full, "late (transcript): the same");
+
+        SessionRegistry picked;
+        seed(picked, L"b8", L"p8", L"continue with the parser", false);
+        failAsLost(picked, L"b8");
+        picked.Update(L"b8", [](SessionInfo& ss) {
+            ss.autorunner.mode = AutorunnerMode::Off;
+            ClearInterruptHold(ss.autorunner); // the toggle's exact write: the user picked Paused since
+        });
+        hook(picked, L"b8", L"continue with the parser", 17000);
+        s = picked.Get(L"b8");
+        CHECK(s && s->queue[0].status == PromptStatus::Sent && s->autorunner.mode == AutorunnerMode::Off, "late: the prompt is delivered, and a Paused the user picked since stays");
+    }
+    // ---- a TAB: claude's paste handler writes four spaces, and the plain echo match knows it ----
+    {
+        SessionRegistry reg;
+        seed(reg, L"b10", L"p10", L"fix this:\n\tint x;", false);
+        hook(reg, L"b10", L"fix this:\n    int x;", 300);
+        const auto s = reg.Get(L"b10");
+        CHECK(s && s->queue.size() == 1 && s->queue[0].echoed && s->queue[0].text == L"fix this:\n\tint x;", "TAB: echoed, and the row keeps its own words");
+    }
+    // ---- a rolled-back prompt starts over ----
+    {
+        SessionRegistry reg;
+        seed(reg, L"b9", L"p9", L"go on", true);
+        reg.RollbackPromptToPending(L"b9", L"p9", false);
+        const auto s = reg.Get(L"b9");
+        CHECK(s && s->queue[0].status == PromptStatus::Pending && !s->queue[0].commitVerified, "rollback: the verified mark goes with the injection stamp");
     }
 }
 

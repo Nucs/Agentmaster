@@ -558,8 +558,9 @@ namespace Agentmaster
 
     /// <summary>
     /// A session's Prompt Queue Runner in one word: "auto" (it sends the next queued prompt by itself), "paused", or
-    /// "held" (paused because the user interrupted a turn; Auto again on the user's next message), each followed by
-    /// " (Pause all on)" while the global pause holds every session.
+    /// "held" (paused for now, and back to Auto by itself: the user interrupted a turn, until their next message; or the
+    /// session stopped on an error, until it works again), each followed by " (Pause all on)" while the global pause
+    /// holds every session. DescribeQueueWait names the reason.
     /// </summary>
     /// <param name="s">The session.</param>
     /// <param name="globalPause">The scheduler's Pause all.</param>

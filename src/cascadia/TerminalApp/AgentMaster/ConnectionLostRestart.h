@@ -145,7 +145,8 @@
 //   * DecideConnectionLostRestartOutcome — after the restart: healed (a real reply came back, or the turn ended out of
 //     Error), continuing (the turn runs, no reply yet), not healed, or still waiting;
 //   * ShouldGiveRunnerBackAfterRestart — the Prompt Queue Runner the stop-on-error backstop paused gets its mode back once
-//     the turn runs again (a healed turn must not leave its queue paused);
+//     the turn runs again (a healed turn must not leave its queue paused). A belt since 2026-12-25: the scheduler gives it
+//     back as soon as the session is out of Error, whoever healed it (ErrorHoldEnds, Scheduler.h; DELIVERY.md §22);
 //   * ConnectionLostRestartLedger — the process-wide memory of the restarts made, each session's series, the fleet's last
 //     heal and the wake slots (one engine per process, Rule #10);
 //   * ErrorToastThrottle — at most one Error toast per error type per 5 minutes, across the whole app;

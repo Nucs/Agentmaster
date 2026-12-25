@@ -336,6 +336,56 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
+    // Agentmaster (PENDING_INPUT.md §8f): see the header. Modeled on _PromptAddPresets, with a second button: Cancel is the
+    // default and Esc's answer, because it is the one that loses nothing (the draft stays in the input box).
+    winrt::fire_and_forget TerminalPage::_AskQueueWithoutPaste(std::wstring sessionId, std::wstring placeholder, std::function<void()> queueAnyway)
+    {
+        if (_queueWithoutPasteAsking)
+        {
+            co_return; // already asking: a double click on the mail button is one question
+        }
+        const auto presenter{ _dialogPresenter.get() };
+        if (!presenter)
+        {
+            co_return; // nowhere to ask (a window still starting): nothing is queued, the draft stays in the box
+        }
+        _queueWithoutPasteAsking = true; // set BEFORE the first co_await so a second click in the same tick dedupes
+        const auto weak = get_weak();
+        // Terminate-net: an exception escaping a fire_and_forget is std::terminate (the whole process, every window).
+        // Contain it, and re-arm the dedupe flag in the catch, or the mail button could never ask again in this window.
+        try
+        {
+            ContentDialog dialog;
+            dialog.Tag(winrt::box_value(L"agentmaster-dark")); // Agentmaster: force dark (Agent Manager UI) — see TerminalWindow::ShowDialog
+            dialog.Title(winrt::box_value(winrt::hstring{ ::Agentmaster::kQueueWithoutPasteTitle }));
+            dialog.Content(winrt::box_value(winrt::hstring{ ::Agentmaster::QueueWithoutPasteText(placeholder) }));
+            dialog.PrimaryButtonText(::Agentmaster::kQueueWithoutPasteButton);
+            dialog.CloseButtonText(L"Cancel");
+            dialog.DefaultButton(ContentDialogButton::Close);
+            const auto result = co_await presenter.ShowDialog(dialog);
+            const auto strong = weak.get();
+            if (!strong)
+            {
+                co_return; // the window closed under the question: no session of it is left to queue into from here
+            }
+            strong->_queueWithoutPasteAsking = false;
+            const bool anyway = result == ContentDialogResult::Primary;
+            ::Agentmaster::LogNav(L"queue-without-paste " + ::Agentmaster::ShortId(sessionId) + L" " + placeholder + (anyway ? L" -> queued anyway" : L" -> cancelled (the draft stays in the box)"));
+            if (anyway && queueAnyway)
+            {
+                queueAnyway();
+            }
+        }
+        catch (...)
+        {
+            if (const auto strong = weak.get())
+            {
+                strong->_queueWithoutPasteAsking = false;
+            }
+            ::Agentmaster::AgentLogCaughtException(L"_AskQueueWithoutPaste");
+        }
+    }
+
     std::optional<::Agentmaster::LaunchArgs> TerminalPage::_StoredLaunchArgsFollowingChain(const std::wstring& sessionId)
     {
         std::wstring cur = sessionId;
@@ -1419,6 +1469,8 @@ namespace winrt::TerminalApp::implementation
             // anchor, saved since 2026-10-26), so it is kept here too — the user's next message after the reopen resumes
             // the mode they had chosen, exactly as it would have without the restart. Claude Code counts an Esc-ed turn
             // as finished on resume (memory interrupted-turn-questions), so nothing but the user's own message resumes it.
+            // The ERROR HOLD (DELIVERY.md §22) is kept the same way, and this reopen may be what ends it: once the claude
+            // started here runs out of Error, Scheduler::OnObserved gives the mode back.
         }
         _sessionRegistry->Upsert(info);
 

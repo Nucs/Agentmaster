@@ -532,16 +532,14 @@ namespace winrt::TerminalApp::implementation
                 {
                     bt.Foreground(SolidColorBrush{ Colors::DodgerBlue() });
                 }
-                // Agentmaster (the INTERRUPT HOLD — DELIVERY.md §14): a gray badge on a session whose
-                // autorunner parked ITSELF (the user pressed Esc) says so — and names the mode that
-                // comes back on their next message — instead of reading like a plain "waits for you".
+                // Agentmaster (DELIVERY.md §14, §22): a gray badge on a session whose autorunner went
+                // into Paused by ITSELF says why, and what brings it back, instead of reading like a
+                // plain "waits for you".
                 std::wstring queueTip = L"Prompts already sent / total queued for this session. Blue means its Prompt Queue Runner is on Auto, so the rest will go out on their own as turns complete; gray means it is Paused and they wait for you.";
-                if (::Agentmaster::InterruptHoldActive(s.autorunner))
+                if (const std::wstring_view reason{ ::Agentmaster::RunnerPauseReason(s.autorunner) }; !reason.empty())
                 {
-                    // The UI word for the held mode (AutorunnerModeDisplayName — "Auto"), not the log word.
-                    queueTip += std::wstring{ L" Right now the runner is paused by your interrupt (Esc) and returns to " } +
-                                ::Agentmaster::AutorunnerModeDisplayName(s.autorunner.interruptHeldMode) +
-                                L" on your next message; setting the mode yourself cancels that.";
+                    queueTip += L"\n\n"; // the reason stands on its own: it is what the reader came for
+                    queueTip += reason;
                 }
                 AgentSetTitledTip(bt, L"Prompt Queue", winrt::hstring{ queueTip }, kCardTipDelay);
                 metaRow.Children().Append(bt);
@@ -2244,7 +2242,7 @@ namespace winrt::TerminalApp::implementation
             // The model (short form, the full id in its tooltip) and the context count.
             k.Add(::Agentmaster::ShortModelName(::Agentmaster::SessionDisplayModel(s), _ModelFamilies())).Add(s.currentModel).Add(s.model);
             k.AddInt(static_cast<int64_t>(s.contextTokens));
-            // The queue badge: sent / total, blue while the runner is on, and the interrupt hold's words in its tooltip.
+            // The queue badge: sent / total, blue while the runner is on, and in its tooltip why the engine paused the runner.
             int64_t sent = 0;
             for (const auto& p : s.queue)
             {
@@ -2254,12 +2252,7 @@ namespace winrt::TerminalApp::implementation
                 }
             }
             k.AddInt(static_cast<int64_t>(s.queue.size())).AddInt(sent).AddInt(static_cast<int64_t>(s.autorunner.mode));
-            const bool hold = ::Agentmaster::InterruptHoldActive(s.autorunner);
-            k.AddFlag(hold);
-            if (hold)
-            {
-                k.AddInt(static_cast<int64_t>(s.autorunner.interruptHeldMode));
-            }
+            k.AddInt(static_cast<int64_t>(::Agentmaster::WhyRunnerPaused(s.autorunner))); // the tooltip's sentence depends on the cause alone
             // The ⚡ glyph and the minutes its tooltip names.
             k.AddFlag(warmNow).AddInt(static_cast<int64_t>(_appSettings.serverCacheMinutes ? _appSettings.serverCacheMinutes : 5));
             // The Waiting-for-you countdown bar: whether there is one, and its anchor and span (its fill is the drainer's).

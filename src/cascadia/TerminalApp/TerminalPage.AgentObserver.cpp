@@ -6965,6 +6965,14 @@ namespace winrt::TerminalApp::implementation
                     self->_ClearLiveDraftForSession(sessionId);
                 }
             });
+            // Agentmaster (PENDING_INPUT.md §8f): the MAIL button met a paste label with no text behind it — the page asks
+            // before the queue gets a message with a hole in it.
+            overlay->SetQueueWithoutPasteHandler([weakThis, sessionId](const std::wstring& placeholder, std::function<void()> queueAnyway) {
+                if (auto self = weakThis.get())
+                {
+                    self->_AskQueueWithoutPaste(sessionId, placeholder, std::move(queueAnyway));
+                }
+            });
             // Agentmaster (transcript overlay): the badge copy menu's "Transcript ▸ Show" and the summary
             // panel's "Show Transcript" open THIS session's transcript in the window-level reading view —
             // a page-owned layer, so the overlay only fires this opener.
@@ -7827,8 +7835,10 @@ namespace winrt::TerminalApp::implementation
                 // §12: injection evidence for the lost-send verdict. §20: plus, for a collapsed fill, the placeholder
                 // the read-back verified — the one form in which this prompt can be recognized in the box from now on
                 // (the Enter rescue, the draft swap's submit wait). An exact commit records "" (its text identifies it).
+                // §22: and that this commit was VERIFIED — the box held this prompt and nothing else —, so the message claude
+                // reports next is recognized as this prompt even when claude changed its words on the way in.
                 const bool collapsed = verdict == ::Agentmaster::FillVerify::VerifiedCollapsed;
-                _sessionRegistry->MarkPromptInjected(sessionId, promptId, collapsed ? box : std::wstring{});
+                _sessionRegistry->MarkPromptInjected(sessionId, promptId, collapsed ? box : std::wstring{}, /*commitVerified*/ true);
                 std::wstring renderNote; // §20: which placeholder it committed as — the forensic link to later [enter-retry] lines
                 if (collapsed)
                 {

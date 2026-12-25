@@ -214,11 +214,12 @@ namespace Agentmaster
     // candidate DROPPED (whether Claude keeps it or not — one side of a comparison may carry it and
     // the other not: our sanitized paste, claude's cleaned submit, the terminal's render), lone
     // surrogates -> U+FFFD, then NFC. Claude's <pasted_content> tags round a collapsed paste go first
-    // (DELIVERY.md §21). Two texts that differ only in invisible characters, line-break flavor, those
-    // tags or canonical composition/order produce the same key. Deliberately NOT trimmed — callers
+    // (DELIVERY.md §21), and a TAB reads as the four spaces claude's paste handler makes of it (§22).
+    // Two texts that differ only in invisible characters, line-break flavor, TABs against four spaces,
+    // those tags or canonical composition/order produce the same key. Deliberately NOT trimmed — callers
     // that want the trailing-whitespace tolerance use FoldTrimPromptText (SessionModels.h).
     //   text    — any prompt-like text (a queued prompt, a hook/transcript echo, a box read-back).
-    //   returns — the normalized key; printable-ASCII-only text (+ TAB/LF) comes back unchanged.
+    //   returns — the normalized key; printable-ASCII-only text (+ LF) comes back unchanged.
     //   throws  — std::bad_alloc on allocation failure only; an ICU failure skips the NFC step (the
     //             comparison then degrades to the pre-NFC fold, never to an exception).
     std::wstring NormalizePromptTextForCompare(std::wstring_view text);

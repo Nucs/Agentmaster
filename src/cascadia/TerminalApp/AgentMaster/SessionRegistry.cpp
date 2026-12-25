@@ -63,6 +63,51 @@ namespace
     // TabTokenEq (the case-insensitive WT_SESSION/tabToken compare this TU leans on everywhere)
     // moved to SessionModels.h — the restart seam's tabToken fallback needed it too.
 
+    // Agentmaster (DELIVERY.md §22): what ConfirmDeliveredPrompt did, for its caller's log lines and notify.
+    struct DeliveryConfirmation
+    {
+        std::wstring line; // the [delivery-confirmed] line, to be logged once the registry lock is gone ("" = nothing confirmed)
+        bool runnerBack{ false }; // the runner took its mode back: a MODE change, so the line belongs in autorunner.log too
+    };
+
+    // Agentmaster (DELIVERY.md §22): a message claude reported is the delivery of `p` (PromptBehindMessage found it), although
+    // the plain echo match did not claim it. Marks the prompt arrived like that match does, and takes back what a wrong verdict
+    // did meanwhile: a Failed prompt is Sent again, and the runner gets back the mode that verdict took — unless something else
+    // paused it since (ResumeAfterWrongVerdict judges that by the prompt's id).
+    // When claude changed the words, the queue's row takes the message as claude got it, without claude's paste tags: that is
+    // what was really said, and the second report of the same message (the transcript's after the hook's, or the reverse) then
+    // finds its own words in the row instead of being recorded as another message the user typed.
+    //   s           — the session's record, under the registry's lock.
+    //   p           — the prompt, an element of s.queue. ⚠ Its text may change here: copy it first where the queued words are
+    //                 still needed (the paste journal is keyed by them).
+    //   messageText — the message as claude reported it.
+    //   seenBy      — where it was seen, for the log line: L"hook" or L"transcript".
+    //   returns     — the log line, and whether the runner's mode changed.
+    //   throws      — std::bad_alloc on allocation failure only. The prompt is marked arrived before anything can throw.
+    DeliveryConfirmation ConfirmDeliveredPrompt(Agentmaster::SessionInfo& s, Agentmaster::QueuedPrompt& p, const std::wstring& messageText, const wchar_t* seenBy)
+    {
+        using namespace Agentmaster;
+        const bool wasFailed = p.status == PromptStatus::Failed;
+        p.status = PromptStatus::Sent;
+        p.echoed = true;
+        DeliveryConfirmation done;
+        const AutorunnerMode resumed = ResumeAfterWrongVerdict(s.autorunner, p.id);
+        done.runnerBack = resumed != AutorunnerMode::Off;
+        const bool rewritten = !PromptTextsEquivalent(p.text, messageText);
+        const size_t queuedChars = p.text.size();
+        if (rewritten)
+        {
+            p.text = UnwrapPastedContent(messageText);
+            p.label = MakeLabel(p.text);
+        }
+        done.line = L"[delivery-confirmed] " + ShortId(s.id) + L" prompt " + ShortId(p.id) + L" (" + seenBy + L"): " +
+                    (rewritten ? L"claude took it with other words (" + std::to_wstring(queuedChars) + L" chars queued, " + std::to_wstring(p.text.size()) + L" reported) - the queue keeps the message as claude got it" :
+                                 std::wstring{ L"its message was reported late" }) +
+                    (wasFailed ? L"; it was marked Failed, that is taken back" : L"") +
+                    (done.runnerBack ? std::wstring{ L"; autorunner Off -> " } + AutorunnerModeLabel(resumed) + L" (that verdict had paused it)" : std::wstring{}) + L"\n";
+        return done;
+    }
+
     // Agentmaster (UI_THREAD.md §10a #4 — the lean reads): is `p` an OPEN prompt — one the SessionScanner can
     // still act on? Pending and the legacy Held wait to be sent; a Sent prompt that is not yet echoed is a
     // delivery the scanner must confirm or judge lost. Everything else is completed history.
@@ -1034,6 +1079,7 @@ namespace Agentmaster
         std::wstring holdTrace; // DELIVERY.md §14: the [interrupt-resume] line (both logs), filled under the lock
         std::wstring lineageTrace; // the summary's conversation chain: the [lineage] /clear pairing line, filled under the lock
         std::wstring echoedPromptText; // DELIVERY.md §20: the text of the prompt this UPS echoed — its fill leaves the paste journal after the lock
+        DeliveryConfirmation confirmed; // DELIVERY.md §22: the prompt the second look found behind this UPS; its line is logged after the lock
         // SESSION_NOTES.md §5: a `/branch` recognized below (the conversation it branched from, and the branch) — its note is
         // carried AFTER the lock: the session store reads and writes files, never under the registry's lock.
         std::wstring branchNoteFrom;
@@ -1383,6 +1429,21 @@ namespace Agentmaster
                         break;
                     }
                 }
+                // DELIVERY.md §22 — the SECOND LOOK. The scan above knows a delivery by its exact words, within seconds
+                // of the send. A delivered prompt can come back otherwise: with other words (the box held a paste label,
+                // and claude put the paste in its place), or late, when a verdict has already called it lost. Judged by
+                // that scan alone such a message was recorded as typed by the user, and the prompt it was — Failed, with
+                // the runner Paused behind it. BEFORE the merge classifier on purpose: a verified commit sent the prompt
+                // alone, so more text around it is claude's doing, never the user's draft.
+                if (!isEcho && !IsNoiseUserPrompt(msg.promptText))
+                {
+                    if (QueuedPrompt* const p = PromptBehindMessage(s.queue, msg.promptText, msg.ts != 0 ? msg.ts : now))
+                    {
+                        isEcho = true;
+                        echoedPromptText = p->text; // the words that were PASTED: the row may take claude's words below
+                        confirmed = ConfirmDeliveredPrompt(s, *p, msg.promptText, L"hook");
+                    }
+                }
                 // Agentmaster (DELIVERY_PLAN.md R7 — the MERGE classifier): a non-echo message that
                 // ENDS WITH an awaited Sent+unechoed prompt's text is a MERGED submit — pre-existing
                 // box content + our pasted prompt committed as ONE message (Incident 3's 4205-char
@@ -1402,10 +1463,10 @@ namespace Agentmaster
                             (now - p.sentAtUnixMs) < kEchoWindowMs && PromptSwallowedByMessage(msg.promptText, p.text))
                         {
                             p.status = PromptStatus::Failed;
-                            s.autorunner.mode = AutorunnerMode::Off;
-                            // The INTERRUPT HOLD (DELIVERY.md §14): a backstop pause is STICKY — cancel any
-                            // pending resume, or this very (merged) message would un-pause it below.
-                            ClearInterruptHold(s.autorunner);
+                            // The INTERRUPT HOLD (DELIVERY.md §14): a backstop pause is STICKY — it cancels any
+                            // pending resume, or this very (merged) message would un-pause it below. §22: and it
+                            // leaves its record, so the surfaces can say why the runner is Paused.
+                            PauseForUndeliveredPrompt(s.autorunner, p.id);
                             mergedPromptId = p.id;
                             mergeTrace = L"[merge-detected] " + ShortId(msg.sessionId) + L" prompt " + ShortId(p.id) +
                                          L" \"" + p.label + L"\" swallowed into a " + std::to_wstring(msg.promptText.size()) +
@@ -1481,6 +1542,15 @@ namespace Agentmaster
             // fingerprint, so a phantom/duplicate UPS is self-evident from hooks.log (two deliveries
             // of one message share a hash; the empty twins read chars=0). Logged outside the lock.
             AppendStateLog(L"hooks.log", upsTrace);
+        }
+        if (!confirmed.line.empty())
+        {
+            // DELIVERY.md §22: right after its [ups] line, which reads "echo consumed" for both ways to know an echo.
+            AppendStateLog(L"hooks.log", confirmed.line);
+            if (confirmed.runnerBack)
+            {
+                AppendStateLog(L"autorunner.log", confirmed.line);
+            }
         }
         if (!mergeTrace.empty())
         {
@@ -2522,6 +2592,7 @@ namespace Agentmaster
         std::wstring mergeTrace; // DELIVERY_PLAN.md R7: the pull-side [merge-detected] line
         std::wstring holdTrace; // DELIVERY.md §14: the pull-side [interrupt-resume] line
         std::wstring echoedPromptText; // DELIVERY.md §20: the prompt this line vouched for — its fill leaves the paste journal after the lock
+        DeliveryConfirmation confirmed; // DELIVERY.md §22: the prompt the second look found behind this line; its log line is written after the lock
         {
             std::lock_guard guard{ _mtx };
             const auto it = _sessions.find(id);
@@ -2585,6 +2656,21 @@ namespace Agentmaster
                     break; // consume at most one — mirrors the push consume's one-echo-per-injection rule
                 }
             }
+            // DELIVERY.md §22 — the SECOND LOOK's pull twin (OnHookEvent has the why): the line matches no Sent row's
+            // words, but a delivered prompt can still be behind it. It also reaches a prompt a verdict has called lost: the
+            // scan above skips every row that is not Sent. The caller never passes protocol traffic, which this look must
+            // not judge; a line without its own time (observedUnixMs == 0) proves nothing and is recorded as before.
+            if (!alreadyRecorded)
+            {
+                if (QueuedPrompt* const p = PromptBehindMessage(s.queue, text, observedUnixMs))
+                {
+                    alreadyRecorded = true;
+                    echoedPromptText = p->text; // the words that were PASTED: the row may take claude's words below
+                    confirmed = ConfirmDeliveredPrompt(s, *p, text, L"transcript");
+                    snapshot = s;
+                    changed = true; // not quiet like the plain consume: the row's words, its Failed mark or the runner's mode moved
+                }
+            }
             // Agentmaster (DELIVERY_PLAN.md R7 — the merge classifier's PULL twin): a transcript user
             // line that fold-matched nothing but ENDS WITH an awaited Sent+unechoed prompt is the
             // MERGED submit observed from the pull side (a no-hook session, or a push delivery whose
@@ -2601,10 +2687,10 @@ namespace Agentmaster
                         PromptSwallowedByMessage(text, p.text))
                     {
                         p.status = PromptStatus::Failed;
-                        s.autorunner.mode = AutorunnerMode::Off;
-                        // The INTERRUPT HOLD (DELIVERY.md §14): a backstop pause is STICKY — cancel any
-                        // pending resume, or this very (merged) line would un-pause it below.
-                        ClearInterruptHold(s.autorunner);
+                        // The INTERRUPT HOLD (DELIVERY.md §14): a backstop pause is STICKY — it cancels any
+                        // pending resume, or this very (merged) line would un-pause it below. §22: and it leaves
+                        // its record, so the surfaces can say why the runner is Paused.
+                        PauseForUndeliveredPrompt(s.autorunner, p.id);
                         mergeTrace = L"[merge-detected] " + ShortId(id) + L" prompt " + ShortId(p.id) +
                                      L" \"" + p.label + L"\" swallowed into a " + std::to_wstring(text.size()) +
                                      L"-char transcript message (pull side - marked Failed, autorunner paused)\n";
@@ -2654,6 +2740,14 @@ namespace Agentmaster
         if (!pullEchoTrace.empty())
         {
             AppendStateLog(L"hooks.log", pullEchoTrace); // outside the lock, like every trace here
+        }
+        if (!confirmed.line.empty())
+        {
+            AppendStateLog(L"hooks.log", confirmed.line); // DELIVERY.md §22: the pull side's [delivery-confirmed]
+            if (confirmed.runnerBack)
+            {
+                AppendStateLog(L"autorunner.log", confirmed.line);
+            }
         }
         if (!echoedPromptText.empty())
         {
@@ -2989,7 +3083,7 @@ namespace Agentmaster
     // Agentmaster (DELIVERY.md §12 — INJECTION EVIDENCE): see the header. Quiet by design (the
     // [delivered] log line at the call site is the observability; the echo machinery carries the
     // visible consequences).
-    void SessionRegistry::MarkPromptInjected(const std::wstring& id, const std::wstring& promptId, const std::wstring& committedRender)
+    void SessionRegistry::MarkPromptInjected(const std::wstring& id, const std::wstring& promptId, const std::wstring& committedRender, bool commitVerified)
     {
         if (promptId.empty())
         {
@@ -3006,6 +3100,7 @@ namespace Agentmaster
             if (p.id == promptId && p.status == PromptStatus::Sent)
             {
                 p.injectedAtUnixMs = NowMs();
+                p.commitVerified = commitVerified; // §22: overwritten like the render below, for the same reason
                 // DELIVERY.md §20: ALWAYS overwritten, never merged — the render describes THIS injection
                 // only, so an exact commit (or an unverified one) must clear the placeholder an earlier,
                 // rolled-back attempt left. The stamp above is what TrustedCommittedRender anchors on.
@@ -3118,6 +3213,7 @@ namespace Agentmaster
                 p.echoed = false;
                 p.injectedAtUnixMs = 0; // §12: a rolled-back prompt's next send is a fresh delivery
                 p.committedRender.clear(); // §20: that delivery verifies (and records) its own render
+                p.commitVerified = false; // §22: ...and proves its own commit
                 if (p.attempts > 0)
                 {
                     p.attempts -= 1;

@@ -1638,11 +1638,12 @@ and the search rows):
   activity newer than the user's last visit of its tab (`readUnixMs < lastActivityUnixMs`, the Waiting-for-you decay's
   test). `readUnixMs` is transient: after a restart every waiting session reads unread until its tab is visited. It is
   the registry's read stamp, not a window's flash ring.
-- `SessionRunnerWord`: `auto`, `paused`, `held` (an interrupt's hold, Auto again on the user's next message), each
+- `SessionRunnerWord`: `auto`, `paused`, `held` (a pause that ends by itself: an interrupt's hold, Auto again on the user's
+  next message, or an error's, Auto again once the session works — DELIVERY.md §14, §22), each
   with ` (Pause all on)` while the global pause holds; none for a managed Codex (it has no runner).
 - `DescribeQueueWait`: why the next queued prompt has not gone out, from the scheduler's own `DecideAdvance` (the same
   pure function the runner acts on) in plain words — Pause all, the runner paused for this session, an interrupt's
-  hold, no open tab, a dormant tab, "after the running turn ends", "after the user answers what the session asks", an
+  hold, an error's hold, the pause after an undelivered prompt, no open tab, a dormant tab, "after the running turn ends", "after the user answers what the session asks", an
   error, claude ended, the user typing, the send budget, a delivery in flight, a menu open, the box not visible, the
   last prompt not picked up yet, the Send-now-only gate, a question waiting for the answer, the 40-second status or
   queue settle, the send spacing — or "it goes out now". A reason it does not know reads `the runner holds it: <the

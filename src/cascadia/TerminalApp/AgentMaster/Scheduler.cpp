@@ -237,21 +237,28 @@ namespace Agentmaster
                 // broken step: mark the prompt Failed and PAUSE this session's autorunner (mirrors the
                 // stopOnError backstop). The user fixes the cause, then Send-now / re-arms autorunner.
                 // (Rolling back to Pending would just re-send and be re-eaten — an infinite loop.)
+                // The pause belongs to the verdict (DELIVERY.md §22): an echo that lands between the decision above
+                // and this update leaves the prompt delivered, and then nothing may be paused. Until 2026-12-25 the
+                // runner was paused whether or not a prompt was still there to fail.
+                bool failed = false;
                 _registry->Update(id, [&](SessionInfo& ss) {
                     for (auto& p : ss.queue)
                     {
                         if (p.id == plan.promptId && p.status == PromptStatus::Sent && !p.echoed)
                         {
                             p.status = PromptStatus::Failed;
+                            PauseForUndeliveredPrompt(ss.autorunner, p.id); // §14, §22: sticky (no resume on the next message), and on record
+                            failed = true;
                             break;
                         }
                     }
-                    ss.autorunner.mode = AutorunnerMode::Off;
-                    ClearInterruptHold(ss.autorunner); // DELIVERY.md §14: a backstop pause is sticky — no resume on the next message
                 });
-                AppendStateLog(L"autorunner.log",
-                               L"[enter-retry-giveup] " + id + L" (turn never started after " +
-                                   std::to_wstring(kEnterRetryMax) + L" Enter retries; marked Failed, autorunner paused)\n");
+                if (failed)
+                {
+                    AppendStateLog(L"autorunner.log",
+                                   L"[enter-retry-giveup] " + id + L" (turn never started after " +
+                                       std::to_wstring(kEnterRetryMax) + L" Enter retries; marked Failed, autorunner paused)\n");
+                }
             }
             else if (plan.action == EnterRetryAction::Retry)
             {
@@ -674,30 +681,56 @@ namespace Agentmaster
             return;
         }
 
-        // stopOnError backstop: a turn that ended in Error pauses the plan. An INTERRUPT-HELD session
-        // (DELIVERY.md §14 — parked Off with a resume pending on the user's next message) counts too:
-        // the error converts the hold into a real, sticky pause, so the next message cannot resume a
-        // plan into a broken session.
-        if (s.state == SessionState::Error && s.autorunner.stopOnError &&
-            (s.autorunner.mode != AutorunnerMode::Off || InterruptHoldActive(s.autorunner)))
+        // The ERROR HOLD ends (DELIVERY.md §22): the session whose error made the backstop below pause its runner
+        // works again, so the runner takes its mode back. Every change of a session passes here, so whatever
+        // healed it — a message the user typed, a Restart, the restore wake, the automatic restart — needs no
+        // call of its own. Decided again inside the update, because this snapshot can be older than the record:
+        // the user may have picked a mode since, or the session failed once more.
+        if (ErrorHoldEnds(s))
         {
-            _registry->Update(s.id, [](SessionInfo& ss) {
+            AutorunnerMode resumed = AutorunnerMode::Off;
+            _registry->Update(s.id, [&resumed](SessionInfo& ss) {
+                if (ErrorHoldEnds(ss))
+                {
+                    resumed = ResumeErrorHold(ss.autorunner);
+                }
+            });
+            if (resumed != AutorunnerMode::Off)
+            {
+                AppendStateLog(L"autorunner.log",
+                               L"[stop-on-error] resumed " + s.id + L" (Off -> " + AutorunnerModeLabel(resumed) + L": the session is out of Error)\n");
+            }
+            return; // the update notified, and that pass — with the mode back — is the one that asks for the advance
+        }
+
+        // stopOnError backstop: a turn that ended in Error pauses the plan. A runner that is Off already has
+        // nothing to pause, an INTERRUPT-HELD one (DELIVERY.md §14 — its resume waits for the user's next message)
+        // included: that message starts a turn, and a turn that fails too pauses the runner then. ⚠ Until 2026-12-25
+        // an error turned the hold into a plain Off, which nothing ended and no surface could explain.
+        if (s.state == SessionState::Error && s.autorunner.stopOnError && s.autorunner.mode != AutorunnerMode::Off)
+        {
+            bool paused = false;
+            _registry->Update(s.id, [&paused](SessionInfo& ss) {
+                if (ss.state != SessionState::Error || ss.autorunner.mode == AutorunnerMode::Off)
+                {
+                    return; // since this snapshot was taken it went on (the error is over), or something else paused the runner
+                }
+                // Agentmaster (the ERROR HOLD — DELIVERY.md §22): remember what this pause takes away, and in which Error
+                // episode, so the runner gets it back once the session works again (ErrorHoldEnds, above; the automatic
+                // restart's own give-back, ShouldGiveRunnerBackAfterSeries, reads it too). Written AFTER
+                // ClearInterruptHold, which forgets it: every later mode decision goes through that function and cancels
+                // the give-back.
                 const AutorunnerMode pausedFrom = ss.autorunner.mode;
                 ss.autorunner.mode = AutorunnerMode::Off;
                 ClearInterruptHold(ss.autorunner);
-                // Agentmaster (HOOKS.md "Connection lost mid-response — the automatic restart"): remember what this pause
-                // took away, and in which Error episode, so the automatic restart after a cut-off response can give the mode
-                // back once the healed turn runs again (ShouldGiveRunnerBackAfterRestart). Written AFTER ClearInterruptHold,
-                // which forgets it: every later mode decision goes through that function and cancels the give-back. An
-                // interrupt hold's Off took nothing away, so nothing is recorded (Off / 0) — a hold is never given back by a
-                // restart.
-                if (pausedFrom != AutorunnerMode::Off)
-                {
-                    ss.autorunner.stopOnErrorPausedMode = pausedFrom;
-                    ss.autorunner.stopOnErrorPausedEpisodeMs = ss.stateChangedAtUnixMs;
-                }
+                ss.autorunner.stopOnErrorPausedMode = pausedFrom;
+                ss.autorunner.stopOnErrorPausedEpisodeMs = ss.stateChangedAtUnixMs;
+                paused = true;
             });
-            AppendStateLog(L"autorunner.log", L"[stop-on-error] paused " + s.id + L"\n");
+            if (paused)
+            {
+                AppendStateLog(L"autorunner.log", L"[stop-on-error] paused " + s.id + L"\n");
+            }
             return;
         }
 

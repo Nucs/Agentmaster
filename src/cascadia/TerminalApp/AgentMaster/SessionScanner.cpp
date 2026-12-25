@@ -1759,8 +1759,7 @@ namespace Agentmaster
                             {
                                 p.status = PromptStatus::Failed;
                                 label = p.label;
-                                live.autorunner.mode = AutorunnerMode::Off;
-                                ClearInterruptHold(live.autorunner); // DELIVERY.md §14: a backstop pause is sticky — no resume on the next message
+                                PauseForUndeliveredPrompt(live.autorunner, p.id); // DELIVERY.md §14, §22: sticky (no resume on the next message), and on record
                                 applied = true;
                             }
                         }

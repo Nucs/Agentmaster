@@ -561,10 +561,13 @@ and shells comes back per park; the cost is a 3–5 s wake the next time the tab
   box is contained in the draft, or both exceed 50 chars and agree ≥ 80% by `DraftSimilarityPercent`).
   The placeholder text advertises the pull. Logged `[nav] compose pull-draft <sid8> src=… how=…`.
   ⚠ A text-only edit of the draft in the terminal raises no notify, so the button updates on the next
-  Manager interaction (PENDING_INPUT.md §8a–§8b).
+  Manager interaction (PENDING_INPUT.md §8a–§8b). A long paste shows here as its label, as in the tab, and is
+  queued and sent with its real text (`_ComposedPrompt`, §8f).
 - **The runner toggle** at the tab's top right: gray ○ Paused / green ● Auto, flipping on click
-  (`_CycleAutorunner` / `_UpdateAutorunnerButton`); an interrupt hold reads
-  `Paused → Auto on your next message` (hollow, green).
+  (`_CycleAutorunner` / `_UpdateAutorunnerButton`). A pause the runner made itself says why (DELIVERY.md §22): an
+  interrupt hold reads `Paused → Auto on your next message`, an error's pause `Paused → Auto once the session works
+  again` (both hollow, green), the pause after an undelivered prompt `Paused, a prompt did not reach Claude`
+  (goldenrod).
 - **The queue view** shows every message the session got: a chronological SENT summary (each row tagged
   **auto** in blue — queued and injected by Agentmaster — or **typed** in amber — typed into the
   terminal) over UPCOMING (Pending / Held).

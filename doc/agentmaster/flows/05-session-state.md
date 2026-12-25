@@ -352,7 +352,7 @@ continue it.") — never a ready Idle the runner would send into.
 1. **Mid-turn.** *Do:* `[[mock bash "echo a"; hold g1; reply "end"]]` (a tool result, then a held response).
 2. **Kill.** *Do:* kill the GUI process (only `Agentmaster.exe`; the hosts drain and end the claudes).
 3. **Reopen.** *Do:* relaunch, Yes to reopen. *Expect:* the dormant tab reads Error with the cut-off
-   message; the runner of that session goes Paused (stop-on-error). *Check:* [LOG] scanner.log
+   message; the runner of that session is paused (stop-on-error) until the turn went on (PQR-K13). *Check:* [LOG] scanner.log
    `[recon-cutoff]`; [ENG] `midTurnAtRestore` was set.
 4. **Continue.** *Do:* enter the tab (claude resumes; with `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1` it continues
    by itself) — or type `go on [[mock reply "ok"]]`. *Expect:* Running, then Waiting.

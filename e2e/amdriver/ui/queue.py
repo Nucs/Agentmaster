@@ -3,7 +3,8 @@ session's history and queue, its runner toggle, Send now) and the toolbar's glob
 
 What the tab holds (AgentManagerContent.AutoTesting.cpp `_RebuildPlan`; the layout in AgentManagerContent.cpp):
     toggle       a button whose content is a dot and the label "Prompt Queue Runner: Auto" / "…: Paused" /
-                 "…: Paused → Auto on your next message" (the interrupt hold) — on 0.8.0 the button has NO name
+                 "…: Paused → Auto on your next message" (the interrupt hold), and since 2026-12-25 two more pauses
+                 the runner makes itself (RUNNER_MODES below) — on 0.8.0 the button has NO name
                  (its content is a panel), so it is found by the label among its texts; a build with the
                  accessibility metadata (2026-10-23, not 0.8.0) names it by the label, gives it the id
                  `am.mgr.queue.runner` and the mode alone as its item status
@@ -36,8 +37,14 @@ from ..waits import wait_until
 
 RUNNER_PREFIX = "Prompt Queue Runner: "
 """The toggle's label starts with this; the mode follows."""
-RUNNER_MODES = ("Auto", "Paused", "Paused → Auto on your next message")
-"""What the toggle can say after the prefix: Auto, Paused, and the interrupt hold (DELIVERY.md §14)."""
+ERROR_HOLD = "Paused → Auto once the session works again"
+"""The toggle while stop-on-error pauses the runner of a session in Error (DELIVERY.md §22): it goes back to Auto by itself
+once a turn runs again. A build without PQR-K13's fix reads plain "Paused" there, and stays so."""
+UNDELIVERED = "Paused, a prompt did not reach Claude"
+"""The toggle after a queued prompt was judged undelivered (DELIVERY.md §22): Paused until the user switches it back."""
+RUNNER_MODES = ("Auto", "Paused", "Paused → Auto on your next message", ERROR_HOLD, UNDELIVERED)
+"""What the toggle can say after the prefix: Auto, Paused (the user's own), the interrupt hold (DELIVERY.md §14), and the two
+other pauses the runner makes itself (§22)."""
 RUNNER_ID = "am.mgr.queue.runner"
 """The toggle's AutomationId on a build with the accessibility metadata (not 0.8.0)."""
 PAUSE_ALL = "Pause Prompt Queue Runner"
@@ -228,8 +235,8 @@ class PromptQueuePane:
         return next((el for el in self.page.controls() if self._is_toggle(el)), None)
 
     def mode(self) -> str:
-        """The selected session's runner mode as the toggle says it: "Auto", "Paused", or "Paused → Auto on your
-        next message" (the interrupt hold).
+        """The selected session's runner mode as the toggle says it: "Auto", "Paused", or a pause the runner made
+        itself, with its reason ("Paused → Auto on your next message": RUNNER_MODES).
 
         Returns:
             The mode.
@@ -242,7 +249,8 @@ class PromptQueuePane:
         return self._toggle_label(el)[len(RUNNER_PREFIX):]
 
     def click_toggle(self, timeout_s: float = 10.0) -> str:
-        """Click the runner toggle (Paused ↔ Auto; from the interrupt hold, to Auto) and wait for the new mode.
+        """Click the runner toggle (Paused ↔ Auto; from any pause the runner made itself, to Auto) and wait for the new
+        mode.
 
         Args:
             timeout_s: How long the change may take.

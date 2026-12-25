@@ -1664,7 +1664,7 @@ namespace winrt::TerminalApp::implementation
         panel.Children().Append(_setMaxAutoSends);
         _setStopOnError = ToggleSwitch{};
         _setStopOnError.Header(winrt::box_value(L"Stop on error"));
-        AgentSetTip(_setStopOnError, L"When on, the Prompt Queue Runner halts a session's queue as soon as it enters the Error state instead of sending the next prompt.");
+        AgentSetTip(_setStopOnError, L"When on, the Prompt Queue Runner pauses a session's queue as soon as the session enters the Error state, instead of sending the next prompt. It goes back to Auto by itself once the session works again (\x201CPaused \x2192 Auto\x201D).");
         panel.Children().Append(_setStopOnError);
         _setPauseOnHuman = ToggleSwitch{};
         _setPauseOnHuman.Header(winrt::box_value(L"Pause on human input (not wired up yet)"));

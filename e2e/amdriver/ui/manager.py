@@ -27,7 +27,7 @@ glyph button above gets an AutomationId (`am.mgr.board.card.<key>`, `am.mgr.tree
 nameless ones a NAME (a card / a row = its title, the cog = "Settings", the compose icons = "Jump to tab" / "Send now" /
 "Add to queue", ⋯ = "More actions"), and the stateful ones an ItemStatus: a card "running; unsent draft; selected", a
 tree row the same plus "in another window", a queue row "pending" / "sent; auto" / "sent; typed" / "failed" (+
-"selected"), the runner toggle its mode ("Auto", "Paused", "Paused → Auto on your next message"). The readers here use
+"selected"), the runner toggle its mode ("Auto", "Paused", "Paused → Auto on your next message" …: queue.RUNNER_MODES). The readers here use
 them when present (`Card.selected`, `ManagerPage.selected_card`, `compose_buttons`) and fall back to the 0.8.0 way
 (texts, positions, effects) when they are not.
 """

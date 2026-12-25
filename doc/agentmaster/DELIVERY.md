@@ -9,6 +9,8 @@
 > 1–16 are kept as they were written. Where they say "Tests Autorunner" or "Auto Testing", read the
 > new names. Where they describe the SemiAuto mode, its arming or its Confirm click, or a
 > dev-or-debug gate, that part no longer exists.
+> **When is a runner Paused, why, and what ends it: §22 (2026-12-25).** Where an older section says that a
+> pause after an error lasts until the user re-arms the runner, §22 holds: it ends once the session works again.
 
 ## 1. The problem — four actors, no shared fact
 
@@ -667,17 +669,17 @@ genuinely IS ready for input. The missing fact is *who* should supply that input
    pending resume is gone and the human's explicit choice stands until the NEXT interrupt arms the
    mechanism again (the `[nav] autorunner … -> X (cancels the interrupt hold)` suffix marks it).
 
-**Precedence — a backstop pause always wins.** Every engine pause (`stop-on-error`,
-`enter-retry-giveup`, `lost-send`, the push AND pull merge verdicts) clears the hold beside its
-`mode = Off`, so a backstop pause is never silently undone by the next message; the merged-submit
-verdict in particular runs BEFORE the resume check on the very message that drew it. stop-on-error
-fires on a HELD session too (`mode != Off || InterruptHoldActive`), converting the hold into a
-real, sticky pause. **The one give-back (2026-11-08, in production 0.8.0.12):** stop-on-error records the mode it took and the Error
-episode it paused in (`AutorunnerState::stopOnErrorPausedMode` / `stopOnErrorPausedEpisodeMs`, transient; an interrupt
-hold's Off records nothing), and when the automatic restart after a cut-off response or a temporary API failure HEALS that
-episode — the turn runs again — the session gets that mode back (HOOKS.md *Connection lost mid-response — the automatic
-restart*). `ClearInterruptHold`
-forgets the record, so the user's pick and every other backstop pause still win over it. **A hold survives a reopen** (2026-10-26; in dev since 0.0.1.36, not in production — the owner's rule "we need
+**Precedence — a delivery verdict always wins.** The verdicts that a prompt was not delivered
+(`enter-retry-giveup`, `lost-send`, the push AND pull merge verdicts) clear the hold beside their
+`mode = Off` (`PauseForUndeliveredPrompt`), so such a pause is never silently undone by the next message;
+the merged-submit verdict in particular runs BEFORE the resume check on the very message that drew it. **An
+error leaves the hold alone** (§22, 2026-12-25; until then stop-on-error turned it into a plain Off for good): a
+held runner sends nothing, and the message that ends the hold starts a turn, which pauses the runner again if it
+fails. **An error's own pause gives itself back** (§22; from 2026-11-08 to 2026-12-25 only the automatic restart did it,
+HOOKS.md *Connection lost mid-response — the automatic restart*): stop-on-error records the mode it took and the Error
+episode it paused in (`AutorunnerState::stopOnErrorPausedMode` / `stopOnErrorPausedEpisodeMs`), and the session gets that
+mode back once it works again. `ClearInterruptHold`
+forgets the record, so the user's pick and every other pause still win over it. **A hold survives a reopen** (2026-10-26; in dev since 0.0.1.36, not in production — the owner's rule "we need
 the mode per session persisted"): it is part of the session's persisted mode. While a hold is active
 `sessions.json` keeps the held mode and the marker's stamp beside `mode: Off`
 (`interruptHeldMode`, `interruptHeldUnixMs`; written only then, so every other record is
@@ -703,8 +705,8 @@ UPS (at Enter time), so it cannot be the resuming message; the hold then lasts u
 message or the toggle. Coverage: `TestInterruptHold` (`tests_spawn_sched.cpp`) — the pure rules,
 the registry park (fresh-marker belt, idempotent, live-only, notify), the interrupt's synthesized
 Stop advancing into the hold, the push resume matrix (typed / Send-now echo / noise / empty /
-pre-anchor), the pull twin (pre-anchor / unstamped / fresh / deduped), the user-set cancel, and the
-stop-on-error + push/pull merge precedence.
+pre-anchor), the pull twin (pre-anchor / unstamped / fresh / deduped), the user-set cancel, an error
+while held (the hold stands), and the push/pull merge precedence.
 
 ## 15. Invisible characters — claude 2.1.277+ CANCELS an Enter that finds one (fixed: mirror the rule, fold it out of every compare) + Hebrew
 
@@ -927,8 +929,9 @@ turn. So the status held steady for 40 s, and the autorunner sent the next queue
 **The fix is in the state, not in the scheduler.** A turn that never finished, and that no process can be
 running, now reads `Error` (HOOKS.md "Cut-off turns"):
 - `DecideAdvance` already answers "not ready" for `Error`, so nothing is sent.
-- `stopOnError` (default ON) pauses that session's autorunner, as it does after an API error. The user
-  re-arms it. With `stopOnError` OFF the queue goes on after the cut-off turn has run and finished.
+- `stopOnError` (default ON) pauses that session's autorunner, as it does after an API error, until the
+  session works again (§22; until 2026-12-25 the user had to re-arm it). With `stopOnError` OFF the queue goes on
+  after the cut-off turn has run and finished.
 - The session returns to `Running` on the user's next message, on the first line of a continued turn, or
   on claude's working heartbeat (with `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1` a resumed claude continues
   the turn by itself).
@@ -1415,3 +1418,117 @@ over the payloads the real Claude Code had handed its hook: every prompt sent as
 
 **Live check after the build:** a prompt of four lines from Telegram → `[delivered] … verified=collapsed`, then `[ups] … -> echo consumed`
 (its `chars` 58 more than the delivered ones), the reaction 👨‍💻, no `[lost-send]`, no 👎.
+
+## 22. A runner that goes to Paused by itself, and a message lost with it (2026-12-25, NOT BUILT yet)
+
+**The report.** "When we have a session running and i queue a message, autorunner sometimes just goes to paused like it did for
+this session and i lost a message 7b3024ab-4f56-4507-ade3-b7832a724ce9".
+
+**What the trail showed** (production, that session, 2026-11-22):
+
+1. **00:10:55 and 00:11:10.** A turn was running. The tab badge's mail button moved two drafts into the queue. Each was a typed
+   line and a long paste, and the input box shows a long paste as a label. So the queue got `Kindly complete:⏎[Pasted text #3
+   +3 lines]` and `Kindly complete⏎[Pasted text #4 +8 lines]`, and the box was cleared. The pasted text was then nowhere.
+2. **02:04:29.** The first prompt was typed, read back (`verified=exact`) and submitted. Claude Code still knew paste #3 and put
+   its text in the label's place. 1.1 s later the hook reported 394 characters: other words than were sent, so the message was
+   recorded as typed by the user.
+3. **03:17:10.** The session was at rest and the prompt had no echo. The lost-send verdict marked it Failed and paused the runner.
+   The second prompt stayed behind that pause: a label nobody can resolve any more.
+
+**How often** (`autorunner.log` and the fleet store, 2026-12-25). Of 44 sessions active that week 24 were Paused, one of them by the
+user. In 70 days the engine paused 196 times: 185 for an error, 6 for a lost send, 5 for an Enter-retry give-up.
+
+### 22.1 The causes
+
+1. **A paste's label was queued instead of the paste.** A label means something only in the box it was typed in.
+2. **A delivery was known by its exact words alone, within 15 s.** A message Claude Code had rewritten, or one reported late, was
+   taken for the user's own, and the prompt it was for a lost one.
+3. **An error paused the runner for good.** Every restart of the app cuts running turns off. Such a tab reads Error for about 20 s,
+   until its turn goes on by itself. The pause stayed until the user clicked it away.
+4. **The Enter-retry give-up paused the runner in any case**, also when the echo arrived between its decision and its write.
+
+And nothing on screen told these pauses from one the user had chosen.
+
+### 22.2 The fix
+
+**The queue gets the real text.** Both ways to queue a tab's draft (the badge's mail button, the Agent Manager's compose box) put the
+pasted text in the label's place, and ask first when nobody has that text any more: PENDING_INPUT.md §8f.
+
+**The second look** (`PromptBehindMessage`, DraftCarry.h). Both echo seams ask it about a message that the exact match did not claim,
+before the merge verdict. A delivered prompt with no message yet is behind it when
+
+- the message has the prompt's own words, up to 10 minutes after the Enter. A prompt already marked Failed counts too; or
+- the commit was verified (`QueuedPrompt::commitVerified`: the box was read back as holding this prompt and nothing else), the message
+  came within 30 s, and nothing speaks against it (`MessageCouldBePrompt`): the words around the labels stand in it in their order, or
+  it holds the whole prompt, or at least half of the prompt is left at its two ends. A command is left out: its own echo vouches for it
+  (§18).
+
+The oldest delivery answers first. `ConfirmDeliveredPrompt` then marks the prompt Sent and echoed, puts Claude's version of the words
+into the row, and takes a wrong verdict back: the Failed mark, the pause it made, and in Telegram the "👎 Not delivered" ticket.
+
+⚠ The rule is for a verified commit only. After a blind paste the box may have held the user's draft too, so only the prompt's own words
+prove that send. ⚠ Protocol traffic never reaches it: a prompt that is nothing but a label matches any text.
+
+*Checked against this PC's history* (a replay of `hooks.log` and the store): 579 verified deliveries, 46 of them with no echo of their
+own words within 30 s. In the 11 whose texts are still stored the rule names the right message. It never took a message for another
+prompt.
+
+**A TAB reads as four spaces** in the compare key (`NormalizePromptTextForCompare`), because Claude Code's paste handler writes it so. A
+prompt with an indented snippet used to come back with other characters than were sent.
+
+**The Enter rescue waits longer before it gives up.** After its last press it waits 6 s while the box still shows the prompt, and 20 s
+(`kEnterRetryLateReportMs`) once the box does not: then the prompt was taken, and its report may be slow. On 2026-11-25 a hook came 17 s
+after the send, one second after the old verdict. The runner is paused only when a prompt was really marked Failed.
+
+**A pause after an error ends with the error** — the ERROR HOLD. Stop-on-error records the mode it took. `ErrorHoldEnds` (Scheduler.h)
+says when the pause is over: the session is open, its claude runs, and its state is neither Error nor Done. `Scheduler::OnObserved` gives
+the mode back on that very change, whoever healed the session: the user's message, a Restart, the restore wake, the automatic restart
+(whose own give-back stays as a belt). Nothing is sent by that. The queue still waits for a session at rest and settled (§16), and a
+session that fails again is paused again, so a lasting outage still stops the queue at the first prompt that meets it.
+This reverses the rule that §14 and §16 were written with ("the user re-arms it").
+
+**An error leaves an interrupt hold alone.** It used to turn the hold into a plain Off for good. A held runner sends nothing, so there is
+nothing to pause. The user's next message ends the hold as promised, and a turn that fails then pauses the runner for the error.
+
+**A pause after an undelivered prompt stays** (`PauseForUndeliveredPrompt`: the give-up, the lost send, the merge). A prompt that really
+vanished needs the user's eye before the rest of its queue goes on. Only the user ends it, or that prompt's own late message
+(`ResumeAfterWrongVerdict`).
+
+**The reason is on record and on screen** (`WhyRunnerPaused`, `RunnerPauseReason`, SessionModels.h):
+
+| Why the runner is Paused | What ends it | The tab badge | The Agent Manager's toggle |
+|---|---|---|---|
+| the user switched it off | the user | `Paused` (gray) | `Paused` |
+| the user interrupted a turn (§14) | their next message | `Paused → Auto` (green) | `Paused → Auto on your next message` |
+| the session stopped on an error | the session works again | `Paused → Auto` (green) | `Paused → Auto once the session works again` |
+| a queued prompt was not delivered | the user, or that prompt's late message | `Paused` (goldenrod) | `Paused, a prompt did not reach Claude` |
+
+The badge's tooltip, the toggle and the board card's queue tooltip say it in a sentence. `[advance-skip]` in `autorunner.log` and the AI
+search's status tool name the same reason. The record is saved with the mode, only while the pause stands (`stopOnErrorPausedMode` +
+`stopOnErrorPausedEpisodeMs`; `undeliveredPausedMode` + `undeliveredPausedPromptId`). Every mode the user picks forgets it
+(`ClearInterruptHold`).
+
+### 22.3 What it does not do
+
+- It sends no prompt a second time by itself. A resend can double a message; the Prompt Queue shows the failed one.
+- Pauses made before this build carry no record. They stay until the user switches the runner back, as a Paused of their own does.
+- A label the user queued anyway is sent as it stands. When Claude Code still holds that paste the message arrives whole, and the second
+  look recognizes it.
+
+### 22.4 Logs, tests, live checks
+
+**Logs.** `[delivery-confirmed] <sid8> prompt <id8> (hook|transcript): …` in `hooks.log`, and in `autorunner.log` too when it switched the
+runner back. `[stop-on-error] resumed <id> (Off -> Full: the session is out of Error)` in `autorunner.log`. `[pending] … queue current
+prompt: … (N paste label(s) replaced by their text)` and `[nav] queue-without-paste …` in `hooks.log`.
+
+**Tests** (written, not run yet): `TestRunnerPauses` and `TestPromptBehindMessage` (tests_spawn_sched.cpp; the changed expectations are in
+`TestEnterRetry` and `TestInterruptHold`), `TestQueuedDraftText` (tests_summary_anchor.cpp), and blocks in `TestPersistence`,
+`TestClaudeInputSanitize` and `TestTabTools`. e2e: PQR-07 E7, PQR-11 and PQR-15 now expect the runner back (`needs_fix` PQR-K13).
+
+**Live checks after the build:**
+
+1. Type a line, paste four lines, click the badge's mail button while a turn runs → the queue's row shows the pasted words. After the turn
+   and the settle window: `[delivered]`, `[ups] … -> echo consumed`, one message in the transcript, the runner still on Auto.
+2. Quit the app during a turn with a prompt queued, and start it again → the badge reads `Paused → Auto`, then `Auto` once the turn goes
+   on, and the queued prompt goes 40 s after that turn.
+3. A session in Error, then a message typed in its tab → `[stop-on-error] resumed`.

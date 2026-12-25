@@ -1071,7 +1071,7 @@ logs and UI Automation; what the runner logs, and when, is in flows/03 "Measured
 
 | Id | Test | Assertions |
 |---|---|---|
-| PQR-40 | the turn ends in a final API error (`error 400 …`) | Error (crimson, Error column); the runner pauses itself (stop-on-error); the next prompt stays Pending |
+| PQR-40 | the turn ends in a final API error (`error 400 …`) | Error (crimson, Error column); the runner pauses itself (stop-on-error); the next prompt stays Pending until the session works again (DELIVERY.md §22) |
 | PQR-41 | `error 529 … times=2` | no Error; the queue continues |
 | PQR-42 | `say "half"; drop` | Error with "Connection lost mid-response"; a Restart continues the turn (the mock receives "Continue from where you left off." after the API-error rewind, HOOKS.md) |
 | PQR-43 | the session's claude is killed mid-turn | the documented open gap: no Done; captured as a known defect until fixed (CLAUDE.md Gotcha "A killed agent leaves its fullscreen terminal modes on") |

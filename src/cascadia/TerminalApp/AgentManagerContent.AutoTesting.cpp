@@ -708,14 +708,55 @@ namespace winrt::TerminalApp::implementation
     // Autorunner (or Send now) delivers the row later, so the queue's order is the delivery order.
     // (The comment that stood above this function belonged to the launch bar's agent-toggle repaint, which moved
     // with it into AgentLaunchBar::_UpdateLaunchAgentButton.)
+    // PENDING_INPUT.md §8f: a text pulled in from a tab can hold a paste label ("[Pasted text #4 +8 lines]"). It is
+    // queued with the pasted text in the label's place; when nobody has that text any more, the user is asked first and
+    // the box keeps the text until they answer.
     void AgentManagerContent::_OnAddPrompt()
     {
         if (_selectedId.empty() || !_registry || !_addPromptBox)
         {
             return;
         }
-        std::wstring text{ _addPromptBox.Text() };
-        if (text.empty())
+        const auto queued = _ComposedPrompt();
+        if (queued.text.empty())
+        {
+            return;
+        }
+        const auto id = _selectedId;
+        if (!queued.missing.empty())
+        {
+            ::Agentmaster::LogNav(L"queue-without-paste " + ::Agentmaster::ShortId(id) + L" " + queued.missing + L" -> asking (compose box)");
+            auto weak = get_weak();
+            _Confirm(winrt::hstring{ ::Agentmaster::kQueueWithoutPasteTitle },
+                     winrt::hstring{ ::Agentmaster::QueueWithoutPasteText(queued.missing) },
+                     winrt::hstring{ ::Agentmaster::kQueueWithoutPasteButton },
+                     [weak, id, text = queued.text]() { if (auto self = weak.get()) { self->_QueueComposedPrompt(id, text); } });
+            return;
+        }
+        _QueueComposedPrompt(id, queued.text);
+    }
+
+    // Agentmaster (PENDING_INPUT.md §8f): what the compose box holds, as it must be queued or sent: a paste label that came
+    // with the draft pulled out of a tab is replaced by the text behind it (_promptPrefillPastes). The one reader of the box
+    // for Add to queue, the Send-now question and the send itself, so that what the user confirms is what goes out.
+    //   returns — the text ("" for an empty or missing box) and the first label nobody can resolve, if any.
+    //   throws  — std::bad_alloc on allocation failure; winrt::hresult_error from the box's Text().
+    ::Agentmaster::QueuedDraftText AgentManagerContent::_ComposedPrompt() const
+    {
+        const std::wstring composed = _addPromptBox ? std::wstring{ _addPromptBox.Text() } : std::wstring{};
+        // Another text in the box (a recalled or popped prompt) with labels of its own: the pulled draft's pastes are not its.
+        const bool pulled = ::Agentmaster::PlaceholdersComeFrom(composed, _promptPrefillText);
+        return ::Agentmaster::DraftTextForQueue(composed, pulled ? _promptPrefillPastes : std::vector<::Agentmaster::PasteJournalEntry>{});
+    }
+
+    // Agentmaster (PENDING_INPUT.md §8f): the half of _OnAddPrompt that queues — the prompt appended to the session's queue, the
+    // compose box emptied and focused for the next one. Runs at once for a text that is whole, and after the user's
+    // "Queue it anyway" for one that still holds a paste label.
+    //   id   — the session it was composed for: the one selected at the click, whatever is selected by now.
+    //   text — what the queue gets, whole (never empty).
+    void AgentManagerContent::_QueueComposedPrompt(const std::wstring& id, const std::wstring& text)
+    {
+        if (!_registry || !_addPromptBox)
         {
             return;
         }
@@ -723,7 +764,6 @@ namespace winrt::TerminalApp::implementation
         std::replace(label.begin(), label.end(), L'\n', L' ');
         std::replace(label.begin(), label.end(), L'\r', L' ');
 
-        const auto id = _selectedId;
         _registry->Update(id, [&](SessionInfo& s) {
             QueuedPrompt p;
             p.id = NewSessionId();
@@ -735,6 +775,7 @@ namespace winrt::TerminalApp::implementation
         // identifying context; Autorunner/Send-now later consumes it (the scheduler's [send] line).
         ::Agentmaster::LogNav(L"queue " + ::Agentmaster::ShortId(id) + L" \"" + label + L"\"");
         _addPromptBox.Text(L"");
+        _promptPrefillPastes.clear(); // the box is empty: no label is left for these to answer (they can be megabytes)
         _Refresh();
         _FocusPromptBox(); // Agentmaster: keep focus in the editor so the user can queue the next prompt
     }
@@ -786,7 +827,10 @@ namespace winrt::TerminalApp::implementation
         // The "!" button ASKS before it fires — "Send now" injects into a live claude immediately.
         // Build a short preview of what WILL be sent (the compose box if non-empty, else the
         // selected / first-Pending queued prompt — the same target _DoSendNow picks), then confirm.
-        std::wstring preview = _addPromptBox ? std::wstring{ _addPromptBox.Text() } : std::wstring{};
+        // PENDING_INPUT.md §8f: the composed text with its pastes in place, exactly as _DoSendNow sends it — and a
+        // label with no text behind it is said in this question, so it needs no second one.
+        const auto composed = _ComposedPrompt();
+        std::wstring preview = composed.text;
         if (preview.empty())
         {
             if (auto s = _registry->Get(_selectedId))
@@ -836,9 +880,12 @@ namespace winrt::TerminalApp::implementation
         std::wstring shown = preview.substr(0, 200);
         std::replace(shown.begin(), shown.end(), L'\n', L' ');
         std::replace(shown.begin(), shown.end(), L'\r', L' ');
+        const std::wstring withoutPaste = composed.missing.empty() ?
+                                              std::wstring{} :
+                                              L"\n\nIt holds " + composed.missing + L", and Agentmaster has no copy of what was pasted there: Claude will see only that label.";
         auto weak = get_weak();
         _Confirm(L"Send now?",
-                 winrt::hstring{ L"Send this prompt to the session right now?\n\n\x201C" } + winrt::hstring{ shown } + winrt::hstring{ L"\x201D" },
+                 winrt::hstring{ L"Send this prompt to the session right now?\n\n\x201C" } + winrt::hstring{ shown } + winrt::hstring{ L"\x201D" + withoutPaste },
                  L"Send",
                  [weak]() { if (auto self = weak.get()) { self->_DoSendNow(); } });
     }
@@ -854,7 +901,9 @@ namespace winrt::TerminalApp::implementation
         // "Send now" sends what's in the compose box (and records it in the Auto Testing as a
         // Sent item) so typing + Send is one intuitive action. With an empty box it instead
         // sends the selected (or first Pending) already-queued prompt.
-        std::wstring composed = _addPromptBox ? std::wstring{ _addPromptBox.Text() } : std::wstring{};
+        // PENDING_INPUT.md §8f: with the text of its pastes in their labels' places. A label nobody can resolve goes as it
+        // is: the confirm said so and the user pressed Send.
+        const std::wstring composed = _ComposedPrompt().text;
 
         std::wstring textToSend;
         std::wstring sentPromptId; // Agentmaster: the prompt just marked Sent, for rollback on a failed inject
@@ -880,6 +929,7 @@ namespace winrt::TerminalApp::implementation
             {
                 _addPromptBox.Text(L"");
             }
+            _promptPrefillPastes.clear(); // as in _QueueComposedPrompt: the box is empty, so they answer no label any more
         }
         else
         {
@@ -1266,6 +1316,10 @@ namespace winrt::TerminalApp::implementation
         }
         _promptPrefillSessionId = _selectedId;
         _promptPrefillText = draft;
+        // PENDING_INPUT.md §8f: the text behind the draft's paste labels is taken along NOW. The box shows the labels, as the
+        // tab does, so that a later pull can still be compared with it; the pastes answer them when the prompt is queued
+        // or sent. By then the session's journal may have forgotten them: it is pruned as soon as the tab's box is empty.
+        _promptPrefillPastes = _registry ? _registry->PasteJournal(_selectedId) : std::vector<::Agentmaster::PasteJournalEntry>{};
         // Write it as a normal user draft: the TextChanged this raises resets prompt-history navigation
         // (it IS a new draft), and the caret parks at the end so typing continues the prompt.
         try
@@ -1527,7 +1581,7 @@ namespace winrt::TerminalApp::implementation
         {
             return; // a managed Codex has no injector/hooks — never armable (the button is disabled too)
         }
-        // Paused -> Auto, Auto -> Paused. An interrupt-held Off counts as Paused here: a click on
+        // Paused -> Auto, Auto -> Paused. An Off that would end by itself counts as Paused here: a click on
         // "Paused -> Auto on your next message" switches to Auto at once (and cancels the hold).
         const AutorunnerMode next = s->autorunner.mode == AutorunnerMode::Off ? AutorunnerMode::Full : AutorunnerMode::Off;
         _OnAutorunnerChanged(next); // writes the registry + clears the per-run backstops
@@ -1535,10 +1589,12 @@ namespace winrt::TerminalApp::implementation
     }
 
     // Paint the Autorunner toggle: a colored state dot (gray circle = Paused, green disc = Auto) + a
-    // label. Dim + disabled when no live session is selected. An INTERRUPT-HELD Off
-    // (DELIVERY.md §14 — the user pressed Esc, the autorunner parked itself, it resumes on their next
-    // message) keeps the hollow circle but paints it in the HELD mode's color and says so in the
-    // label, so a pause the user did not choose never reads as "someone paused my autorunner".
+    // label. Dim + disabled when no live session is selected. A pause the user did not choose never reads
+    // as "someone paused my autorunner" (DELIVERY.md §14, §22): one that ends by itself — the user pressed Esc, or
+    // the session stopped on an error — keeps the hollow circle but paints it in the color of the mode that comes back,
+    // and the label says when; the one that waits for the user (a queued prompt did not arrive) is goldenrod and says why.
+    // The words after "Prompt Queue Runner: " are the button's item status, which the e2e driver reads (e2e
+    // amdriver/ui/queue.py RUNNER_MODES): change both together.
     void AgentManagerContent::_UpdateAutorunnerButton(const ::Agentmaster::AutorunnerState& autorunner, bool enabled)
     {
         if (!_autorunnerBtn)
@@ -1561,12 +1617,25 @@ namespace winrt::TerminalApp::implementation
             glyph = L"\x25CB"; // ○
             label = L"Prompt Queue Runner: Paused";
             dot = Colors::Gray();
-            if (::Agentmaster::InterruptHoldActive(autorunner))
+            switch (::Agentmaster::WhyRunnerPaused(autorunner))
             {
-                // The held mode is always Auto (the only mode an interrupt can park), so the circle
+            case ::Agentmaster::RunnerPauseCause::Interrupted:
+                // The held mode is always Auto (the only mode a pause can take), so the circle
                 // takes Auto's green: hollow = "not sending now", green = "it comes back by itself".
                 label = L"Prompt Queue Runner: Paused \x2192 Auto on your next message";
                 dot = Colors::MediumSeaGreen();
+                break;
+            case ::Agentmaster::RunnerPauseCause::Error:
+                label = L"Prompt Queue Runner: Paused \x2192 Auto once the session works again";
+                dot = Colors::MediumSeaGreen();
+                break;
+            case ::Agentmaster::RunnerPauseCause::Undelivered:
+                label = L"Prompt Queue Runner: Paused, a prompt did not reach Claude";
+                dot = Colors::Goldenrod(); // the color every surface uses for "waits for you"
+                break;
+            case ::Agentmaster::RunnerPauseCause::None:
+            default:
+                break;
             }
             break;
         }
@@ -1581,7 +1650,7 @@ namespace winrt::TerminalApp::implementation
         _autorunnerBtn.IsEnabled(enabled);
         // Agentmaster (accessibility, E2E_TESTING.md §6.3): the content is a panel (the dot + the label), which gives
         // UI Automation no name: the label IS the name, and the item status is the mode alone — "Auto", "Paused", or
-        // "Paused → Auto on your next message" (the interrupt hold) — so a reader need not parse the label.
+        // "Paused" with its reason ("Paused → Auto on your next message") — so a reader need not parse the label.
         AgentSetAccessibleName(_autorunnerBtn, label);
         const std::wstring_view labelView{ label };
         constexpr std::wstring_view kRunnerLabelPrefix{ L"Prompt Queue Runner: " };

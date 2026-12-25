@@ -75,6 +75,11 @@ From `SessionInfo::autorunner.mode`. The expanded panel spells out the relations
 | `Off` | `Paused` (gray) | Nothing is sent by itself. The queue waits for Send now, or for a switch to Auto. |
 | `Full` | `Auto` (green) | The next queued prompt goes out by itself when the session is ready. |
 | `Off` with an interrupt hold | `Paused → Auto` (green) | The user pressed Esc. The runner returns to Auto on the user's next message (DELIVERY.md §14). |
+| `Off` with an error hold | `Paused → Auto` (green) | The session stopped on an error. The runner returns to Auto once the session works again (DELIVERY.md §22). |
+| `Off` after an undelivered prompt | `Paused` (goldenrod) | A queued prompt did not reach Claude as a message of its own. The runner stays Paused until the user switches it back (DELIVERY.md §22). |
+
+A pause the runner made by itself also says why at the top of the chip's tooltip (`RunnerPauseReason`; `_shown.pauseCause`
+keeps the tooltip from being rewritten while the reason stands).
 
 The chip words come from the one table `AutorunnerModeDisplayName`; the stored words, the logs and
 the CLI keep `Off` / `Full`. A third mode, `SemiAuto` (chip `Semi`: "Agentmaster proposes the next
@@ -88,7 +93,7 @@ prompt; you confirm"), was removed on 2026-10-09 (DELIVERY.md §17.4). A stored 
 | --- | --- |
 | Auto | `Auto (Off globally)` |
 | Paused | `Paused (Off globally)` |
-| Paused by an interrupt hold | `Paused → Auto (Off globally)` |
+| Paused by an interrupt hold or an error hold | `Paused → Auto (Off globally)` |
 
 - The mode word keeps its color. ` (Off globally)` follows in gray (`kOffGloballySuffix`).
 - The session's own mode is kept. A click on the chip still switches it.
@@ -99,7 +104,8 @@ Plus the transient annotations that explain *why nothing is moving right now*:
 `held: question`
 (`lastMessageWasQuestion` + the question-guard), the global pause (the ` (Off globally)` suffix above;
 the design seed called it `⏸ paused`), and the
-backstop `n/maxAutoSends`. An `error` state (Crimson) already signals a `stopOnError` halt.
+backstop `n/maxAutoSends`. An `error` state (Crimson) signals a `stopOnError` halt, and the chip beside it says that the
+halt ends with the error (`Paused → Auto`).
 
 ### 3c. Status — *what* is the session doing?
 The hook-driven `SessionState`, color-matched **exactly** to the Triage Board so the two views
@@ -643,7 +649,8 @@ A **mail** button (`\xE715`, the SAME Segoe Fluent glyph the Manager compose row
 uses) takes this session's **UNSENT input-box draft**, **queues it** into that session's own
 prompt queue, and **clears it out of the input box** — so a prompt you typed in the terminal and
 never sent reaches the Prompt Queue Runner without being retyped in the Manager, and you are not left with a
-duplicate to delete by hand. It is the badge's twin of that envelope, appending through the SAME
+duplicate to delete by hand. A long paste goes with its whole text, not as the `[Pasted text #N]` label the box
+shows; when nobody has that text any more, the window asks first (PENDING_INPUT.md §8f). It is the badge's twin of that envelope, appending through the SAME
 registry seam as `AgentManagerContent::_OnAddPrompt` (one `Update` → a default `QueuedPrompt` — `Pending` /
 `OnTurnComplete`, label = the first 56 chars with newlines flattened — pushed onto `s.queue`), so the
 scheduler cannot tell the two apart and the entry shows in Prompt Queue, row 1's `⏳N` and row 3's

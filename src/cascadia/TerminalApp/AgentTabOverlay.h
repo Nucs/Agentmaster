@@ -275,6 +275,14 @@ namespace winrt::TerminalApp::implementation
         // _AttachClaudeOverlay.
         void SetClearDraftHandler(std::function<void()> handler);
 
+        // Agentmaster (PENDING_INPUT.md §8f): the MAIL button found a paste label in the draft whose text nobody has
+        // any more, and queueing it would keep the label alone. The overlay cannot show a dialog, so the page asks
+        // (TerminalPage::_AskQueueWithoutPaste).
+        //   handler — called on the UI thread with the label ("[Pasted text #4 +8 lines]") and with what to run if the
+        //             user says "Queue it anyway"; it runs nothing for any other answer.
+        // Unwired => such a draft is not queued at all, and hooks.log says so. Set by _AttachClaudeOverlay.
+        void SetQueueWithoutPasteHandler(std::function<void(const std::wstring&, std::function<void()>)> handler);
+
         // Agentmaster (transcript overlay — AgentTranscriptOverlay.h): the copy menu's "Transcript ▸ Show"
         // and the summary panel's right-click "Show Transcript" open THIS session's transcript in the
         // window-level reading view. The overlay belongs to the PAGE (it covers the whole window, not this
@@ -407,6 +415,11 @@ namespace winrt::TerminalApp::implementation
         void _CycleAutorunner(); // row-1 Autorunner button: flip this session's mode Paused <-> Auto (AutorunnerMode Off <-> Full); the user's explicit choice, so it cancels a pending interrupt resume, and a switch to Auto also resets the per-run send counter + releases the question-guard hold (mutates the shared registry; Rule #1). No-op with no live session. Throws std::bad_alloc only
         void _OpenFolder(); // row 3 folder button: open the session's working dir in Explorer (off-thread)
         void _QueueCurrentPrompt(bool clearBox); // row-1 MAIL button (between folder and copy): queue this session's UNSENT input-box draft into its Auto-Testing queue — the badge twin of the Manager compose row's envelope. Dev-or-debug + Claude only. clearBox (a PLAIN click) also REMOVES the draft from the input box after queueing (a move — PENDING_INPUT.md §8d); Shift+Click passes false to KEEP it (the historical copy, Rule #13)
+        // The half of _QueueCurrentPrompt that queues and clears (PENDING_INPUT.md §8f): at once for a text that is whole, after the
+        // user's "Queue it anyway" for one that still holds a paste label nobody can resolve. `text` = what the queue gets;
+        // fromLive / pastesExpanded = for the log line only; clearBox = clear the input box once it is queued. UI thread.
+        // Throws std::bad_alloc, and what _Refresh throws (winrt::hresult_error) — the prompt is queued by then.
+        void _QueueDraftText(const std::wstring& text, bool fromLive, int pastesExpanded, bool clearBox);
         void _RefreshQueueButtonEnabled(const ::Agentmaster::SessionInfo& s); // _Refresh-driven: enable the MAIL button only while a draft actually exists (mirrors the "3 dots" / pendingInput), so a prominent toolbar button never silently no-ops on an empty box (the "dead button" trap)
         // Agentmaster (the STATE SETTLE hold — DELIVERY.md §16): keep row 3's "settling" cue honest when
         // the window simply RUNS OUT. The cue is drawn by _Refresh, which runs on registry notifies — but
@@ -543,6 +556,7 @@ namespace winrt::TerminalApp::implementation
             std::wstring modeText; // the mode words shown; written on the first repaint (empty is never a mode)
             uint32_t modeArgb{ 0 }; // the mode text's color, 0xAARRGGBB; 0 = nothing yet (every mode color is opaque)
             int offGlobally{ -1 }; // 1 = " (Off globally)" and the pause-first tooltip, 0 = neither, -1 = nothing yet
+            int pauseCause{ -1 }; // the RunnerPauseCause the mode button's tooltip names, as an int; -1 = nothing yet
             int pending{ 0 }; // row 1's ⏳N: the count shown; 0 = the part and its separator collapsed (as built)
             int link{ 0 }; // row 1's link state: 0 = nothing shown (bound; as built), 1 = "observe", 2 = "unlinked"
             int queueEnabled{ -1 }; // the mail button's IsEnabled: 1 / 0; -1 = nothing yet (the button is built disabled)
@@ -678,6 +692,7 @@ namespace winrt::TerminalApp::implementation
         std::function<void(bool)> _onAdjacentPrompt; // row-2 ↑/↓ buttons -> page (_ScrollAdjacentPrompt: scroll to prev/next off-screen prompt + highlight + boundary sound)
         std::function<std::wstring()> _onReadLiveDraft; // copy menu "Copy Current Prompt" -> page (read this session's input box out of the live buffer; "" when unreadable — the remembered draft then wins)
         std::function<void()> _onClearDraft; // MAIL button (plain click) -> page (_ClearLiveDraftForSession: remove the draft from the input box after queueing — a move; Shift+Click skips this)
+        std::function<void(const std::wstring&, std::function<void()>)> _onQueueWithoutPaste; // MAIL button -> page (_AskQueueWithoutPaste: the draft holds a paste label with no text behind it; the 2nd argument queues it anyway)
         std::function<void()> _onShowTranscript; // copy menu "Transcript ▸ Show" + summary panel "Show Transcript" -> page (_ShowTranscriptOverlayForSession: the window-level transcript reading view)
         // Agentmaster (the automatic restart's row, 2026-11-25 — the user's "Tab badge countdown"):
         winrt::Windows::UI::Xaml::Controls::StackPanel _restartRow{ nullptr }; // the row: its text, then (a linked session) ⟳ Restart now · ✕ Stop; collapsed without a plan

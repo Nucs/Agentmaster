@@ -640,7 +640,8 @@ termination arguments: without them two synths would undo each other on every pa
   is the signal, never the text ("API Error:" is not always there). The line's stop reason
   (`stop_sequence`) looks terminal, so `recon-error` is checked before `recon-stop`. No hook carries an
   error: the scanner is the only source of Error (`Notification{apiError=true}`). The message and status go
-  on the card (`SessionInfo::errorMessage` / `errorStatus`), and `stopOnError` pauses the session's runner.
+  on the card (`SessionInfo::errorMessage` / `errorStatus`), and `stopOnError` pauses the session's runner until the
+  session works again (the ERROR HOLD, DELIVERY.md §22).
   - **The active leaf:** after an error Claude Code appends bookkeeping (a `system/turn_duration` child of the
     error, an `away_summary`) and moves the `last-prompt` leaf marker onto it. The scanner keeps the error's
     descendant frontier (`ScanState::errorBranchUuids`, fed by `ParseTranscriptDelta`'s `Kind::Node` lineage
@@ -881,7 +882,9 @@ itself: `ShouldReleaseStaleError` moves a session from `Error` to `WaitingForInp
 neither an API error nor a cut-off turn.
 
 **What it means for the autorunner.** `Error` is not a ready state, and the `stopOnError` backstop
-(default ON) pauses that session's autorunner until the user re-arms it. With `stopOnError` OFF the queue
+(default ON) pauses that session's autorunner until the session works again: its turn goes on by itself, or the
+user sends a message (DELIVERY.md §22). Until 2026-12-25 it stayed Paused until the user re-armed it, so every
+restart of the app left the runner of each session it had cut off standing still. With `stopOnError` OFF the queue
 resumes after the cut-off turn has run and finished.
 
 **Behavior changes to know.**
@@ -902,7 +905,8 @@ resumes after the cut-off turn has run and finished.
 
 **Logs.** `scanner.log`: `[recon-cutoff] <id> (the last turn stopped on a tool result and never finished;
 the tab is dormant, so no process can be running it) Idle -> Error`, and `[recon-error-release] <id> (the
-tail shows no error any more -> Waiting)`. `autorunner.log`: the existing `[stop-on-error] paused <id>`.
+tail shows no error any more -> Waiting)`. `autorunner.log`: `[stop-on-error] paused <id>`, and `[stop-on-error]
+resumed <id> (Off -> Full: the session is out of Error)` once the turn goes on.
 
 **Tests.** `TestCutOffTurn` (`tests_transcript.cpp`): the state machine, `RestoredMidTurnFlag`, the parser,
 the pure rules, the registry, and thirteen staged sessions on a real scanner thread — the incident, its
@@ -1653,7 +1657,8 @@ later one, of either kind, waits its step. The wait runs from the Error episode'
 - **The runner give-back** follows the series (`ShouldGiveRunnerBackAfterSeries`): the stop-on-error pause is recorded at the
   series' first error, but a series often heals on a later episode (`bd8f5806` healed on its second restart), so a pause of any
   episode of the healed series comes back. Until 2026-11-25 only the healed episode's own pause did, so a runner paused by the
-  first error stayed paused after a heal on the second restart.
+  first error stayed paused after a heal on the second restart. Since 2026-12-25 this is a belt: the scheduler gives the mode
+  back as soon as the session is out of Error, whoever healed it (DELIVERY.md §22).
 - **Why a restart, not Claude Code's own retries:** its in-place retry cannot heal this error (the API says not to retry, and
   2.1.322 obeys — even in its unattended mode), and its fallback model (`--fallback-model`) would change the session's model. A
   later, fresh request is what heals: the restart's continuation is exactly that.
@@ -1874,8 +1879,9 @@ throttle — only when the gate declines (not after the user's own Stop). So a l
 up, and an outage that stops a whole fleet one per 5 minutes (the throttle).
 
 **The queue is given back.** The scheduler's stop-on-error backstop paused an Auto runner when the API error put the session
-in Error. It now records what it took and in which Error episode (`AutorunnerState::stopOnErrorPausedMode` /
-`stopOnErrorPausedEpisodeMs`, transient), and a HEALED restart gives that mode back (`ShouldGiveRunnerBackAfterRestart`: the
+in Error. It records what it took and in which Error episode (`AutorunnerState::stopOnErrorPausedMode` /
+`stopOnErrorPausedEpisodeMs`). Since 2026-12-25 the scheduler itself gives the mode back, on the change that takes the session out
+of Error (the ERROR HOLD, DELIVERY.md §22), so what follows is a belt. A HEALED restart gives that mode back (`ShouldGiveRunnerBackAfterRestart`: the
 same episode, the runner still Off, a real mode taken). `ClearInterruptHold` — called by every mode decision: the user's pick
 on the badge, the Manager or Telegram, every other engine pause, an interrupt hold's resume — forgets the record, so the
 give-back never undoes a choice made after the pause. An interrupt hold's Off is never recorded.

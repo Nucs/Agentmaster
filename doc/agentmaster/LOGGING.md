@@ -53,14 +53,16 @@ file while its lines come:
   reveal with its reason, each hide, a caught failure: TAB_STRIP.md *Auto-hiding the tab row*) — append here too.
 - **`autorunner.log`:** the Prompt Queue Runner's scheduler — `[send]` (accepted for delivery, not yet
   delivered), `[send-deferred]`, `[advance-skip]` (why the queue did not move; change-deduped per
-  session), `[plan-done]`, `[stop-on-error]`, `[pause-all] on|off`, `[enter-retry] <id> press k/3`,
+  session), `[plan-done]`, `[stop-on-error] paused|resumed <id>` (DELIVERY.md §22), `[pause-all] on|off`, `[enter-retry] <id> press k/3`,
   `[enter-retry-giveup]`.
 - **`scanner.log`:** the PULL reconciler — every `[recon-*]` synth (`recon-run`, `-stop`, `-stop-idle`,
   `-stop-hold`, `-block`, `-block-presence`, `-resume`, `-resume-presence`, `-subagent`, `-error`,
   `-error-release`, `-cutoff`, `-dormant`), `[decay-waiting]` and the transcript watcher's `[watch]`.
 - **Both hooks.log and autorunner.log:** every verdict that pauses a runner or changes its mode —
   `[lost-send]`, `[merge-detected]`, `[send-reclaim]`, the terminal `[send-verify] … FAILED` and the
-  box-not-visible `[send-verify] … HELD`, `[interrupt-hold]` / `[interrupt-resume]`.
+  box-not-visible `[send-verify] … HELD`, `[interrupt-hold]` / `[interrupt-resume]`; and `[delivery-confirmed]` (a
+  delivered prompt recognized in a message with other words or a late one, DELIVERY.md §22) when it switched the
+  runner back — else it is in hooks.log alone.
 - `forwarder-errors.log`: the hook forwarder's own drops (no session id, no pipe, a dead pipe's connect
   timeout) — lines that never reached the bridge.
 - **`voice.log`:** the Telegram voice notes' engine (MESSAGING.md §21.43, [VOICE.md](VOICE.md) §6.6) — `[voice]` the

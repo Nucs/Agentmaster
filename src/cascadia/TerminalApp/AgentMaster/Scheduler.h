@@ -50,9 +50,10 @@ namespace Agentmaster
     // The former raw transcript-advance release is GONE (R2): a still-running PREVIOUS turn also
     // writes the transcript, so "the file grew past sentAt" never proved OUR prompt started — it
     // is exactly how the watchdog drained instead of rescuing the lost `#6`. This cap is only the
-    // lost-evidence belt: it sits ABOVE the Enter-retry watchdog's give-up horizon (~21s: 3s + 6s
-    // + 6s presses + the poll), which resolves a truly-dead send to Failed (and pauses the
-    // autorunner) long before the cap — so in practice the cap only ever releases a session whose
+    // lost-evidence belt: it sits ABOVE the Enter-retry watchdog's give-up horizon (20 s after its
+    // last press at the latest — kEnterRetryLateReportMs —, and each press restarts this cap, which
+    // runs from the send stamp), which resolves a truly-dead send to Failed (and pauses the
+    // autorunner) before the cap — so in practice the cap only ever releases a session whose
     // watchdog could not run (no injector mid-rebind, or draft-guarded presses; the lost-send
     // verdict below then owns the terminal resolution).
     inline constexpr int64_t kPickupGuardMaxMs = 30000;
@@ -160,7 +161,13 @@ namespace Agentmaster
     inline constexpr int64_t kEnterRetryFirstMs = 3000; // first re-press fires fast — rescue the common eaten-CR case without a long stall
     inline constexpr int64_t kEnterRetryIntervalMs = 6000; // subsequent re-presses: slower (the turn may be genuinely starting)
     inline constexpr uint32_t kEnterRetryMax = 3; // never re-press Enter more than this many times
+    // DELIVERY.md §22: how long after the LAST press the watch still waits for the report of a prompt the box no longer shows,
+    // before it gives the prompt up: 35 s after the send in all, where the slowest hook measured came after 17 s. ⚠ Shorter, a
+    // slow PC turns a delivered prompt into a Failed one and the runner goes to Paused; as long as the pickup guard
+    // (kPickupGuardMaxMs, above) or longer, the next queued prompt could be sent before this one is judged.
+    inline constexpr int64_t kEnterRetryLateReportMs = 20000;
     inline constexpr int64_t kEnterRetryPollMs = 1000; // worker re-check cadence while a send awaits pickup
+    static_assert(kEnterRetryLateReportMs + kEnterRetryPollMs < kPickupGuardMaxMs, "the watch must judge a lost prompt before the pickup guard lets the next one go");
 
     // Agentmaster (DELIVERY_PLAN.md R1 — the LOST-SEND verdict's settle): a Sent Autorun prompt with
     // NO echo (push hook or the scanner's pull consume) this long after its send, on a session AT
@@ -249,6 +256,21 @@ namespace Agentmaster
         return false;
     }
 
+    // Agentmaster (the ERROR HOLD — DELIVERY.md §22): is a stop-on-error pause over? It protects the queue from a session in
+    // trouble, so it ends once the session is out of Error with its claude running: the user's message, a Restart, the
+    // restore wake or the automatic restart got it going again, or the error turned out to be gone. Giving the mode back
+    // sends nothing by itself — DecideAdvance still waits for the session to be at rest and settled (kStateSettleMs) — and
+    // a session that fails again is paused again, so a lasting outage still stops the queue at the first prompt that meets it.
+    // ⚠ `started` is part of the rule: a closed or parked session's Error is normalized to Idle when its tab comes back
+    // (RestoredSessionState), which proves nothing before its claude runs.
+    //   s       — the session as it is now (state, live, started, autorunner).
+    //   returns — true when the runner should take its mode back now (ResumeErrorHold). Never throws.
+    inline bool ErrorHoldEnds(const SessionInfo& s) noexcept
+    {
+        return ErrorHoldActive(s.autorunner) && s.live && (s.started || s.external) &&
+               s.state != SessionState::Error && s.state != SessionState::Done;
+    }
+
     inline AdvancePlan DecideAdvance(const SessionInfo& s,
                                      int64_t nowUnixMs,
                                      int64_t lastHumanInputUnixMs,
@@ -268,10 +290,25 @@ namespace Agentmaster
         }
         if (s.autorunner.mode == AutorunnerMode::Off && !remoteNext)
         {
-            // DELIVERY.md §14: name the interrupt hold so the [advance-skip] trail says WHY it is Off.
-            plan.reason = InterruptHoldActive(s.autorunner) ?
-                              L"autorunner off (interrupt hold - resumes on your next message)" :
-                              L"autorunner off";
+            // DELIVERY.md §14, §22: name what paused it, so the [advance-skip] trail says WHY it is Off and what ends it.
+            // Fixed literals, one per cause: the trail's change-dedup and DescribeQueueWait (SessionSearchTools.cpp)
+            // compare them.
+            switch (WhyRunnerPaused(s.autorunner))
+            {
+            case RunnerPauseCause::Interrupted:
+                plan.reason = L"autorunner off (interrupt hold - resumes on your next message)";
+                break;
+            case RunnerPauseCause::Error:
+                plan.reason = L"autorunner off (error hold - resumes once the session works again)";
+                break;
+            case RunnerPauseCause::Undelivered:
+                plan.reason = L"autorunner off (a prompt was not delivered - stays off until you switch it back on)";
+                break;
+            case RunnerPauseCause::None:
+            default:
+                plan.reason = L"autorunner off";
+                break;
+            }
             return plan;
         }
         // Agentmaster (the DORMANT-TAB gate — DELIVERY.md §17): the session must be OPEN and its claude
@@ -531,7 +568,7 @@ namespace Agentmaster
         None, // nothing to watch — the turn started, or no Flight prompt awaits pickup (stop watching)
         Waiting, // a send awaits pickup but the retry interval hasn't elapsed yet (keep watching)
         Retry, // re-press Enter now (the turn still hasn't started after kEnterRetryIntervalMs)
-        GiveUp, // exhausted kEnterRetryMax presses — stop watching (and log)
+        GiveUp, // exhausted kEnterRetryMax presses and the wait after the last one — stop watching (and log)
     };
 
     struct EnterRetryPlan
@@ -552,7 +589,9 @@ namespace Agentmaster
     // PREVIOUS turn also advances `convLastActivityUnixMs`, so it drained the watch in exactly the
     // shape that needed the watchdog — a prompt delivered into (and consumed by) another turn.
     // Otherwise the most-recently-sent un-acknowledged Flight prompt is watched: Waiting until
-    // kEnterRetryIntervalMs elapses, then Retry (until kEnterRetryMax presses), then GiveUp.
+    // kEnterRetryIntervalMs elapses, then Retry (until kEnterRetryMax presses), then GiveUp — one more
+    // interval after the last press while the box still shows the prompt, kEnterRetryLateReportMs after it
+    // once the box does not (DELIVERY.md §22: the prompt was taken, and its report may be slow).
     //
     // DRAFT GUARD (R2 — mandatory, proven on the live log): before pressing, the box's observed
     // unsent draft (s.pendingInput, the PENDING_INPUT.md monitor) is compared to the watched
@@ -626,7 +665,15 @@ namespace Agentmaster
         plan.attempt = best->enterRetries;
         if (best->enterRetries >= kEnterRetryMax)
         {
-            plan.action = EnterRetryAction::GiveUp;
+            // DELIVERY.md §22: every press is made. What is left to judge is whether the prompt went anywhere, and the box
+            // answers half of that. Still showing the prompt, it says no: give up once the last press had its interval like
+            // the ones before it. Not showing it, the prompt was taken — its report is on its way or it vanished —, and the
+            // watch waits longer before it says the latter: on 2026-11-25 a hook came 17 s after the send, one second after
+            // three presses into an EMPTY box had already marked the prompt Failed and paused the runner. The lost-send
+            // verdict (which reads the transcript) usually answers first; this one is for a session that has none yet.
+            const bool stillInBox = !s.pendingInput.empty() && BoxHoldsCommittedFill(s.pendingInput, best->text, TrustedCommittedRender(*best, nowUnixMs));
+            const int64_t patience = stillInBox ? kEnterRetryIntervalMs : kEnterRetryLateReportMs;
+            plan.action = (nowUnixMs - best->sentAtUnixMs) >= patience ? EnterRetryAction::GiveUp : EnterRetryAction::Waiting;
             return plan;
         }
         // DRAFT GUARD (R2, see the contract above): a box observed holding text that is NOT our
@@ -1017,8 +1064,9 @@ namespace Agentmaster
         // Registry observer (wired via SessionRegistry::AddObserver; called on whichever thread
         // notified). It always arms the pickup watch for a session with a send awaiting pickup, in every
         // build and every mode. Only while the auto-advance is enabled it also applies the stopOnError
-        // backstop (a turn that ended in Error pauses the session's plan) and requests an idle-start
-        // advance for a ready session with queued work.
+        // backstop (a turn that ended in Error pauses the session's plan), takes that pause back once the
+        // session works again (ErrorHoldEnds, DELIVERY.md §22), and requests an idle-start advance for a
+        // ready session with queued work.
         //   s      — the post-change snapshot of the session.
         //   throws — std::bad_alloc on allocation failure; a throw here reaches the registry's notify
         //            loop, which the caller owns.

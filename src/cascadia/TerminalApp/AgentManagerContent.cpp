@@ -2221,7 +2221,7 @@ namespace winrt::TerminalApp::implementation
                 _autorunnerBtn = Button{};
                 _autorunnerBtn.FontSize(11);
                 _autorunnerBtn.Padding(Thickness{ 8, 1, 8, 1 });
-                AgentSetTitledTip(_autorunnerBtn, L"Prompt Queue Runner", L"How the selected session's queue is sent. Click to switch: Paused (nothing is sent on its own \x2014 queue prompts and use Send now) \xB7 Auto (the next prompt goes out by itself once the session has been ready for a short while). One prompt per turn, and a turn ending in a question holds the queue. Interrupting a turn (Esc) pauses it until your next message, then it returns to Auto by itself \x2014 setting the mode yourself cancels that.");
+                AgentSetTitledTip(_autorunnerBtn, L"Prompt Queue Runner", L"How the selected session's queue is sent. Click to switch: Paused (nothing is sent on its own \x2014 queue prompts and use Send now) \xB7 Auto (the next prompt goes out by itself once the session has been ready for a short while). One prompt per turn, and a turn ending in a question holds the queue. Interrupting a turn (Esc) pauses it until your next message, an error in the session until the session works again; then it returns to Auto by itself \x2014 setting the mode yourself cancels that. When a queued prompt did not reach Claude, it stays Paused until you switch it back.");
                 _autorunnerBtn.Click([this](const IInspectable&, const RoutedEventArgs&) { _CycleAutorunner(); });
                 _UpdateAutorunnerButton(::Agentmaster::AutorunnerState{}, false); // a default state: Off, no interrupt hold
                 auto apStrip = StackPanel{};

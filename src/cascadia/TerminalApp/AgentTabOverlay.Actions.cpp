@@ -196,6 +196,7 @@ namespace winrt::TerminalApp::implementation
             queueBtn = mkIconBtn(L"\xE715", // Mail — the same glyph the Manager's "Add to queue" envelope uses
                                  L"Queue this session's unsent prompt into its Prompt Queue and CLEAR it from the input box (a move).\n"
                                  L"Shift+Click to queue but KEEP it in the box (a copy).\n"
+                                 L"A long paste goes with its whole text, not as the [Pasted text #1] label the box shows.\n"
                                  L"Enabled only while the box holds an unsent draft (the pulsing 3 dots).",
                                  L"Queue the unsent prompt", L"mail");
             // Enabled ONLY while a draft actually exists, so a prominent toolbar button never fires a
@@ -956,6 +957,13 @@ namespace winrt::TerminalApp::implementation
     // is MOVED to the queue (PENDING_INPUT.md §8d), via the page's verified clearer. Shift+Click passes
     // false and KEEPS it in the box (the historical copy, Rule #13). The clear runs only AFTER a
     // successful queue, so a failed/empty queue never touches the box.
+    //
+    // THE PASTES GO WITH IT (PENDING_INPUT.md §8f). The box shows a long paste as "[Pasted text #4 +8 lines]"
+    // and claude alone holds the text behind it, in memory. Queued as shown and then cleared from the box, the
+    // message kept the label and lost the paste for good, without a word (the user's report of 2026-12-25). So
+    // the queue gets the real text out of the session's paste journal, and when nobody has it any more, nothing
+    // is queued or cleared before the user said so (_onQueueWithoutPaste).
+    //   clearBox — true = move the draft (remove it from the box once it is queued), false = copy it.
     void AgentTabOverlay::_QueueCurrentPrompt(bool clearBox)
     {
         if (!_registry || _sessionId.empty())
@@ -999,16 +1007,53 @@ namespace winrt::TerminalApp::implementation
             ::Agentmaster::AppendStateLog(L"hooks.log", L"[pending] " + ::Agentmaster::ShortId(_sessionId) + L" queue current prompt: nothing (box empty, no remembered draft)\n");
             return;
         }
+        // (3) The text behind the paste labels, while the journal still has it: clearing the box prunes the
+        // journal, so this must come before anything touches the box.
+        const auto queued = ::Agentmaster::DraftTextForQueue(pick.text, _registry->PasteJournal(_sessionId));
+        if (!queued.missing.empty())
+        {
+            ::Agentmaster::AppendStateLog(L"hooks.log",
+                                          L"[pending] " + ::Agentmaster::ShortId(_sessionId) + L" queue current prompt: not queued yet - " + queued.missing +
+                                              L" has no copy in the paste journal (" + (_onQueueWithoutPaste ? L"asking the user" : L"no window to ask in") + L")\n");
+            if (_onQueueWithoutPaste)
+            {
+                // The draft as it was at the click: the user answers about THIS text, whatever the box holds by then.
+                _onQueueWithoutPaste(queued.missing, [weak = get_weak(), text = queued.text, fromLive = pick.fromLive, clearBox]() {
+                    if (auto self = weak.get())
+                    {
+                        self->_QueueDraftText(text, fromLive, 0, clearBox);
+                    }
+                });
+            }
+            return;
+        }
+        _QueueDraftText(queued.text, pick.fromLive, queued.expanded, clearBox);
+    }
+
+    // Agentmaster (PENDING_INPUT.md §8, §8d, §8f): appends a text to THIS session's prompt queue as its next message, then —
+    // for a move — has the page clear it from the input box. The half of _QueueCurrentPrompt that changes something: it
+    // runs at once for a text that is whole, and after the user's "Queue it anyway" for one that is not.
+    //   text           — what the queue gets, whole (never empty).
+    //   fromLive       — the text came from the live box (true) or from the remembered draft (false); for the log only.
+    //   pastesExpanded — how many paste labels were replaced by their text; for the log only.
+    //   clearBox       — true = clear the box afterwards (a move), false = leave it (a copy).
+    // A session that left the registry meanwhile gets nothing (Update is a no-op for an unknown id).
+    void AgentTabOverlay::_QueueDraftText(const std::wstring& text, bool fromLive, int pastesExpanded, bool clearBox)
+    {
+        if (!_registry || _sessionId.empty() || text.empty())
+        {
+            return;
+        }
         // The short display label, mirroring _OnAddPrompt (first 56 chars, newlines flattened) so a prompt
         // queued from here is indistinguishable in the Auto-Testing list from one queued in the Manager.
-        std::wstring label = pick.text.substr(0, 56);
+        std::wstring label = text.substr(0, 56);
         std::replace(label.begin(), label.end(), L'\n', L' ');
         std::replace(label.begin(), label.end(), L'\r', L' ');
         _registry->Update(_sessionId, [&](SessionInfo& s) {
             QueuedPrompt p;
             p.id = NewSessionId();
             p.label = label;
-            p.text = pick.text; // verbatim + whole (multi-line drafts included) — this is what gets SENT
+            p.text = text; // whole (multi-line drafts and the text of its pastes included) — this is what gets SENT
             // Agentmaster (DELIVERY.md §8 — the question-guard trap, closed for this surface): this
             // queues the session's OWN unsent input-box draft — the message the user typed TO this
             // session and was one Enter away from sending. When the agent's last turn ended on a
@@ -1027,7 +1072,8 @@ namespace winrt::TerminalApp::implementation
         // ...and the [pending] mechanism line naming WHICH source answered, beside the copy item's.
         ::Agentmaster::AppendStateLog(L"hooks.log",
                                       L"[pending] " + ::Agentmaster::ShortId(_sessionId) + L" queue current prompt: " +
-                                          (pick.fromLive ? L"live" : L"remembered") + L" chars=" + std::to_wstring(pick.text.size()) + L"\n");
+                                          (fromLive ? L"live" : L"remembered") + L" chars=" + std::to_wstring(text.size()) +
+                                          (pastesExpanded > 0 ? L" (" + std::to_wstring(pastesExpanded) + L" paste label(s) replaced by their text)" : std::wstring{}) + L"\n");
         PlayActionSound(); // same click feedback as the copy menu / Open Path
         // A PLAIN click MOVES the draft: now that it is safely queued, remove it from the input box (the
         // page runs the verified clear — a no-op if the box isn't readable here / is already empty). A

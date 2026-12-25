@@ -69,6 +69,7 @@ int wmain(int argc, wchar_t** argv)
     TestPendingInput();
     TestPendingPaste();
     TestDraftCarry(); // PENDING_INPUT.md §11 / §2c — the fork carry + paste journal
+    TestQueuedDraftText(); // DELIVERY.md §22 — a draft queued with its pastes' text; the message a prompt comes back as (tests_summary_anchor.cpp)
     TestPromptAnchor();
     TestPromptAnchorEdgeCases();
     TestPromptAnchorCollisions();
@@ -118,6 +119,8 @@ int wmain(int argc, wchar_t** argv)
     TestSchedulerIntegration();
     TestStateSettle(); // DELIVERY.md §16 — the STATE SETTLE hold (tests_spawn_sched.cpp)
     TestInterruptHold();
+    TestRunnerPauses(); // DELIVERY.md §22 — why a runner is Paused, and what ends it (tests_spawn_sched.cpp)
+    TestPromptBehindMessage(); // DELIVERY.md §22 — a delivered prompt behind a rewritten or late message (tests_spawn_sched.cpp)
     TestUpdaterVersionLogic();
     TestUpdateReleaseNotes(); // UPDATER.md "The prompt window" — the update prompt's release notes and its window's layout (tests_update_notes.cpp)
     TestCmdPathLimit();

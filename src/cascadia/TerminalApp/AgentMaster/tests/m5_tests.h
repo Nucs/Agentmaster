@@ -192,6 +192,8 @@ void TestScheduler();
 void TestEnterRetry();
 void TestDeliveryGate(); // DELIVERY.md: the per-session delivery gate — open/decline/owner-close/reclaim, the close-notify wake-up, DecideAdvance's hold, DecideEnterRetry's gate+dormant refusals, SubmitPrompt's lifecycles, the RC6 newline-folded echo consume
 void TestLostSendReconciler(); // DELIVERY_PLAN.md R1 + DELIVERY.md §12: the PULL echo-consume (NoteExternalPrompt marks a fold-matched transcript line as `echoed` evidence, line-ts replay-guarded) + the pure DecideLostSend verdict matrix (injection-evidence-gated, settle from max(sentAt, injectedAt)) + DecideUndeliveredReclaim (never-injected + lapsed gate -> Pending retry) + MarkPromptInjected / RevalidateDeliveryGate / the per-attempt submitNonce gate tags + the `#6` shape end-to-end (Failed + autorunner paused, never resent)
+void TestRunnerPauses(); // DELIVERY.md §22: why a runner is Paused and what ends it — the pure records (error hold, undelivered prompt, the user's own), ErrorHoldEnds, and the scheduler's pause / give-back (a typed retry, an app restart's cut-off turn, a late snapshot, the user's pick)
+void TestPromptBehindMessage(); // DELIVERY.md §22: a delivered prompt recognized in a message claude rewrote (a paste in its label's place) or reported late — PromptBehindMessage, both registry seams, the row's text, the Failed mark and the pause a late report takes back
 void TestVerifiedPlacement(); // DELIVERY_PLAN.md Part 2 (R4-R8): the tri-state box verdict (InputBoxState), VerifyFillAgainstPrompt (exact / wrap-tolerant / collapse-aware / Partial / Foreign incl. the Incident-3 placeholder hazard), DecideSendUndo, the R7 merge classifier (push + pull; Failed + autorunner paused), the DecideAdvance/DecideEnterRetry box-state holds, ShouldWarnOnBoxNotVisible (the defanged R5 escalation - DELIVERY.md §12 warn-not-pause + the re-arm re-stamp window), SetPendingBoxState notify semantics, the verifySendBeforeSubmit round-trip
 void TestBuildPromptSubmission();
 void TestSchedulerIntegration();
@@ -492,6 +494,7 @@ void TestPendingPaste();
 // policy, image + duplicate-id refusals, the truncated middle), the piecewise fill plan, the fill verifier, the registry
 // journal (normalize / collapse-only / de-dupe / per-session cap / move / clear / remove) and the ResolvePendingDraftCarryIn adapter
 void TestDraftCarry();
+void TestQueuedDraftText(); // DELIVERY.md §22: a draft is queued with its pastes' real text (DraftTextForQueue, PlaceholdersComeFrom), and which rewritten message can be a queued prompt (MessageCouldBePrompt)
 
 // tests_commands.cpp — COMMANDS.md: slash-command bindings (ParseCommandEcho + the parser's
 // Command/fileWritePaths events + the CommandWatch state machine incl. MULTI-FILE collect +

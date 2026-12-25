@@ -2606,7 +2606,9 @@ namespace Agentmaster
 
     std::wstring SessionRunnerWord(const SessionInfo& s, bool globalPause)
     {
-        std::wstring word = InterruptHoldActive(s.autorunner) ? L"held" : (s.autorunner.mode == AutorunnerMode::Full ? L"auto" : L"paused");
+        // "held" for both pauses that end by themselves (DELIVERY.md §14, §22): to whoever asks, they differ from "paused" in
+        // the same way — nobody has to switch the runner back. DescribeQueueWait says which of the two it is.
+        std::wstring word = RunnerComesBackAs(s.autorunner) != AutorunnerMode::Off ? L"held" : (s.autorunner.mode == AutorunnerMode::Full ? L"auto" : L"paused");
         if (globalPause)
         {
             word += L" (Pause all on)";
@@ -2651,6 +2653,14 @@ namespace Agentmaster
         if (starts(L"autorunner off (interrupt hold"))
         {
             return L"the user interrupted a turn, so the runner holds the queue; it goes on after the user's next message";
+        }
+        if (starts(L"autorunner off (error hold"))
+        {
+            return L"the session stopped on an error, so the runner holds the queue; it goes on once the session works again";
+        }
+        if (starts(L"autorunner off (a prompt was not delivered"))
+        {
+            return L"a queued prompt did not reach Claude and is marked failed, so the runner is paused until the user switches it back to Auto; Send now still sends";
         }
         if (starts(L"autorunner off"))
         {

@@ -2128,6 +2128,8 @@ namespace winrt::TerminalApp::implementation
                 // registry update, so a mode the user set meanwhile wins (ClearInterruptHold forgets the pause at every such
                 // decision). 2026-11-25: the pause belongs to the series' FIRST error, and a series heals on a later episode (this
                 // morning's bd8f5806 healed on its second restart), so any episode of the healed series counts.
+                // Since 2026-12-25 this is a belt: the scheduler ends the pause itself as soon as the session is out of Error
+                // (ErrorHoldEnds, DELIVERY.md §22), whoever healed it, so the mode is usually back before this runs.
                 const int64_t seriesStart = ::Agentmaster::SharedConnectionLostRestartLedger().Look(sessionId).seriesStartUnixMs;
                 ::Agentmaster::AutorunnerMode givenBack = ::Agentmaster::AutorunnerMode::Off;
                 if (_sessionRegistry && ::Agentmaster::ShouldGiveRunnerBackAfterSeries(info.autorunner, seriesStart, episode))

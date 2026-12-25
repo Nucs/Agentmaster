@@ -14,6 +14,7 @@
 #include "winrt/TerminalApp.h"
 #include "BasicPaneEvents.h"
 #include "AgentMaster/SessionModels.h"
+#include "AgentMaster/DraftCarry.h" // Agentmaster (PENDING_INPUT.md §8f): PasteJournalEntry / QueuedDraftText — the compose box's pastes (pure, header-only)
 #include "AgentMaster/KeepAwake.h" // Agentmaster (AGENT_MANAGER.md "Keep Awake"): KeepAwakeMode — the Keep Awake button shows the app-wide hub's mode
 #include "AgentMaster/LaunchPresets.h" // Agentmaster (PRESETS, HARNESSES.md): LaunchPresetsConfig — the Presets tab's by-value draft
 #include "AgentMaster/LauncherRules.h" // Agentmaster (the launch row's kind chip): LaunchShellChoice — the shells provider's element type (pure, std-only)
@@ -789,6 +790,12 @@ namespace winrt::TerminalApp::implementation
         // (The Launch button's action, its PRESETS hover menu and "Create & Launch" moved into the shared AgentLaunchBar —
         // _OnLaunch / _ShowLaunchMenu / _EnsureLaunchDirExists there; the content reaches them through _launch.)
         void _OnAddPrompt();
+        // PENDING_INPUT.md §8f: the compose box's text with the pastes it was pulled in with in their labels' places — what Add to
+        // queue, the Send-now question and the send all use. Its `missing` names a label nobody can resolve any more.
+        ::Agentmaster::QueuedDraftText _ComposedPrompt() const;
+        // PENDING_INPUT.md §8f: queue `text` to session `id` and empty the box — at once for a whole text, after the user's
+        // "Queue it anyway" for one with an unresolved paste label.
+        void _QueueComposedPrompt(const std::wstring& id, const std::wstring& text);
         void _OnSendNow(); // the "!" icon — confirms, then _DoSendNow
         void _DoSendNow(); // actual inject, after the Send-now confirm
         /// <summary>
@@ -873,8 +880,9 @@ namespace winrt::TerminalApp::implementation
         // selected session between its two modes (Paused <-> Auto); _UpdateAutorunnerButton paints
         // the button's colored state dot + label (dim/disabled when no live session is selected).
         void _CycleAutorunner();
-        // Takes the whole AutorunnerState: an INTERRUPT-HELD Off (DELIVERY.md §14) paints differently
-        // from a user's Off — "Paused -> Auto on your next message".
+        // Takes the whole AutorunnerState: an Off the engine made (WhyRunnerPaused; DELIVERY.md §14, §22) paints
+        // differently from a user's Off and says why — "Paused -> Auto on your next message", "Paused -> Auto once
+        // the session works again", "Paused, a prompt did not reach Claude".
         void _UpdateAutorunnerButton(const ::Agentmaster::AutorunnerState& autorunner, bool enabled);
         // Agentmaster: the Auto-Testing pane's two-state [Summary | Auto Testing] tab toggle (its top
         // line). _SelectPlanPaneTab(summary) sets the GLOBAL choice (AppSettings::autoTestingShowsSummary),
@@ -1821,6 +1829,10 @@ namespace winrt::TerminalApp::implementation
         // CHANGED draft (or a different session) doesn't match the latch, so it is offered normally.
         std::wstring _promptPrefillSessionId;
         std::wstring _promptPrefillText;
+        // Agentmaster (PENDING_INPUT.md §8f): that session's paste journal as it was at the pull. The compose box shows the
+        // draft's "[Pasted text #N]" labels, as the tab does; these are the texts behind them, for the moment the prompt is
+        // queued or sent (_ComposedPrompt). Emptied with the box: a session's journal can hold megabytes.
+        std::vector<::Agentmaster::PasteJournalEntry> _promptPrefillPastes;
         // Agentmaster (PENDING_INPUT.md §8b): the compose box's conditional "pull in the unsent
         // prompt" button — shown only while the selected session's draft differs from the box AND
         // taking it would not destroy composed text (_UpdateDraftPullButton / EvaluateDraftPull). It

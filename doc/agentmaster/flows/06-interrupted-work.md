@@ -513,8 +513,8 @@ series gives up — once per error type per 5 minutes across the app.
    answered the continuation` when the scanner saw its reply line first.
 2. **The queue goes on.** *Do:* queue two prompts in tab A with its runner on Auto, then phase 1's failure. *Expect:*
    stop-on-error pauses the runner at the error, the heal gives Auto back, and the next prompt is sent after the healed turn
-   (and the 40 s settle). *Check:* autorunner.log `[stop-on-error] paused <sid>`, then `[auto-restart] <sid> runner back to
-   Full`.
+   (and the 40 s settle). *Check:* autorunner.log `[stop-on-error] paused <sid>`, then `[stop-on-error] resumed <sid>` as soon as
+   the restarted turn runs (DELIVERY.md §22; on a build before 2026-12-25 `[auto-restart] <sid> runner back to Full` at the heal).
 3. **A draft is carried** (2026-11-25, NOT BUILT; until then a draft HELD the restart, with no end — session `3c9c2455`).
    *Do:* type an unsent message into tab A's box while its turn runs (`fix it [[mock bash "echo step1"; say "I will now";
    drop]]`, the continuation answered with a few seconds of `think` before its reply), then let it fail; stop typing. *Expect:*

@@ -574,21 +574,27 @@ namespace winrt::TerminalApp::implementation
         if (_row1Mode)
         {
             const auto mode = s.autorunner.mode;
-            // Agentmaster (the INTERRUPT HOLD — DELIVERY.md §14): an Off the autorunner parked ITSELF
-            // into (the user pressed Esc; it resumes on their next message) reads "Paused -> Auto" in the
-            // held mode's color, so the badge never suggests someone paused the autorunner.
-            const bool interruptHeld = ::Agentmaster::InterruptHoldActive(s.autorunner);
-            const auto colorMode = interruptHeld ? s.autorunner.interruptHeldMode : mode;
-            const uint32_t modeArgb = (colorMode == AutorunnerMode::Full) ? 0xFF3CB371u : // MediumSeaGreen (Auto)
-                                                                            0xFFB0B0B0u; // gray (Paused)
+            // Agentmaster (DELIVERY.md §14, §22): an Off the runner went into by ITSELF never looks like one the
+            // user chose. A pause that ends by itself (the user pressed Esc: until their next message; the session
+            // stopped on an error: until it works again) reads "Paused -> Auto" in the color of the mode that comes
+            // back. The one that waits for the user (a queued prompt did not arrive) reads "Paused" in the
+            // goldenrod every surface uses for "waits for you" — it stood in the quiet gray of a choice until
+            // 2026-12-25, and a queue behind it stayed unsent for hours before anybody looked.
+            const auto pauseCause = ::Agentmaster::WhyRunnerPaused(s.autorunner);
+            const auto comesBackAs = ::Agentmaster::RunnerComesBackAs(s.autorunner);
+            const bool comesBack = comesBackAs != AutorunnerMode::Off;
+            const auto colorMode = comesBack ? comesBackAs : mode;
+            const uint32_t modeArgb = colorMode == AutorunnerMode::Full                          ? 0xFF3CB371u : // MediumSeaGreen (Auto)
+                                      pauseCause == ::Agentmaster::RunnerPauseCause::Undelivered ? 0xFFDAA520u : // Goldenrod (Paused, waits for you)
+                                                                                                   0xFFB0B0B0u; // gray (Paused)
             if (modeArgb != _shown.modeArgb)
             {
                 _row1ModeText.Foreground(Fill(static_cast<uint8_t>(modeArgb >> 24), static_cast<uint8_t>(modeArgb >> 16), static_cast<uint8_t>(modeArgb >> 8), static_cast<uint8_t>(modeArgb)));
                 _shown.modeArgb = modeArgb;
             }
-            // "Paused -> Auto" for an interrupt hold (both words from the one display-name table).
-            const std::wstring currentModeText = interruptHeld ? std::wstring{ ModeLabel(AutorunnerMode::Off) } + L" \x2192 " + ModeLabel(s.autorunner.interruptHeldMode) :
-                                                                 std::wstring{ ModeLabel(mode) };
+            // "Paused -> Auto" for a pause that ends by itself (both words from the one display-name table).
+            const std::wstring currentModeText = comesBack ? std::wstring{ ModeLabel(AutorunnerMode::Off) } + L" \x2192 " + ModeLabel(comesBackAs) :
+                                                             std::wstring{ ModeLabel(mode) };
             if (currentModeText != _shown.modeText)
             {
                 _row1ModeCurrent.Text(winrt::hstring{ currentModeText });
@@ -603,7 +609,7 @@ namespace winrt::TerminalApp::implementation
             // gray, so the pair reads "this is set to Auto, but the runner is off for everyone".
             // The suffix is its own run (built gray), emptied while the pause is off.
             const int offGlobally = _globalPauseShown ? 1 : 0;
-            if (offGlobally != _shown.offGlobally)
+            if (offGlobally != _shown.offGlobally || static_cast<int>(pauseCause) != _shown.pauseCause)
             {
                 _row1ModeOffGlobally.Text(_globalPauseShown ? winrt::hstring{ kOffGloballySuffix } : winrt::hstring{});
                 // The tooltip LEADS with the global pause while it is on: it is the reason nothing goes out,
@@ -616,13 +622,22 @@ namespace winrt::TerminalApp::implementation
                               L"own until it is resumed there. Send now (Agent Manager) still works. This session's\n"
                               L"own mode is kept, and you can still switch it here.\n\n";
                 }
+                // Then this session's own reason, when the engine paused it: the question a "Paused" the user did
+                // not choose raises (DELIVERY.md §22).
+                if (pauseCause != ::Agentmaster::RunnerPauseCause::None)
+                {
+                    modeTip += ::Agentmaster::RunnerPauseReason(s.autorunner);
+                    modeTip += L"\n\n";
+                }
                 modeTip += L"Prompt Queue Runner \x2014 click to switch between Paused and Auto.\n"
                            L"Paused: nothing is sent on its own; the queue waits for you.\n"
                            L"Auto: the next queued prompt goes out by itself once the session is ready.\n"
-                           L"Interrupting a turn (Esc) pauses it until your next message, then it returns\n"
-                           L"to Auto by itself (\"Paused \x2192 Auto\"); setting the mode yourself cancels that.";
+                           L"Interrupting a turn (Esc) pauses it until your next message, an error in the\n"
+                           L"session until it works again; then it returns to Auto by itself (\"Paused \x2192 Auto\").\n"
+                           L"Setting the mode yourself cancels that.";
                 AgentSetTip(_row1Mode, winrt::hstring{ modeTip });
                 _shown.offGlobally = offGlobally;
+                _shown.pauseCause = static_cast<int>(pauseCause);
             }
         }
 
@@ -1287,7 +1302,7 @@ namespace winrt::TerminalApp::implementation
         {
             return; // nothing live to drive (same guard as the Manager's header toggle)
         }
-        // An interrupt-held Off counts as Paused: a click on "Paused -> Auto" switches to Auto now.
+        // An Off that would end by itself counts as Paused: a click on "Paused -> Auto" switches to Auto now.
         const AutorunnerMode next = (info->autorunner.mode == AutorunnerMode::Off) ? AutorunnerMode::Full : AutorunnerMode::Off;
         // Nav audit (the Manager's _OnAutorunnerChanged line, tagged with THIS surface): the overlay
         // cycle used to be the ONE mode-change path that logged nothing — the 2026-07-25 freeze

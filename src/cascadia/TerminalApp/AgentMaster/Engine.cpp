@@ -301,8 +301,8 @@ namespace Agentmaster
             e->scheduler->Start();
             {
                 // The observer arms the pickup watch for any send that awaits pickup, applies the
-                // stopOnError backstop, and requests the idle-start advance for a ready session with
-                // queued work (Scheduler::OnObserved).
+                // stopOnError backstop (and ends its pause once the session works again), and requests the
+                // idle-start advance for a ready session with queued work (Scheduler::OnObserved).
                 auto sched = e->scheduler;
                 e->registry->AddObserver([sched](const SessionInfo& s, HookEvent) {
                     sched->OnObserved(s);
