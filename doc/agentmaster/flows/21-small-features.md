@@ -90,7 +90,7 @@
 > **Since** 0.7.9 · **P1** · **Needs** mock, F-W2 · **Spec** CLAUDE.md *Settings cog* (launch models)
 
 **Phases**
-1. **Pre-filled.** *Do:* Open New Session Here ▸ Specify… → type `claude-sonnet-5-5` → Enter. *Expect:* the session runs on it
+1. **Pre-filled.** *Do:* Open New Session Here…, Specify… → type `claude-sonnet-5-5` → Enter, Launch. *Expect:* the session runs on it
    ([MOCK]); the next Specify… (in ANOTHER window, and after a restart) opens pre-filled with it, selected so typing replaces
    it; its drop-down lists the configured models (Fable, Opus, Sonnet) then the remembered ids.
 2. **Keys act on the key-up.** *Do:* in a terminal tab behind, open Specify…, press Escape. *Expect:* the prompt closes and NO
@@ -105,7 +105,7 @@
 **Edge cases**
 - **E1 Fetch list without an API key** → the Codex list loads; the status says Anthropic's list needs `ANTHROPIC_API_KEY` /
   `ANTHROPIC_AUTH_TOKEN`; the remembered ids are replaced by the fetched ones (configured models always shown).
-- **E2 The launch-model list edited in the cog** → offered at the next menu open, live; a duplicate name or an id with a space
+- **E2 The launch-model list edited in the cog** → offered at the next open of a dialog, live; a duplicate name or an id with a space
   colors the box amber with a status line.
 
 ---

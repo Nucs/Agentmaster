@@ -14,7 +14,8 @@ Manager page, so its controls FOLLOW the page's in the window's content element 
              peer, so it is no element: a click at its title cell lands on the row (every cell but the star lets the
              pointer through) and selects it.
     detail   the next scroll viewer: the selected row's title, its timing and weight, and its actions — "Jump to tab"
-             (the session is open in this window) or "Resume here" (it is not), "Fork here", "Open New Session Here"
+             (the session is open in this window) or "Resume here" (it is not), "Fork here", "Open New Session Here" (each
+             with a "…" on a build of 2026-12-25 or later: it opens its dialog, launchdialogs.py)
 Resume here logs `[nav] sessions resume-click row=<sid8> …` and, once the tab opened, `[nav] sessions resume-done
 new=<sid8>` (`(target was <sid8> — fresh)` when there was no transcript to resume).
 """
@@ -159,7 +160,7 @@ class SessionsPage:
                           describe=self.titles)
 
     def action(self, name: str) -> Optional[uia.Element]:
-        """A detail-pane action ("Resume here", "Jump to tab", "Fork here", "Open New Session Here").
+        """A detail-pane action ("Resume here", "Jump to tab", "Fork here…", "Open New Session Here…").
 
         Args:
             name: Its text.

@@ -5263,7 +5263,7 @@ namespace winrt::TerminalApp::implementation
                 return nullptr;
             }
             // 1. The tab's own menu made ready exactly as a right click on the tab makes it: its Opening runs this same function
-            //    (which session lines show, the labels, the model submenus, the Filter lines, the grays).
+            //    (which session lines show, the labels, which lines ask first ("…"), the Filter lines, the grays).
             _PrepareTabContextMenu(*tabImpl);
             // 2. A COPY of it for the card's window (AgentMenuMirror.h: the tab's own menu cannot leave the tab's window). A
             //    pick only RECORDS the tab's line it stands for; it runs after the copy has closed.
@@ -10389,6 +10389,16 @@ namespace winrt::TerminalApp::implementation
     //   * give-up deadline (kHandoverInjectDeadlineMs): stop auto-trying — the prompt stays
     //     Pending in the queue (visible in Auto Testing, Send-now-able), logged. Never lost.
     //
+    // A launch dialog's FIRST MESSAGE (AI_TITLES.md §14; entry.firstMessage, logged as [first-message]) rides the same lane.
+    // One given to a fork that goes on with its source's unfinished turn (entry.afterTurn) waits for that turn first — the fork
+    // stop watch's work, then the running turn, or 45 s in which none began (SessionOpening.h OpeningMessageMustWait):
+    //   * while it waits, the prompt counts as queued just now: an Auto runner's own 40 s settle would otherwise run out during
+    //     the stop watch, and the watch's Esc would then stop the MESSAGE's turn. The deadline starts over too: a continued turn
+    //     may well run for an hour;
+    //   * a session in Error (the automatic restart may still heal the turn) or ended waits as well, but only until the deadline;
+    //   * a turn that ended in a QUESTION keeps the message in the queue: it was written before Claude asked, so it is no answer.
+    //     The queue's own rules take over (an Auto runner sends it after the next turn that asks nothing; Send now sends it).
+    //
     // The STANDBY lane (COMMANDS.md §5b — /handover-standby; an entry whose standbyText is
     // non-empty): FILL, don't send — Inject(BuildPromptFill(text)), the bracketed paste with NO
     // submit CR, so the briefing sits in the successor's input box one Enter away. No echo ever
@@ -10625,7 +10635,9 @@ namespace winrt::TerminalApp::implementation
             }
             if (now - entry.armedMs >= kHandoverInjectDeadlineMs)
             {
-                ::Agentmaster::AppendStateLog(L"hooks.log", L"[handover] " + ::Agentmaster::ShortId(id) + L" paste-injection gave up after 10 min (session never started) - document stays Pending in the queue (Send-now delivers it)\n");
+                ::Agentmaster::AppendStateLog(L"hooks.log", entry.firstMessage ?
+                                                                L"[first-message] " + ::Agentmaster::ShortId(id) + L" not sent within 10 min (" + (entry.startedSeenMs == 0 ? L"the session never started" : L"the session was never ready for it") + L") - it stays in the session's queue (Send now sends it)\n" :
+                                                                L"[handover] " + ::Agentmaster::ShortId(id) + L" paste-injection gave up after 10 min (session never started) - document stays Pending in the queue (Send-now delivers it)\n");
                 it = _pendingHandoverInjections.erase(it);
                 continue;
             }
@@ -10644,6 +10656,45 @@ namespace winrt::TerminalApp::implementation
             {
                 ++it;
                 continue;
+            }
+            if (entry.afterTurn)
+            {
+                // The turn the fork goes on with comes first (the header above).
+                const bool watching = _forkTurnStopWatches.count(id) != 0;
+                ::Agentmaster::OpeningHoldFacts hold;
+                hold.stopWatchWorks = watching;
+                hold.turnRuns = s->state == ::Agentmaster::SessionState::Running || s->state == ::Agentmaster::SessionState::NeedsApproval ||
+                                s->presenceStatus == L"busy" || s->presenceStatus == L"waiting";
+                entry.turnSeen = entry.turnSeen || hold.turnRuns || (entry.watchSeen && !watching); // a watch that ended stopped the turn, or found none to stop
+                entry.watchSeen = entry.watchSeen || watching;
+                hold.turnSeen = entry.turnSeen;
+                hold.upForMs = now - entry.startedSeenMs;
+                const bool broken = s->state == ::Agentmaster::SessionState::Error || s->state == ::Agentmaster::SessionState::Done;
+                if (const bool mustWait = ::Agentmaster::OpeningMessageMustWait(hold); mustWait || broken)
+                {
+                    if (mustWait)
+                    {
+                        entry.armedMs = now;
+                    }
+                    _sessionRegistry->UpdateQuiet(id, [&](::Agentmaster::SessionInfo& ss) {
+                        for (auto& p : ss.queue)
+                        {
+                            if (p.id == entry.promptId && p.status == ::Agentmaster::PromptStatus::Pending)
+                            {
+                                p.queuedAtUnixMs = 0; // the registry stamps it as queued now (StampNewlyQueuedPrompts)
+                                break;
+                            }
+                        }
+                    });
+                    ++it;
+                    continue;
+                }
+                if (s->lastMessageWasQuestion)
+                {
+                    ::Agentmaster::AppendStateLog(L"hooks.log", L"[first-message] " + ::Agentmaster::ShortId(id) + L" the turn it waited for ended in a question - it stays in the session's queue (Send now sends it)\n");
+                    it = _pendingHandoverInjections.erase(it);
+                    continue;
+                }
             }
             // Deliver via the Send-now recipe (mark Sent -> inject -> roll back on failure).
             std::wstring text;
@@ -10677,7 +10728,9 @@ namespace winrt::TerminalApp::implementation
             const bool delivered = _sessionRegistry->SubmitPrompt({ id, entry.promptId, text, false });
             if (delivered)
             {
-                ::Agentmaster::AppendStateLog(L"hooks.log", L"[handover-inject] " + ::Agentmaster::ShortId(id) + L" FULL document pasted (" + std::to_wstring(text.size()) + L" chars) + submit\n");
+                ::Agentmaster::AppendStateLog(L"hooks.log", entry.firstMessage ?
+                                                                L"[first-message] " + ::Agentmaster::ShortId(id) + L" handed to its input box (" + std::to_wstring(text.size()) + L" characters" + (entry.afterTurn ? (entry.turnSeen ? L", after the turn the fork went on with" : L", no turn went on in the fork") : L"") + L")\n" :
+                                                                L"[handover-inject] " + ::Agentmaster::ShortId(id) + L" FULL document pasted (" + std::to_wstring(text.size()) + L" chars) + submit\n");
                 it = _pendingHandoverInjections.erase(it);
                 continue;
             }

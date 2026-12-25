@@ -1052,6 +1052,16 @@ namespace Agentmaster
     // working dir is on RIGHT NOW. Filesystem only (a tiny read) — safe off the UI thread.
     std::wstring ReadGitBranchForDir(const std::wstring& dir);
 
+    // Agentmaster (AI_TITLES.md §14 "a new session's guess"): the END of the HEAD reflog of the repository that holds `dir`
+    // (<git dir>\logs\HEAD; a linked worktree has its own), as text: what was committed there last, without starting git. Each line
+    // is "<old sha> <new sha> <author> <time> <zone>\t<what>: <subject>", oldest first; the first line may be cut. ⚠ It holds the
+    // author's name and mail: hand on only the subjects (TitleSuggest.h RecentCommitSubjects).
+    //   dir      - a folder inside the working tree.
+    //   maxBytes - how much of the file's end to read (0 = nothing).
+    // Returns "" when `dir` is not under git, the repository keeps no reflog, or the file cannot be read. Throws std::bad_alloc only.
+    // Filesystem only (one bounded read) — safe off the UI thread.
+    std::wstring ReadGitHeadLogTail(const std::wstring& dir, size_t maxBytes);
+
     // Agentmaster: one worktree of a git repo (main or linked), for the Launch path-picker's
     // "GIT WORKTREES" section. Filesystem only — populated by ListGitWorktrees.
     struct GitWorktreeInfo

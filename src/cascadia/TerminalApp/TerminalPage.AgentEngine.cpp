@@ -38,6 +38,7 @@
 #include "AgentTabOverlay.h" // ~TerminalPage destroys the com_ptr<AgentTabOverlay> maps — needs the complete type
 #include "AgentTranscriptOverlay.h" // ~TerminalPage destroys the com_ptr<AgentTranscriptOverlay> — needs the complete type
 #include "AgentLaunchBar.h" // ~TerminalPage shuts the side panel "+" launcher's bar down (AgentLaunchBar::Shutdown) — needs the complete type
+#include "AgentLaunchRows.h" // ~TerminalPage shuts the new-session card's MESSAGE / TITLE rows down (AgentOpeningFields::Shutdown) — needs the complete type
 #include "AgentCatchLog.h" // exception forensics: InstallAgentExceptionTrace (VEH throw-stack ring + wil failure logger, engine init below)
 #include "AgentTipHelpers.h" // AgentSetTip — the Home button's tooltip, whose text follows its face (Home / jump back)
 #include "AgentAutomation.h" // AgentSetAutomationId / AgentSetItemStatus — the menus' Keep awake rows (am.side.keepAwake, am.strip.menu.keepAwake)
@@ -805,6 +806,14 @@ namespace winrt::TerminalApp::implementation
         {
             _sidePanelLaunchBar->Shutdown();
         }
+        // Agentmaster (AI_TITLES.md §14): the launch dialogs' MESSAGE and TITLE rows — a request for titles still on its way is
+        // cancelled (its hidden claude ends), the pause timer and the pulses stop. Both noexcept and self-guarded, like the line
+        // above; no-ops for a window that never opened a launch dialog.
+        if (_launcherFields)
+        {
+            _launcherFields->Shutdown();
+        }
+        _ShutdownForkDialog();
         // Agentmaster (the side panel's folder filter card, SIDE_PANEL.md §2l): the same launch bar class in folder-pick mode —
         // its drop-down and its re-anchor hook must not outlive the page either. Noexcept and self-guarded, like the line above.
         if (_sidePanelFolderBar)
@@ -2568,17 +2577,36 @@ namespace winrt::TerminalApp::implementation
 
         const auto weakThis = get_weak();
         // MGR-K1 (2026-10-23): every launch the content asks for — the launch row's Launch, a board / tree / External row's
-        // "Open New Session Here ▸" — goes through _LaunchFromManagerPage: with the page on screen the new tab opens behind it
+        // "Open New Session Here…" — goes through _LaunchFromManagerPage: with the page on screen the new tab opens behind it
         // and the page selects the session; with a tab on screen it opens in front, as before. (Since 2026-11-07 the side panel
-        // card menu's "Open New Session Here" / "Fork session" do not come here: the card's own host opens them next to the
+        // card menu's "Open New Session Here…" / "Fork session…" do not come here: the card's own host opens them next to the
         // card's tab, in that tab's window — _SidePanelLaunchNextToTab, SIDE_PANEL.md §2k — through the same wrapper.)
         content->SetSpawnHandler([weakThis](winrt::hstring dir, winrt::hstring title, winrt::hstring model) {
             if (auto self = weakThis.get())
             {
-                // model rides the launch-model picker ("Open New Session Here ▸ <model>"); "" = Default.
+                // model rides the launch-model picker (the Launch button's hover menu); "" = Default.
                 self->_LaunchFromManagerPage(L"new session", [&]() {
                     return self->_SpawnClaudeSession(dir, title, static_cast<uint32_t>(-1), model);
                 });
+            }
+        });
+        // Agentmaster (AI_TITLES.md §14): a menu's "Open New Session Here…" opens the new-session card at the pointer; what it
+        // launches goes to the end of this window's strip, behind the page while it is on screen (the MGR-K1 rule above, asked
+        // when the user launches).
+        content->SetOpenNewSessionHandler([weakThis](winrt::hstring id, winrt::hstring dir) {
+            if (auto self = weakThis.get())
+            {
+                LaunchPlace place;
+                place.fromManagerPage = true;
+                place.origin = L"board";
+                if (dir.empty())
+                {
+                    self->_OpenNewSessionHere(std::wstring{ id }, std::move(place)); // the session's own effective folder
+                }
+                else
+                {
+                    self->_LauncherOpenForMenu(std::wstring{ dir }, std::wstring{ id }, std::move(place)); // an External row: no record to read
+                }
             }
         });
         content->SetActivateHandler([weakThis](winrt::hstring id) {
@@ -2750,8 +2778,8 @@ namespace winrt::TerminalApp::implementation
                 request.sourceId = std::wstring{ id };
                 request.dir = std::wstring{ dir };
                 request.title = std::wstring{ title };
-                request.origin = L"launch-bar";
-                request.fromManagerPage = true; // MGR-K1: decided when the fork runs (_LaunchForkRequest)
+                request.place.origin = L"launch-bar";
+                request.place.fromManagerPage = true; // MGR-K1: decided when the fork runs (_LaunchForkRequest)
                 self->_ForkAskingAboutRunningTurn(std::move(request));
             }
         });
@@ -2765,20 +2793,19 @@ namespace winrt::TerminalApp::implementation
                 self->_RestartClaudeSession(id);
             }
         });
-        // Agentmaster: the Triage Board / Explorer-tree session menu's "Fork session" — kind-aware fork
-        // (Claude --fork-session / Codex `codex fork`), the same path the WT tab's "Fork session" uses,
-        // opening the fork tab in THIS window (it reads the shared registry; no live tab needed).
-        // model rides the launch-model picker's "Fork session ▸ <model>" submenu ("" = Default).
-        content->SetForkManagedSessionHandler([weakThis](winrt::hstring id, winrt::hstring model) {
+        // Agentmaster: the Triage Board / Explorer-tree session menu's "Fork session…" — kind-aware fork
+        // (Claude --fork-session / Codex `codex fork`), the same path the WT tab's "Fork session…" uses,
+        // opening the fork tab in THIS window (it reads the shared registry; no live tab needed). The fork
+        // dialog has the model, the title and an optional first message (AI_TITLES.md §14).
+        content->SetForkManagedSessionHandler([weakThis](winrt::hstring id) {
             if (auto self = weakThis.get())
             {
-                // HOOKS.md "Interrupted turns": asked first when the session is in the middle of a turn.
+                // HOOKS.md "Interrupted turns": the dialog asks about a turn the session is in the middle of.
                 ForkLaunchRequest request;
                 request.sourceId = std::wstring{ id };
                 request.managed = true;
-                request.model = std::wstring{ model };
-                request.origin = L"board";
-                request.fromManagerPage = true; // MGR-K1: decided when the fork runs (_LaunchForkRequest) — a card menu over a tab forks in front
+                request.place.origin = L"board";
+                request.place.fromManagerPage = true; // MGR-K1: decided when the fork runs (_LaunchForkRequest) — a card menu over a tab forks in front
                 self->_ForkAskingAboutRunningTurn(std::move(request));
             }
         });

@@ -175,7 +175,7 @@ transcript, including the sessions it continues and the subagents it spawned.
 > **Since** 0.7.9 · **P0** · **Needs** mock, F-S · **Spec** TRANSCRIPT_OVERLAY.md §3e
 
 **Phases**
-1. **Fork, send nothing.** *Do:* tab menu → Fork session ▸ Default. *Expect:* [OS] no `<fork id>.jsonl` exists yet.
+1. **Fork, send nothing.** *Do:* tab menu → Fork session…, Enter (no message). *Expect:* [OS] no `<fork id>.jsonl` exists yet.
 2. **Every surface.** *Expect:* Show Transcript → the dim italic note "No messages in this fork yet. Below is the transcript of
    session <src8>, the session it was forked from." then the source's turns, at every level; Copy ▸ Transcript ▸ Default →
    the same text with the note on top; Copy ▸ Summary, the Manager's Summary pane, the tab hover card and the summary panel

@@ -1,16 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Eli Belash <elibelash@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Agentmaster - the "Specify a model..." PROMPT: the one card behind the launch-model picker's
-// "type any model id" item (AgentModelMenu.h's AgentSpecifyModelOpener).
+// Agentmaster - the "Specify a model..." PROMPT: the one card behind "Specify...", the launch
+// dialogs' pill (AgentLaunchRows.h) and the Launch button's menu item (AgentModelMenu.h).
 //
-// It is split out of AgentModelMenu.h ON PURPOSE. The menu header is included by Tab.cpp - core
-// Windows Terminal code - and this half pulls in Updater.h for its bounded WinHTTP GET, whose
+// It is split out of AgentModelMenu.h ON PURPOSE. A menu needs none of it, and this half pulls in
+// Updater.h for its bounded WinHTTP GET, whose
 // `#pragma comment(lib, ...)` drags winhttp + comctl32 into every TU that sees it (the same
 // "winhttp/comctl must not fan out through this header" rule AgentManagerContent.h already
 // follows for UpdateInfo). Only the two HOSTS that actually show the prompt include this:
 // AgentManagerContent (its dimmed modal over _root) and TerminalPage (its Root() popup, serving
-// the Sessions page and the WT tab menu). Both parent the SAME card, so the prompt cannot drift.
+// the launch dialogs). Both parent the SAME card, so the prompt cannot drift.
 //
 // WinRT XAML types, so this lives in TerminalApp, NOT the plain-C++ AgentMaster/ engine dir.
 // Include from .cpp TUs only (relies on the pch projections, like AgentTipHelpers.h).

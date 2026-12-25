@@ -236,11 +236,17 @@ namespace winrt::TerminalApp::implementation
         // True (the default): hovering Launch opens the model / preset menu (PRESETS, HARNESSES.md §8.2). The launcher card
         // sets false: it shows the models and presets as pills of its own, and a hover menu over them would only repeat them.
         bool hoverModelMenu{ true };
-        // Where the drop-down's TOP goes: null (the default) = right under the box, as on the Agent Manager page; set = right
-        // under THIS element's bottom edge (still left-aligned with the box). The launcher card passes itself: its MODEL /
-        // PRESET pills and its footer sit below the box, and the folder list — open with the card, the user's rule of
+        // Where the drop-down goes: null (the default) = right under the box, as on the Agent Manager page; set = right under THIS
+        // element, on its left edge and as wide as it is (2026-12-25, the user: "have browse be vertically-left aligned as its not
+        // now its goes to the right of the upper part" — the list started at the box, right of the kind chip). The launcher card
+        // passes itself: its rows and its footer sit below the box, and the folder list — open with the card, the user's rule of
         // 2026-10-19 — must not cover them. The height cap measures the room below from there too.
         winrt::Windows::UI::Xaml::FrameworkElement pickerAnchorBelow{ nullptr };
+        // Asked one tick after the box lost the keyboard: true = the keyboard is still INSIDE the host's card (in one of its other
+        // boxes), so the drop-down stays open; it hangs under the card and covers none of them. The box's text is normalized all
+        // the same. Empty (the default) or false = the drop-down closes, as on the Agent Manager page. Must not throw (a throw is
+        // logged and reads as false).
+        std::function<bool()> keepPickerOpen;
     };
 
     // ONE launch bar: build it with Create, put its parts into the host's layout (AgentElement, CwdColumn, LaunchButton,
@@ -309,6 +315,11 @@ namespace winrt::TerminalApp::implementation
         void SetLaunchTarget(const std::wstring& target);
         // The target set above ("" = Default). Never throws.
         const std::wstring& LaunchTarget() const noexcept { return _launchTarget; }
+        // A first message is typed on the host's card (or no longer): Launch reads "Launch & send" for a new Claude session
+        // (LaunchButtonLabel). The words only — the message itself is the host's, which sends it from its spawnClaude. Repaints on a
+        // change only. Throws as ValidateLaunchBox.
+        //   sends - a message is typed.
+        void SetLaunchSends(bool sends);
         // True when the box's trimmed text is a session id (Launch then reads "Resume session"): the launcher card hides its
         // MODEL / PRESET rows (LauncherShowsModelRows). Never throws (a failed read answers false).
         bool BoxHoldsSessionId() const noexcept;
@@ -424,8 +435,8 @@ namespace winrt::TerminalApp::implementation
         void _SetLaunchKind(::Agentmaster::LaunchKind kind, const ::Agentmaster::LaunchShellChoice* profile);
         // The shells the host offers now (host.shellChoices), or an empty tree. Never throws (a host failure is logged).
         std::vector<::Agentmaster::LaunchShellChoice> _ShellChoices() const noexcept;
-        // PRESETS (HARNESSES.md §8.2): the Launch button's hover menu — exactly the "Open New Session Here" picker
-        // (Default, Specify…, the launch models, then the visible presets). A HOVER opens it at once (2026-10-10; it
+        // PRESETS (HARNESSES.md §8.2): the Launch button's hover menu — the launch-model picker (AgentModelMenu.h:
+        // Default, Specify…, the launch models, then the visible presets). A HOVER opens it at once (2026-10-10; it
         // waited 450 ms before): the Launch button's PointerEntered calls this directly for a pointer that is not in
         // contact (a mouse with no button held, a hovering pen). A pointer that arrives IN contact (a touch, a pen
         // touching down) still waits the 450 ms hold (_launchHoverTimer), so a tap launches without the menu flashing.
@@ -572,7 +583,8 @@ namespace winrt::TerminalApp::implementation
         // creation throws in the re-list (the Popup opens only after it, so a failed re-list leaves the list closed).
         void _OpenPathPicker();
         // Anchor the drop-down under the box and size it against the CURRENT window — the width rule (from the box's
-        // left edge out to 90% of the host's width, 560-DIP floor) plus the HEIGHT CAP: the list grows with its rows up
+        // left edge out to 90% of the host's width, 560-DIP floor; with host.pickerAnchorBelow instead that element's own left
+        // edge and width) plus the HEIGHT CAP: the list grows with its rows up
         // to 90% of the window's height, but never past the window's bottom edge (less an 8-DIP gap). Why both height
         // limits: the list starts below the box, so on a short window a full 90% would run off the bottom, and an
         // overflowing popup is CLIPPED — its last rows AND the lower end of its scrollbar land outside the window, where
@@ -610,6 +622,8 @@ namespace winrt::TerminalApp::implementation
         // silently stop the open list from ever following the window size again.
         void _QueuePathPickerRelayout();
         void _ClosePathPicker(); // close the drop-down Popup and drop its re-anchor hook (no latch change)
+        // host.keepPickerOpen's answer. Never throws: a host failure is logged and reads as false (the drop-down closes).
+        bool _KeepsPickerOpen() const noexcept;
         void _PickPath(const std::wstring& dir); // a row click: drive the box to `dir` (drilling into a folder) and keep it focused
         void _NormalizeCwdBox(); // platform-sensitive NormPath of the box (on commit / blur / pick / launch)
 
@@ -648,6 +662,7 @@ namespace winrt::TerminalApp::implementation
         std::wstring _shellIcon; // Shell: the profile's icon source (the chip's icon, through host.makeIcon); empty otherwise
         // The Claude target a plain Launch click starts a new session with (SetLaunchTarget): "" = Default.
         std::wstring _launchTarget;
+        bool _launchSends{ false }; // SetLaunchSends: a first message is typed on the host's card
         // The kind chip's menu while it is open (null otherwise): a second click on the chip while it shows opens nothing new.
         winrt::Windows::UI::Xaml::Controls::MenuFlyout _kindMenu{ nullptr };
         // Set by a PICK on the kind menu, consumed by the menu's Closed: the keyboard goes back to the box (the chip would keep

@@ -91,7 +91,7 @@ freeze (STA-08), the side panel's virtualized node-free cards, the UText leak in
 
 **Phases**
 1. **Fork under a moving mouse.** *Do:* keep the mouse moving over the terminal area; fork the session 30 times (tab menu →
-   Fork session ▸ Default), each time moving the mouse over the new tab at once. *Expect:* no crash; every fork's terminal
+   Fork session…, Enter), each time moving the mouse over the new tab at once. *Expect:* no crash; every fork's terminal
    starts. *Check:* no dump; no `[exc]` naming `TextBuffer`.
 2. **Wheel and scroll bar** over a just-opened tab → ignored until it starts.
 

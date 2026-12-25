@@ -169,8 +169,9 @@ tab"; no mark outside the menus ("as today, none in new").
   (`_ActivateDormantSession`) and selects the session on the page (`SelectSession`: card, tree row,
   right pane, the tab's pill, the side panel's card, Home's jump-back). Logged
   `[nav] manager-page launch <sid8> (<origin>): started in place, selected on the page`.
-- A Resume of a session that is already open jumps to its tab; a fork decides when it runs (after its
-  question, HOOKS.md *Interrupted turns*).
+- A Resume of a session that is already open jumps to its tab. A menu's Open New Session Here… and
+  every fork open their dialog first (AI_TITLES.md §14) and decide when the user answers it: with the
+  page on screen the new tab opens behind it; with a tab on screen by then, in front of it.
 - A launch that selects its new tab (a tab menu, the "+" card over a tab, a Sessions-page resume) syncs
   the Manager selection once `_claudeTabs` maps the tab (`_NoteLaunchedSessionTab`, at the end of
   `_LaunchClaudeSession` / `_LaunchCodexSession`).
@@ -313,9 +314,9 @@ One menu for a board card, a tree row and a side-panel card (`_MakeLazySessionMe
  Tags
  Filter                       ›  the side panel card only (SessionMenuHost::afterTags, SIDE_PANEL.md §2l)
  ─────────────
- Open New Session Here        ›  Default, Specify…, the launch models, then the presets
+ Open New Session Here…          opens the new-session card on this folder (2026-12-25, AI_TITLES.md §14); Codex: no "…", at once
  Restart session
- Fork session                 ›
+ Fork session…                   opens the fork dialog (the same day); Codex: no "…", at once
  ─────────────
  Deactivate                   ›  a CLICK on the line parks this session's tab (2026-11-14)
  Close                        ›
@@ -342,6 +343,13 @@ One menu for a board card, a tree row and a side-panel card (`_MakeLazySessionMe
   (`IsSessionFavorite`); the click flips it (`SetToggleFavoriteHandler` → `_ToggleSessionFavoriteFromMenu` →
   `_ToggleSessionFavorite`) and, when another window hosts the tab, asks that window to repaint its crown (the
   fan-out's `refresh-favorite`). Logged `[nav] favorite <sid8> on|off`.
+- **Open New Session Here… and Fork session…** (2026-12-25, NOT BUILT; the user's "Always the dialog", "And no >, new and
+  fork become a dialog"): plain items that open a dialog with an optional first message, the title (three suggested by the AI),
+  the model and the preset — AI_TITLES.md §14 is the design. Until then both were submenus of models and presets, and a click
+  on one of those launched at once. A board card's and a tree row's new session opens the card at the pointer and lands at the
+  end of this window's strip (`SetOpenNewSessionHandler` → `_OpenNewSessionHere`; an External row's passes its folder, since
+  it has no record: `_LauncherOpenForMenu`); a side panel card's lands next to its own tab (SIDE_PANEL.md §2k). The fork goes
+  through `SetForkManagedSessionHandler` → `_ForkAskingAboutRunningTurn`. A Codex session's lines have no "…" and act at once.
 - **Deactivate's and Close's own click:** see *Deactivating sessions* and *Closing sessions* below.
 
 - A board-invoked Rename first makes the tree row renderable (un-collapses its folder, widens a LOCAL
@@ -578,7 +586,8 @@ and shells comes back per park; the cost is a 3–5 s wake the next time the tab
 
 - `AgentLaunchBar` (shared with the launcher card — the side panel's "+" and the tab strip's "+", TAB_STRIP.md *The
   + button: the launcher*): the agent element, the working-folder box with its validation underline and folder
-  picker, Launch (with the PRESETS hover menu here) and Fork. A host (`AgentLaunchBarHost`) supplies the callbacks, the
+  picker, Launch (with the PRESETS hover menu here; it launches at once, with no dialog — the row has no message and no
+  title) and Fork (it opens the fork dialog, AI_TITLES.md §14). A host (`AgentLaunchBarHost`) supplies the callbacks, the
   picker's parent panel, the dialog anchor and the window's one recent-folders list (`AgentLaunchRecentDirs`,
   `AgentManagerContent::LaunchRecentDirs`); `Shutdown()` stops the hover timer and closes an open menu and picker.
 - **The kind chip** (the user's picks of 2026-11-14, "Chip opens a menu" — "on all menus of this kind"; NOT BUILT yet):

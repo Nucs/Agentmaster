@@ -25,8 +25,6 @@
 #include "AgentAutomation.h" // the rows' accessible name, AutomationId and ItemStatus (E2E_TESTING.md §6.3)
 #include "AgentCatchLog.h" // AgentLogCaughtException — the lazy menus' Opening handlers (Rule #18: never a bare catch)
 #include "AgentCopyActions.h" // CopySessionField — the shared copy-menu action (same path as the per-tab overlay's copy button)
-#include "AgentModelMenu.h" // AgentFillModelPickItems / AgentModelEditHint — the shared "Open New Session Here ▸ <model>" picker (launch-model picker)
-#include "AgentMaster/LaunchPresetsOs.h" // PRESETS (HARNESSES.md): LaunchMenuEntries — the model menus list the visible presets after the models
 #include "AgentStatusColors.h" // ParseArgbHexColor / FormatArgbHexColor — the cog's "status flashing color" picker <-> AppSettings::flashRingColor
 #include "AgentMaster/ClaudeSpawn.h" // NewSessionId (prompt ids)
 #include "AgentMaster/Persistence.h" // templates: load/save/apply; NormDirKey — the tree's folder groups (UI_THREAD.md §20j item 4)
@@ -1558,22 +1556,20 @@ namespace winrt::TerminalApp::implementation
             });
             menu.Items().Append(adopt);
 
-            // Open New Session Here — offered in every scope (matches _MakeSessionMenu's LOCAL/GLOBAL
-            // ordering): spawn a managed session in this external's cwd (a new, independent
-            // conversation — distinct from Adopt, which resumes the external's existing conversation).
-            // Launch-model picker: a SUBMENU — "Default" (the plain behavior) + one item per configured
-            // model (AppSettings.launchModels; the shared AgentModelMenu.h recipe), each launching
-            // this ONE session with `--model <id>`.
-            MenuFlyoutSubItem openHere;
-            openHere.Text(L"Open New Session Here");
-            AgentSetTip(openHere, winrt::hstring{ L"Launch a managed Claude session in this directory (a new, independent conversation) \x2014 pick the model it starts on, or Default. " } + AgentModelEditHint());
-            AgentFillModelPickItems(openHere.Items(), ::Agentmaster::LaunchMenuEntries(_appSettings.launchModels), [weak, disp, cwd](winrt::hstring model) {
-                // Spawning a managed Claude session needs a native claude.exe (native-exe-only policy) —
-                // gate with the same re-resolve-then-prompt the Adopt action above uses, so this never
-                // silently no-ops at the engine backstop when Claude isn't installed.
-                auto act = [weak, cwd, model]() {
+            // Open New Session Here… — offered in every scope (matches _MakeSessionMenu's LOCAL/GLOBAL
+            // ordering): a managed session in this external's cwd (a new, independent conversation —
+            // distinct from Adopt, which resumes the external's existing conversation), through the
+            // new-session card (AI_TITLES.md §14), which has the model, the title and the first message.
+            MenuFlyoutItem openHere;
+            openHere.Text(L"Open New Session Here\x2026");
+            AgentSetTip(openHere, L"Start a new, independent Claude session in this folder. Its card asks for the title, the model and an optional first message.");
+            openHere.Click([weak, disp, cwd, sid](const IInspectable&, const RoutedEventArgs&) {
+                // Starting a managed Claude session needs a native claude.exe (native-exe-only policy) —
+                // gate with the same re-resolve-then-prompt the Adopt action above uses, before the user
+                // fills a card whose Launch could only fail.
+                auto act = [weak, cwd, sid]() {
                     auto self = weak.get();
-                    if (!self || !self->_spawnHandler)
+                    if (!self || !self->_openNewSessionHandler)
                     {
                         return;
                     }
@@ -1582,11 +1578,10 @@ namespace winrt::TerminalApp::implementation
                         self->_ShowClaudeMissing();
                         return;
                     }
-                    self->_spawnHandler(winrt::hstring{ cwd }, winrt::hstring{}, model);
+                    self->_openNewSessionHandler(winrt::hstring{ sid }, winrt::hstring{ cwd });
                 };
                 if (disp) { disp.TryEnqueue(act); } else { act(); }
-            },
-                                    _ModelSpecifyOpener(), _AddPresetsOpener());
+            });
             menu.Items().Append(openHere);
 
             // Copy Session Id — the resolved conversation id. Empty for a never-prompted external
@@ -2545,11 +2540,11 @@ namespace winrt::TerminalApp::implementation
         // A separator sets these session ops apart from the Rename / Copy items above.
         menu.Items().Append(MenuFlyoutSeparator{});
 
-        // New Session Here — spawn a NEW, independent managed session in this row's working dir.
-        // Launch-model picker: the Claude item is a SUBMENU — "Default" (the plain behavior) + one
-        // item per configured model (AppSettings.launchModels; the shared AgentModelMenu.h recipe).
-        // A Codex row keeps the PLAIN item: the models are Claude models and a codex spawn takes no
-        // --model, so a one-entry submenu would only add a hover for nothing.
+        // New Session Here — a NEW, independent managed session in this row's working dir. A Claude
+        // row's line opens the new-session card (AI_TITLES.md §14; the user's pick of 2026-12-25: "no >,
+        // new and fork become a dialog"), which has the model, the title and an optional first message.
+        // A Codex row's line starts a Codex session at once: a codex spawn takes no --model, and none of
+        // the rest is Agentmaster's to give it.
         if (isCodex)
         {
             MenuFlyoutItem openHere;
@@ -2564,10 +2559,10 @@ namespace winrt::TerminalApp::implementation
                         return;
                     }
                     // SIDE_PANEL.md §2k: a host that places the new tab itself (the side panel: next to the card's tab, in
-                    // its window) gets the pick instead — "" for Codex, which takes no model.
+                    // its window) gets the click instead.
                     if (hostOpenHere)
                     {
-                        hostOpenHere(winrt::hstring{});
+                        hostOpenHere();
                         return;
                     }
                     // Codex spawn (adopt=false, fork ignored) — no native-exe gate (Codex isn't exe-only;
@@ -2583,21 +2578,20 @@ namespace winrt::TerminalApp::implementation
         }
         else
         {
-            MenuFlyoutSubItem openHere;
-            openHere.Text(L"Open New Session Here");
-            openHere.Icon(glyphIcon(L"\xE710")); // Add (matches the WT tab menu's "New Session Here")
-            AgentSetTip(openHere, winrt::hstring{ L"Launch a managed Claude session in this directory (a new, independent conversation) \x2014 pick the model it starts on, or Default. " } + AgentModelEditHint());
-            AgentFillModelPickItems(openHere.Items(), ::Agentmaster::LaunchMenuEntries(_appSettings.launchModels), [weak, disp, cwd, hostOpenHere = host.openNewSessionHere](winrt::hstring model) {
-                auto act = [weak, cwd, model, hostOpenHere]() {
+            MenuFlyoutItem openHere;
+            openHere.Text(L"Open New Session Here\x2026");
+            openHere.Icon(glyphIcon(L"\xE710")); // Add (matches the WT tab menu's "New Session Here…")
+            AgentSetTip(openHere, L"Start a new, independent Claude session in this folder. Its card asks for the title, the model and an optional first message.");
+            openHere.Click([weak, disp, id, hostOpenHere = host.openNewSessionHere](const IInspectable&, const RoutedEventArgs&) {
+                auto act = [weak, id, hostOpenHere]() {
                     auto self = weak.get();
-                    // A host override needs no spawn handler of the content's (SIDE_PANEL.md §2k): only the content must be alive.
-                    if (!self || (!hostOpenHere && !self->_spawnHandler))
+                    // A host override needs no handler of the content's (SIDE_PANEL.md §2k): only the content must be alive.
+                    if (!self || (!hostOpenHere && !self->_openNewSessionHandler))
                     {
                         return;
                     }
-                    // Native-exe-only policy: spawning a managed Claude session needs a native claude.exe —
-                    // gate (re-resolve-then-prompt) so it surfaces the install modal instead of silently
-                    // no-op'ing at the engine backstop when Claude isn't installed. The host's spawn passes it too.
+                    // Native-exe-only policy: a managed Claude session needs a native claude.exe — gate
+                    // (re-resolve-then-prompt) before the user fills a card whose Launch could only fail.
                     if (!::Agentmaster::EnsureClaudeAvailable())
                     {
                         self->_ShowClaudeMissing();
@@ -2606,14 +2600,13 @@ namespace winrt::TerminalApp::implementation
                     if (hostOpenHere)
                     {
                         // SIDE_PANEL.md §2k: the side panel places the new tab itself — next to the card's tab, in its window.
-                        hostOpenHere(model);
+                        hostOpenHere();
                         return;
                     }
-                    self->_spawnHandler(winrt::hstring{ cwd }, winrt::hstring{}, model);
+                    self->_openNewSessionHandler(winrt::hstring{ id }, winrt::hstring{}); // "" = the session's effective folder, read there
                 };
                 if (disp) { disp.TryEnqueue(act); } else { act(); }
-            },
-                                    _ModelSpecifyOpener(), _AddPresetsOpener());
+            });
             menu.Items().Append(openHere);
         }
 
@@ -2641,71 +2634,41 @@ namespace winrt::TerminalApp::implementation
 
         // Fork session — branch this conversation into a NEW, independent one (Claude: `--resume <id>
         // --fork-session`; Codex: `codex fork <rolloutUuid>`) opened in this window, the source untouched.
-        // The page's _ForkManagedSessionById is the kind-aware fork shared with the WT tab's "Fork session".
-        // Launch-model picker: the CLAUDE item is a SUBMENU — Default + one item per configured model
-        // (a fork is a launch, so the pick rides `--model <id>` onto the forked session); the CODEX
-        // item stays plain (`codex fork` takes no --model).
-        if (isCodex)
-        {
-            MenuFlyoutItem fork;
-            fork.Text(L"Fork session");
-            fork.Icon(glyphIcon(L"\xF5ED")); // Duplicate (matches the WT tab menu's "Fork session")
-            AgentSetTip(fork, L"Fork this session \x2014 branch its conversation into a new, independent session (named \x201C\x2026 (fork)\x201D); the original is untouched.");
-            fork.Click([weak, disp, id, hostFork = host.forkSession](const IInspectable&, const RoutedEventArgs&) {
-                // SIDE_PANEL.md §2k: a host that places the fork itself (the side panel: next to the card's tab, in its window)
-                // gets the click instead of the content's fork handler — "" for Codex, which takes no model.
-                auto act = [weak, id, hostFork]() {
-                    auto self = weak.get();
-                    if (!self)
-                    {
-                        return;
-                    }
-                    if (hostFork)
-                    {
-                        hostFork(winrt::hstring{});
-                    }
-                    else if (self->_forkManagedSessionHandler)
-                    {
-                        self->_forkManagedSessionHandler(winrt::hstring{ id }, winrt::hstring{});
-                    }
-                };
-                if (disp)
+        // A Claude session's line opens the fork dialog (AI_TITLES.md §14: title, model, an optional first
+        // message, and the question about a turn the source is in the middle of); a Codex session forks at
+        // once (`codex fork` takes no --model).
+        MenuFlyoutItem fork;
+        fork.Text(isCodex ? L"Fork session" : L"Fork session\x2026");
+        fork.Icon(glyphIcon(L"\xF5ED")); // Duplicate (matches the WT tab menu's "Fork session…")
+        AgentSetTip(fork, isCodex ? L"Fork this session \x2014 branch its conversation into a new, independent session (named \x201C\x2026 (fork)\x201D); the original is untouched." :
+                                    L"Fork this session \x2014 branch its conversation into a new, independent session; the original is untouched. Its dialog asks for the title, the model and an optional first message.");
+        fork.Click([weak, disp, id, hostFork = host.forkSession](const IInspectable&, const RoutedEventArgs&) {
+            auto act = [weak, id, hostFork]() {
+                auto self = weak.get();
+                if (!self)
                 {
-                    disp.TryEnqueue(act);
+                    return;
                 }
-                else
+                if (hostFork)
                 {
-                    act();
+                    // SIDE_PANEL.md §2k: the side panel places the fork itself — next to the card's tab, in its window.
+                    hostFork();
                 }
-            });
-            menu.Items().Append(fork);
-        }
-        else
-        {
-            MenuFlyoutSubItem fork;
-            fork.Text(L"Fork session");
-            fork.Icon(glyphIcon(L"\xF5ED")); // Duplicate (matches the WT tab menu's "Fork session")
-            AgentSetTip(fork, winrt::hstring{ L"Fork this session \x2014 branch its conversation into a new, independent session (named \x201C\x2026 (fork)\x201D); the original is untouched. Pick the model the fork starts on, or Default. " } + AgentModelEditHint());
-            AgentFillModelPickItems(fork.Items(), ::Agentmaster::LaunchMenuEntries(_appSettings.launchModels), [weak, disp, id, hostFork = host.forkSession](winrt::hstring model) {
-                auto act = [weak, id, model, hostFork]() {
-                    if (auto self = weak.get())
-                    {
-                        if (hostFork)
-                        {
-                            // SIDE_PANEL.md §2k: the side panel places the fork itself — next to the card's tab, in its window.
-                            hostFork(model);
-                        }
-                        else if (self->_forkManagedSessionHandler)
-                        {
-                            self->_forkManagedSessionHandler(winrt::hstring{ id }, model);
-                        }
-                    }
-                };
-                if (disp) { disp.TryEnqueue(act); } else { act(); }
-            },
-                                    _ModelSpecifyOpener(), _AddPresetsOpener());
-            menu.Items().Append(fork);
-        }
+                else if (self->_forkManagedSessionHandler)
+                {
+                    self->_forkManagedSessionHandler(winrt::hstring{ id });
+                }
+            };
+            if (disp)
+            {
+                disp.TryEnqueue(act);
+            }
+            else
+            {
+                act();
+            }
+        });
+        menu.Items().Append(fork);
 
         // Deactivate ▸ and Close ▸ — the LAST group, set apart by a separator, in the WT tab menu's own order (Tab.cpp
         // _CreateContextMenu: "Deactivate ▸" directly ABOVE "Close ▸" — park it vs end it). Both submenus list the tab

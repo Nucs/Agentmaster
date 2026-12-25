@@ -1287,11 +1287,13 @@ exactly as before. The fill shape is unchanged (one paste).
 prompt box copied over. Make sure the [Pasted text #1 +31 lines] are being expanded."*
 
 **Which forks.** The two seams every fork funnels through: `_ForkManagedSessionById` (a tab's **Fork
-session** / Ctrl+Shift+D / its model submenu, and the Manager board/tree **Fork**) and `_ForkSessionFromDisk`
+session** / Ctrl+Shift+D, and the Manager board/tree **Fork**) and `_ForkSessionFromDisk`
 (the Sessions page's **Fork here**, its detail-pane Fork, the double-click Resume/Fork dialog, the launch
 bar's Fork). Claude only (Codex has no ❯ box). An adopt-external fork is not carried (a foreign host's box
 is unreadable). The carry is keyed on the fork INTENT: a never-prompted source still forks (fresh) and its
-draft still comes along.
+draft still comes along. **Not with a first message** (2026-12-25, NOT BUILT): a fork whose dialog was given one
+(AI_TITLES.md §14) opens with that message and an empty box, and the source keeps its draft; the draft is captured
+when the dialog is answered, not when it opens.
 
 **The pipeline.**
 1. **CAPTURE** (`_CaptureDraftForFork`, before the launch — the prompt as it stood at the click):

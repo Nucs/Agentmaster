@@ -19,9 +19,11 @@
 //     hands the answer over), a Telegram restart in the topic (Messaging.Inbound.cpp).
 //   * FORK — "A fork that is in the middle of a run should be prompted if to fork as interrupted or uninterrupted and
 //     thus user chooses if agentmaster should lock the tab and press esc once the tab starts running as its supposed to
-//     be stopped from the auto resume." Every interactive fork goes through _ForkAskingAboutRunningTurn: when a fork of
-//     the source would continue its turn by itself (AssessForkContinuation), it asks "Fork interrupted / Fork
-//     uninterrupted". "Fork interrupted" persists the intent on the fork (SessionInfo::stopForkedTurn) and arms the FORK
+//     be stopped from the auto resume." Every interactive fork goes through _ForkAskingAboutRunningTurn, which opens the
+//     fork dialog (TerminalPage.AgentLaunchDialogs.cpp, AI_TITLES.md §14: title, model, an optional first message): when a
+//     fork of the source would continue its turn by itself (_ForkTurnQuestionFor, AssessForkContinuation), the dialog asks
+//     "Fork interrupted / Fork uninterrupted". "Fork interrupted" persists the intent on the fork
+//     (SessionInfo::stopForkedTurn) and arms the FORK
 //     STOP WATCH (below): the fork's tab is locked read-only, and ONE Esc is written into its input the moment its own
 //     claude's heartbeat reports the continued turn running; the tab is unlocked once the turn stopped (or nothing ran).
 //   * RESTART OF A TURN THAT WOULD GO ON (the user's request of 2026-11-06: "When we fork or restart a session, we have (in
@@ -788,13 +790,29 @@ namespace winrt::TerminalApp::implementation
     {
         try
         {
-            auto question = _ForkTurnQuestionFor(request.sourceId, request.dir, request.title);
-            if (!question)
+            if (const auto src = _sessionRegistry ? _sessionRegistry->GetWithoutQueue(request.sourceId) : std::nullopt; src && src->kind == ::Agentmaster::AgentKind::Codex)
             {
-                _LaunchForkRequest(request, ::Agentmaster::ForkTurnChoice::Uninterrupted);
+                _LaunchForkRequest(request, ::Agentmaster::ForkTurnChoice::Uninterrupted); // `codex fork` has nothing to ask
                 return;
             }
-            _AskForkTurnThenFork(std::move(request), std::move(*question));
+            // FOLDER_GATE.md: a session forked from disk starts in its source's folder, and one that is gone is asked about HERE,
+            // before the dialog. The fork's own gate (_ForkSessionFromDisk) comes after it, and its Cancel would throw away the
+            // message the user had typed by then.
+            if (!request.managed && !_FolderGatePasses(request.sourceId, request.dir, L"a fork of it", [weak = get_weak(), request](std::wstring newFolder) {
+                    if (const auto self = weak.get())
+                    {
+                        auto again = request;
+                        if (!newFolder.empty())
+                        {
+                            again.dir = std::move(newFolder); // the source moved there: the fork follows it
+                        }
+                        self->_ForkAskingAboutRunningTurn(std::move(again)); // never throws
+                    }
+                }))
+            {
+                return;
+            }
+            _OpenForkDialog(std::move(request)); // it judges the source's turn, asks, and forks with the answer (_AnswerForkDialog)
         }
         catch (...)
         {
@@ -802,115 +820,45 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
-    // See TerminalPage.h. Terminate-net: a dialog lane (Rule #18).
-    winrt::fire_and_forget TerminalPage::_AskForkTurnThenFork(ForkLaunchRequest request, ForkTurnQuestion question)
-    {
-        try
-        {
-            const auto presenter{ _dialogPresenter.get() };
-            if (!presenter)
-            {
-                // No presenter to ask with: fork as the seams always did.
-                ::Agentmaster::AppendStateLog(L"hooks.log", L"[fork-question] " + ::Agentmaster::ShortId(request.sourceId) + L" no dialog presenter \x2014 forked uninterrupted\n");
-                _LaunchForkRequest(request, ::Agentmaster::ForkTurnChoice::Uninterrupted);
-                co_return;
-            }
-            ContentDialog dialog;
-            dialog.Tag(winrt::box_value(L"agentmaster-dark")); // Agentmaster: force dark (Agent Manager UI) — see TerminalWindow::ShowDialog
-            // Situation B quotes the source's API error, situation C names the user's interrupt; each says what the take-back does.
-            // The buttons keep their places and their meaning for the user (interrupted = the fork waits; uninterrupted = it
-            // carries on with the turn).
-            if (question.apiError)
-            {
-                dialog.Title(winrt::box_value(L"Fork a session whose turn stopped on an API error?"));
-                dialog.Content(winrt::box_value(winrt::hstring{ ::Agentmaster::ApiErrorTurnQuestionBody(true, question.title, question.errorText, question.resendsPrompt, question.autoContinue, question.autoContinueSource, question.asides) }));
-            }
-            else if (question.userInterrupt)
-            {
-                dialog.Title(winrt::box_value(L"Fork a session you interrupted?"));
-                dialog.Content(winrt::box_value(winrt::hstring{ ::Agentmaster::ForkInterruptQuestionBody(question.title, question.duringToolUse, question.resendsPrompt, question.promptText, question.autoContinue, question.autoContinueSource, question.asides) }));
-            }
-            else
-            {
-                dialog.Title(winrt::box_value(L"Fork a session in the middle of a turn?"));
-                dialog.Content(winrt::box_value(winrt::hstring{ ::Agentmaster::ForkTurnQuestionBody(question.title, question.resendsPrompt, question.rerunTool, question.sourceRunning, question.asides) }));
-            }
-            dialog.PrimaryButtonText(L"Fork interrupted");
-            dialog.SecondaryButtonText(L"Fork uninterrupted");
-            dialog.CloseButtonText(L"Cancel");
-            dialog.DefaultButton(ContentDialogButton::Primary); // two sessions running one turn side by side is what a stray Enter must not cause
-            ::Agentmaster::LogNav(L"fork-question " + ::Agentmaster::ShortId(request.sourceId) + L" (" + request.origin + L"; " +
-                                  (question.apiError ? (L"an API error: " + (question.errorKind.empty() ? std::wstring{ L"no kind" } : question.errorKind)) :
-                                                       (question.userInterrupt ? std::wstring{ L"the user's interrupt" } : (question.sourceRunning ? std::wstring{ L"running" } : question.tailKind))) +
-                                  (question.rerunTool.empty() ? std::wstring{} : (L"; re-runs " + question.rerunTool)) + L")");
-            const auto weak = get_weak();
-            const auto result = co_await presenter.ShowDialog(dialog);
-            const auto strong = weak.get(); // ShowDialog awaits; re-acquire before touching state
-            if (!strong)
-            {
-                co_return;
-            }
-            if (result != ContentDialogResult::Primary && result != ContentDialogResult::Secondary)
-            {
-                ::Agentmaster::LogNav(L"fork-answer " + ::Agentmaster::ShortId(request.sourceId) + L" -> cancelled (no fork)");
-                co_return;
-            }
-            // The answers (Primary = "Fork interrupted", Secondary = "Fork uninterrupted"), per situation:
-            //   A (the fork would continue by itself): interrupted = the stop watch (Interrupted); uninterrupted = nothing.
-            //   B (an API error): both take the error back in the source's file; interrupted adds the stop watch, so the fork's
-            //     branch ends in a regular interrupt instead of the error (TakeBackAndInterrupt); uninterrupted lets it run.
-            //   C (the user's interrupt): interrupted = a plain fork (the interrupt is regular already); uninterrupted = the
-            //     interrupt taken back (TakeBackAndContinue).
-            //   D (a hidden cut-off turn, asked in A's words): both take back what hides it in the source's file, as B, because
-            //     the fork reads that file once, at its start.
-            const bool interrupted = result == ContentDialogResult::Primary;
-            ::Agentmaster::ForkTurnChoice choice = ::Agentmaster::ForkTurnChoice::Uninterrupted;
-            if (question.apiError || question.buriedTurn)
-            {
-                choice = interrupted ? ::Agentmaster::ForkTurnChoice::TakeBackAndInterrupt : ::Agentmaster::ForkTurnChoice::TakeBackAndContinue;
-            }
-            else if (question.userInterrupt)
-            {
-                choice = interrupted ? ::Agentmaster::ForkTurnChoice::Uninterrupted : ::Agentmaster::ForkTurnChoice::TakeBackAndContinue;
-            }
-            else
-            {
-                choice = interrupted ? ::Agentmaster::ForkTurnChoice::Interrupted : ::Agentmaster::ForkTurnChoice::Uninterrupted;
-            }
-            ::Agentmaster::LogNav(L"fork-answer " + ::Agentmaster::ShortId(request.sourceId) + L" -> " + (interrupted ? L"fork interrupted (" : L"fork uninterrupted (") + ::Agentmaster::ForkTurnChoiceName(choice) + L")");
-            _LaunchForkRequest(request, choice);
-        }
-        catch (...)
-        {
-            ::Agentmaster::AgentLogCaughtException(L"_AskForkTurnThenFork");
-        }
-    }
-
     // See TerminalPage.h.
     std::wstring TerminalPage::_LaunchForkRequest(const ForkLaunchRequest& request, ::Agentmaster::ForkTurnChoice forkTurn)
     {
+        const auto slot = _LaunchSlotFor(request.place);
+        if (!slot && request.place.besideSession == request.sourceId)
+        {
+            // The source's tab is another window's (a side panel card in GLOBAL scope, or a tab that moved while the dialog stood
+            // open): the fork opens right after it, there. Only ever beside its own source: that window forks the session the tab
+            // names, and knows no other. A fork meant for a place beside some other tab opens here, at the end.
+            ::Agentmaster::DialogLaunch launch;
+            launch.model = request.model;
+            launch.forkTurn = static_cast<int32_t>(forkTurn);
+            launch.opening = request.opening;
+            _HandLaunchToHostingWindow(request.place, /*fork*/ true, launch);
+            return {};
+        }
+        const uint32_t insertPosition = slot.value_or(static_cast<uint32_t>(-1));
         const auto run = [&]() -> std::wstring {
             // The Sessions page's row menu opens its fork in the BACKGROUND (the list stays open for more): the flag is read by
             // the ONE launch below. OR-ed with what it was, not overwritten — a page launch (below) set it already, and a
-            // plain `request.background` (false) must not bring the page's new tab to the front. Restored to what it was (an
+            // plain `background` (false) must not bring the page's new tab to the front. Restored to what it was (an
             // outer caller's value), not cleared.
             const bool previousBackground = _openClaudeTabInBackground;
-            _openClaudeTabInBackground = previousBackground || request.background;
+            _openClaudeTabInBackground = previousBackground || request.place.background;
             auto restore = wil::scope_exit([this, previousBackground]() { _openClaudeTabInBackground = previousBackground; });
             if (request.managed)
             {
                 std::wstring forkedId;
-                _ForkManagedSessionById(request.sourceId, request.insertPosition, request.model, &forkedId, forkTurn);
+                _ForkManagedSessionById(request.sourceId, insertPosition, request.model, &forkedId, forkTurn, request.opening);
                 return forkedId;
             }
-            return _ForkSessionFromDisk(request.sourceId, request.dir, request.title, request.model, request.insertPosition, forkTurn);
+            return _ForkSessionFromDisk(request.sourceId, request.dir, request.title, request.model, insertPosition, forkTurn, request.opening);
         };
         // MGR-K1 (2026-10-23): a fork started on the Agent Manager page is a page launch — decided NOW, when the fork runs
-        // (after the fork question, if one was asked): with the page still on screen, the fork opens behind it, starts in
-        // place and is selected there; with a tab on screen it opens in front, as before.
-        if (request.fromManagerPage)
+        // (after the fork dialog): with the page still on screen, the fork opens behind it, starts in place and is selected
+        // there; with a tab on screen it opens in front, as before.
+        if (request.place.fromManagerPage)
         {
-            return _LaunchFromManagerPage(L"fork (" + request.origin + L")", run);
+            return _LaunchFromManagerPage(L"fork (" + request.place.origin + L")", run);
         }
         return run();
     }

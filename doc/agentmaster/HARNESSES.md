@@ -57,7 +57,7 @@ feature.
 | Q2 | Both OpenRouter and Xiaomi directly. | §9 |
 | Q3 | A value typed in Settings wins over Agentmaster's own env vars (Settings → Environment variables), which win over the external (Windows) environment. | §5.1 |
 | Q4 | An empty field shows the value that applies instead, as a gray placeholder. | §5.3 |
-| Q5 | Presets are listed at the bottom of every "Fork" and "New Session Here" menu, after a separator, and can be renamed. | §8.2 |
+| Q5 | Presets are listed at the bottom of every "Fork" and "New Session Here" menu, after a separator, and can be renamed. (Since 2026-12-25: in a PRESET row of the dialogs those lines open.) | §8.2 |
 | Q6 | The Launch button opens the same menu on hover: Default, the models, the presets. | §8.2 |
 | Q7 | Add, rename, delete; tested templates shipped ahead of time; "Claude, with Codex in mind". | §4, §8.1 |
 | Q8 | Templates show in the menus unless the user hides them. **Replaced by Q11** (later the same day). | §4 |
@@ -521,7 +521,7 @@ output or Extra env), it gets its own `--settings` file instead of the shared `h
   WITHOUT the preset's env, and hooks.log says so (`[preset] <sid8> launch settings file missing; …`).
 - Nothing deletes old files yet (§12). Each one is a few kilobytes, one per distinct configuration.
 
-A plain model pick ("Open New Session Here ▸ Fable") compiles to `--model <id>` only: no file, exactly
+A plain model pick (the MODEL pill "Fable" of a launch dialog) compiles to `--model <id>` only: no file, exactly
 the pre-preset launch.
 
 ### 6.2 The command line
@@ -702,9 +702,12 @@ PRESETS
 
 ### 8.2 Menus and the Launch button
 
-Every "Open New Session Here" and "Fork session" model submenu — the board / tree session menu, the
-EXTERNAL menu, the Sessions page's row menu and its detail-pane split buttons, the WT tab menu — and the
-Commands tab's successor-model combos list the presets (`LaunchMenuEntries`):
+**Since 2026-12-25 (NOT BUILT) no menu lists models or presets.** Every "Open New Session Here…" and "Fork session…" — the
+board / tree session menu, the EXTERNAL menu, the side panel's cards, the Sessions page's row menu and detail pane, the WT tab
+menu — opens a dialog (AI_TITLES.md §14) with the list below as two rows of pills: **MODEL** (Default, the launch models,
+Specify…) and **PRESET** (the visible presets, or "Add presets…"), one pill lit across both (`AgentFillTargetPills`,
+AgentLaunchRows). The list itself stands as a MENU in one place, over the Agent Manager's Launch button, whose pick launches at
+once; the Commands tab's successor-model combos and Telegram's new-thread wizard offer it too (`LaunchMenuEntries`):
 
 ```
 Default
@@ -736,16 +739,14 @@ Add presets…                   (only while the preset list is empty)
   strip; left out when the dialog opens over the Agent Manager), ⚙ Settings → the Presets tab,
   TEMPLATES → Add or "Add all tested templates", Save — and the OpenRouter key note. The item launches
   nothing.
-- Every host asks ONE question when it builds a menu, `ShouldOfferAddPresets()` (the list is empty):
-  `_AddPresetsOpener` on the Agent Manager and on the page (it returns no opener while presets exist),
-  and the Launch button's hover menu at each open (`AgentLaunchBar`). A list whose presets are all
-  HIDDEN offers no item: the user has presets and keeps them out of the menus.
+- Every surface asks ONE question when it builds its list, `ShouldOfferAddPresets()` (the preset list is
+  empty): the dialogs' PRESET row (`AgentFillTargetPills`) and the Launch button's hover menu at each
+  open (`AgentLaunchBar`). A list whose presets are all HIDDEN offers no item: the user has presets and
+  keeps them out of the launch lists.
 - The Agent Manager self-hosts the ContentDialog (`_ShowAddPresetsHelp`, one tick after the menu
   closes); the page shows it through its dialog presenter, tagged `agentmaster-dark` and deduped
-  (`_PromptAddPresets`: the tab menu, the Sessions page, the side panel's launcher).
-- The WT tab menu keeps its plain "New Session Here" item when the launch-model list is empty, so it
-  offers no "Add presets…" then (every other surface does). The Commands tab's successor-model combos
-  never list it: they hold values, not actions.
+  (`_PromptAddPresets`: the new-session card and the fork dialog).
+- The Commands tab's successor-model combos never list it: they hold values, not actions.
 
 - A preset is visible unless its "Show in the launch menus" switch is off. A visible preset whose key
   is missing is still listed; picking it shows the refusal notice (§6.4).
@@ -961,10 +962,11 @@ RunPod endpoint. **None has been run against this implementation yet.** Each sen
 | `AgentMaster/LaunchPresetsOs.h` | The OS half (TerminalApp only): the two env lookups (Agentmaster's list; Windows = process env, then the registry), Credential Manager (`Read/Write/DeletePresetProviderKey`), the stamp-cached config loader (it adds nothing by itself; it logs the 0.6.8.18 cleanup once per file stamp), `LaunchMenuEntries` / `LaunchMenuSpec`, `ShouldOfferAddPresets()` (the one question every host asks before it offers "Add presets…"), `LaunchArgsForTarget`, `Load/StoreLaunchArgs`, `ResolveLaunchKey`, `CompileLaunchForSpawn`. |
 | `AgentMaster/ClaudeSpawn.{h,cpp}` | `ClaudeSpawnSpec::authTokenEnv` / `presetId`; `BuildClaudeCommandline`'s `extraArgs`; `RenderLaunchExtraArgs`; `BuildLaunchSettingsJson`; `MaterializeLaunchSettingsFile`; `ApplyCompiledLaunch`; the `launch` parameter of `BuildClaudeSpawn` / `BuildClaudeRestartSpec`; `BuildPwshHostedCommandline`'s token scoping; `ParseHandoverArgsHints`' preset rule (D13). |
 | `AgentMaster/Persistence.{h,cpp}` | `LaunchPresetsPath` / `LoadLaunchPresetsText` / `SaveLaunchPresetsText` (atomic). |
-| `TerminalPage.AgentSessions.cpp` (+ `.h`) | `_ResolveLaunchForSpawn` (the ONE launch-target decision), `_StoredLaunchArgsFollowingChain`, `_PromptPresetLaunchError`, `_AddPresetsOpener` + `_PromptAddPresets` (the page's "Add presets…" item and its OK dialog, §8.2), and the seams: `_LaunchClaudeSession` (+ `inheritLaunchFromId`), the /handover successors, `_RestartTabIntoFreshSession`, `_RestartManagedSession`, Deactivate. |
-| `AgentModelMenu.h` | The preset group (separator + tooltips) in `AgentFillModelPickItems`, and the "Add presets…" item in its place while the list is empty (`AgentAddPresetsOpener`). |
-| `AgentManagerContent.Settings.cpp` (+ `.h`, `.cpp`) | The Presets tab (§8.1): TEMPLATES (`_RefreshPresetTemplateRows`, `_AddPresetsFromTemplates`), the empty-list line, the editor, the provider blocks (`_RebuildPresetProviders`: a Base URL box that shows a provider's `baseUrlExample` while nothing resolves, and a tip with the RunPod URL shapes); and the Agent Manager's "Add presets…" opener + dialog (`_AddPresetsOpener`, `_ShowAddPresetsHelp`). |
+| `TerminalPage.AgentSessions.cpp` (+ `.h`) | `_ResolveLaunchForSpawn` (the ONE launch-target decision), `_StoredLaunchArgsFollowingChain`, `_PromptPresetLaunchError`, `_PromptAddPresets` (the OK dialog behind the launch dialogs' "Add presets…" pill, §8.2), and the seams: `_LaunchClaudeSession` (+ `inheritLaunchFromId`), the /handover successors, `_RestartTabIntoFreshSession`, `_RestartManagedSession`, Deactivate. |
+| `AgentModelMenu.h` | The Launch button's hover menu: the preset group (separator + tooltips) in `AgentFillModelPickItems`, and the "Add presets…" item in its place while the list is empty (`AgentAddPresetsOpener`). |
+| `AgentLaunchRows.cpp` (+ `.h`) | The MODEL and PRESET pills of the new-session card and the fork dialog (`AgentFillTargetPills`; `AgentTargetPillsSignature` keeps a built row while nothing changed), "Specify…" and "Add presets…" among them. |
+| `AgentManagerContent.Settings.cpp` (+ `.h`, `.cpp`) | The Presets tab (§8.1): TEMPLATES (`_RefreshPresetTemplateRows`, `_AddPresetsFromTemplates`), the empty-list line, the editor, the provider blocks (`_RebuildPresetProviders`: a Base URL box that shows a provider's `baseUrlExample` while nothing resolves, and a tip with the RunPod URL shapes); and the Agent Manager's "Add presets…" dialog (`_ShowAddPresetsHelp`). |
 | `AgentLaunchBar.cpp` (+ `.h`) | The Launch button's hover menu (it offers "Add presets…" through the host's `addPresets` while the list is empty) and `_OnLaunch(target)` — moved here from `AgentManagerContent.Launch.cpp` on 2026-10-06 (the shared launch bar the Agent Manager page and the side panel's `+` launcher both run; SIDE_PANEL.md §2e). |
-| `AgentManagerContent.Tree.cpp`, `TerminalPage.AgentSessionsPage.cpp`, `TerminalPage.cpp` | The menu sites switched from `ParseLaunchModels` to `LaunchMenuEntries`, and pass the host's `_AddPresetsOpener()`; `Tab.cpp`'s two model submenus take it from the page at flyout-open (its presence is part of their rebuild key). |
+| `TerminalPage.AgentLaunchDialogs.cpp`, `TerminalPage.AgentSidePanel.cpp` | The two dialogs that hold the pills: the fork dialog and the new-session card. (The menus' submenus and their rebuild keys went with them on 2026-12-25.) |
 | `AgentMaster/tests/tests_presets.cpp` | `TestLaunchPresets`: the empty initial list + `ShouldOfferAddPresets` (a list of hidden presets offers nothing) + the dialog text, the template order and tested flags, the provider table, NanoGPT (direct host, `NANOGPT_API_KEY`, no routing block, both templates on the normal models with the catalog's values, the suffix-aware display name), RunPod (no default URL and the refusal's URL shapes, `RUNPOD_API_KEY`, the Windows variable and a typed Pod URL, the one-model refusal), the one-click adds (linked, visible, `p-` ids, "Add all tested" skips what is in the list), the 0.6.8.18 cleanup (exactly the untouched auto-added presets; never on a file this build wrote), the JSON, the tiers, the snapshot, the compile vs the reference block, every OpenRouter template vs its launcher profile (ordered JSON body, models, limits, effort), effort (`none`, the extra-env override), `top_k` / `require_parameters`, the refusals, the reserved names / forbidden flags, the mask, the menus, the /handover hint's preset rule, and the launch settings file on disk (valid JSON, no key, reuse, the rewrite of a broken file, no temp left). |
 | `AgentMaster/tests/tests_spawn_sched.cpp` | The pwsh host script's token scoping (carrier → `ANTHROPIC_AUTH_TOKEN` → removed in `finally`) and the refusal of an unsafe carrier name. |

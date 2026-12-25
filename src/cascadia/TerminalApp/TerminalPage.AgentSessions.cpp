@@ -452,7 +452,9 @@ namespace winrt::TerminalApp::implementation
     // Returns the new session's id, or "" when no tab opened (the claude.exe gate, a refused preset, a
     // failed pane): the Telegram bot's launch answers with it (MESSAGING.md §21.23, _RemoteLaunch); the
     // other callers ignore it.
-    std::wstring TerminalPage::_SpawnClaudeSession(winrt::hstring workingDir, winrt::hstring title, uint32_t insertPosition, winrt::hstring model, const std::wstring& presetSessionId)
+    // opening (AI_TITLES.md §14): what the new-session card gave — its title wins over `title`, and its first message
+    // goes with the launch, or through the session's queue when the command line cannot carry it.
+    std::wstring TerminalPage::_SpawnClaudeSession(winrt::hstring workingDir, winrt::hstring title, uint32_t insertPosition, winrt::hstring model, const std::wstring& presetSessionId, const ::Agentmaster::SessionOpening& opening)
     {
         // Nav audit: the user asked for a FRESH session here (Manager "Launch Claude", a tree/board/
         // Sessions-page "Open New Session Here", or a tab-menu spawn). The resulting minted id lands
@@ -461,10 +463,10 @@ namespace winrt::TerminalApp::implementation
         ::Agentmaster::LogNav(L"open-new claude dir=" + std::wstring{ workingDir } + (model.empty() ? std::wstring{} : (L" model=" + std::wstring{ model })) + (_openClaudeTabInBackground ? L" [bg]" : L""));
         // Agentmaster (FOLDER_GATE.md — THE MISSING-FOLDER GATE): a new session in a folder that is gone only fails. Nothing of it
         // exists yet, so "Choose the folder…" moves nothing: the session opens in the folder picked.
-        if (!_FolderGatePasses({}, std::wstring{ workingDir }, L"a new session", [weak = get_weak(), workingDir, title, insertPosition, model, presetSessionId](std::wstring newFolder) {
+        if (!_FolderGatePasses({}, std::wstring{ workingDir }, L"a new session", [weak = get_weak(), workingDir, title, insertPosition, model, presetSessionId, opening](std::wstring newFolder) {
                 if (const auto self = weak.get())
                 {
-                    self->_SpawnClaudeSession(newFolder.empty() ? workingDir : winrt::hstring{ newFolder }, title, insertPosition, model, presetSessionId);
+                    self->_SpawnClaudeSession(newFolder.empty() ? workingDir : winrt::hstring{ newFolder }, title, insertPosition, model, presetSessionId, opening);
                 }
             }))
         {
@@ -479,12 +481,15 @@ namespace winrt::TerminalApp::implementation
         {
             ::Agentmaster::LogNav(L"open-new claude done (blocked \x2014 no native claude.exe; install prompt shown)"); // pair the BEGIN so an unpaired begin always means a crash, never the gate
             _PromptClaudeMissing(); // a remote launch records the refusal instead of the dialog (MESSAGING.md §21.23)
+            _FinishSessionOpening({}, opening, false, {}); // noexcept: what was typed in the card waits there for the next open
             return {};
         }
-        const auto spawnedTab = _LaunchClaudeSession(workingDir, title, std::nullopt, {}, insertPosition, std::wstring{ model }, {}, {}, presetSessionId);
+        const std::wstring launchPrompt = _OpeningLaunchPrompt(opening);
+        const auto spawnedTab = _LaunchClaudeSession(workingDir, opening.title.empty() ? title : winrt::hstring{ opening.title }, std::nullopt, {}, insertPosition, std::wstring{ model }, launchPrompt, {}, presetSessionId, {}, opening.mark);
         // Nav audit END (pairs with the open-new BEGIN above): the minted id of the fresh session. An
         // open-new with no matching done = the launch crashed/no-op'd before the tab was created.
         const std::wstring spawnedId = spawnedTab ? _ClaudeSessionForTab(spawnedTab) : std::wstring{};
+        _FinishSessionOpening(spawnedId, opening, !launchPrompt.empty(), {}); // noexcept; a no-op for a launch without a dialog
         ::Agentmaster::LogNav(L"open-new claude done " + (spawnedId.empty() ? std::wstring{ L"(no tab \x2014 launch skipped/failed)" } : (L"new=" + ::Agentmaster::ShortId(spawnedId))));
         return spawnedId;
     }
@@ -1026,7 +1031,7 @@ namespace winrt::TerminalApp::implementation
     // restores its Auto Testing + autorunner from persistence (DESIGN §13) — so closing and
     // reopening the app brings the session back exactly as it was. `Sent` prompts are kept
     // Sent (never replayed, Correctness Rule #4).
-    TerminalApp::Tab TerminalPage::_LaunchClaudeSession(winrt::hstring workingDir, winrt::hstring title, std::optional<::Agentmaster::SessionInfo> restored, const std::wstring& forkFromId, uint32_t insertPosition, const std::wstring& modelOverride, const std::wstring& initialPrompt, const std::wstring& inheritLaunchFromId, const std::wstring& presetSessionId, const std::vector<std::pair<std::wstring, std::wstring>>& extraEnv)
+    TerminalApp::Tab TerminalPage::_LaunchClaudeSession(winrt::hstring workingDir, winrt::hstring title, std::optional<::Agentmaster::SessionInfo> restored, const std::wstring& forkFromId, uint32_t insertPosition, const std::wstring& modelOverride, const std::wstring& initialPrompt, const std::wstring& inheritLaunchFromId, const std::wstring& presetSessionId, const std::vector<std::pair<std::wstring, std::wstring>>& extraEnv, ::Agentmaster::LaunchTitleMark titleMark)
     {
         if (!_sessionRegistry || !_hooksBridge)
         {
@@ -1441,8 +1446,13 @@ namespace winrt::TerminalApp::implementation
             // titler (SessionTitler.cpp) names the session at its first real prompt and only while its title still IS the mark,
             // so a rename before or during the naming always wins. A fork keeps its "(fork)" name: never marked. The settings
             // are this launch's fresh read (appSettings), so a switch flipped in the cog applies to the very next launch.
-            if (::Agentmaster::AiTitle::AiTitleWantedAtLaunch(!titleDerived, !effectiveForkFrom.empty(), false, _remoteLaunchInFlight,
-                                                              appSettings.aiTitleTelegramSessions, appSettings.aiTitleOtherSessions))
+            // AI_TITLES.md §14: a launch dialog decides for itself (titleMark). It saw the title the session opens with: one the
+            // user typed or picked, or one written from the first message, is the session's; anything else — a suggestion left
+            // alone, a fork's "(fork)" — is open, and the first prompt names the session, a fork too.
+            if (titleMark == ::Agentmaster::LaunchTitleMark::Open ||
+                (titleMark == ::Agentmaster::LaunchTitleMark::ByRule &&
+                 ::Agentmaster::AiTitle::AiTitleWantedAtLaunch(!titleDerived, !effectiveForkFrom.empty(), false, _remoteLaunchInFlight,
+                                                               appSettings.aiTitleTelegramSessions, appSettings.aiTitleOtherSessions)))
             {
                 info.aiTitlePendingFrom = ttl;
                 ::Agentmaster::AppendStateLog(L"hooks.log", L"[ai-title] " + ::Agentmaster::ShortId(spec.sessionId) + L" marked: \x201C" + ttl + L"\x201D is named at its first prompt (" +
@@ -5402,7 +5412,9 @@ namespace winrt::TerminalApp::implementation
     // (_TakeBackStopForFork, _StartForkSoonAfterTakeBack). TakeBackAndInterrupt — "Fork interrupted" of an API-errored source —
     // does all of that AND arms the stop watch, so the fork's continuation is stopped with Claude Code's own interrupt in
     // place of the error. A Codex fork ignores every choice (no Claude resume to stop or continue).
-    bool TerminalPage::_ForkManagedSessionById(const std::wstring& sourceId, uint32_t insertPosition, const std::wstring& modelOverride, std::wstring* forkedIdOut, ::Agentmaster::ForkTurnChoice forkTurn)
+    // opening (AI_TITLES.md §14): what the fork dialog gave — the title in place of "<title> (fork)", and the first message. A
+    // Codex fork has no dialog and ignores it.
+    bool TerminalPage::_ForkManagedSessionById(const std::wstring& sourceId, uint32_t insertPosition, const std::wstring& modelOverride, std::wstring* forkedIdOut, ::Agentmaster::ForkTurnChoice forkTurn, const ::Agentmaster::SessionOpening& opening)
     {
         if (forkedIdOut)
         {
@@ -5418,10 +5430,10 @@ namespace winrt::TerminalApp::implementation
             return false; // not a known managed session
         }
         // POWERSHELL7.md: a fork is a start. Held = handled (true): the caller must not duplicate the tab in some other way.
-        if (!_PowerShellGatePasses(L"a fork of " + ::Agentmaster::ShortId(sourceId), [weak = get_weak(), sourceId, insertPosition, modelOverride, forkTurn]() {
+        if (!_PowerShellGatePasses(L"a fork of " + ::Agentmaster::ShortId(sourceId), [weak = get_weak(), sourceId, insertPosition, modelOverride, forkTurn, opening]() {
                 if (const auto self = weak.get())
                 {
-                    self->_ForkManagedSessionById(sourceId, insertPosition, modelOverride, nullptr, forkTurn);
+                    self->_ForkManagedSessionById(sourceId, insertPosition, modelOverride, nullptr, forkTurn, opening);
                 }
             }))
         {
@@ -5434,7 +5446,7 @@ namespace winrt::TerminalApp::implementation
         ::Agentmaster::LogNav(std::wstring{ L"fork-managed-begin source=" } + ::Agentmaster::ShortId(sourceId) + (modelOverride.empty() ? std::wstring{} : (L" model=" + modelOverride)) + (src->kind == ::Agentmaster::AgentKind::Codex ? L" (codex)" : L" (claude)"));
         const std::wstring dir = src->workingDir;
         const std::wstring forkBase = !src->title.empty() ? src->title : ::Agentmaster::DeriveSessionTitle(dir);
-        const std::wstring ttl = ::Agentmaster::DeriveForkTitle(forkBase); // bump " (fork N)" instead of stacking
+        const std::wstring ttl = !opening.title.empty() ? opening.title : ::Agentmaster::DeriveForkTitle(forkBase); // the fork dialog's title, else bump " (fork N)" instead of stacking
         // Codex (kind-aware): sourceId is the Codex's durable HANDLE id, which has NO Claude transcript,
         // so the Claude branch below would silently spawn a fresh claude.exe in the codex's dir (wrong
         // agent). Route to the Codex launcher — it forks via `codex fork <rolloutUuid>` and rollout-gates
@@ -5462,6 +5474,7 @@ namespace winrt::TerminalApp::implementation
         {
             ::Agentmaster::LogNav(L"fork-managed-done (blocked \x2014 no native claude.exe; install prompt shown)"); // pair the BEGIN so an unpaired begin always means a crash, never the gate
             _PromptClaudeMissing();
+            _FinishSessionOpening({}, opening, false, sourceId); // noexcept: what was typed in the dialog waits there for the next open
             return true; // it IS a managed Claude session — handled (refused), never naively duplicated
         }
         const std::wstring forkFrom = ::Agentmaster::ClaudeConversationExists(sourceId) ? sourceId : std::wstring{};
@@ -5470,8 +5483,9 @@ namespace winrt::TerminalApp::implementation
         // window hosts it — the WT tab menu's case — else the observer's remembered draft) + its paste
         // journal NOW, before the launch, so the fork receives the prompt as it stood at the click. The copy
         // is keyed on the fork INTENT, not on a transcript: a never-prompted source still forks (fresh), and
-        // its draft still comes along.
-        auto carry = _CaptureDraftForFork(sourceId);
+        // its draft still comes along. With a first message from the fork dialog nothing is carried: that message is what
+        // the fork opens with, and the source keeps its draft.
+        auto carry = opening.message.empty() ? _CaptureDraftForFork(sourceId) : ForkDraftCapture{};
         // HOOKS.md "Interrupted turns", situations B and C: a fork of a source whose turn was STOPPED (an API error, the user's
         // own interrupt) whose user picked a take-back — append the take-back to the SOURCE's transcript right before the
         // launch (the fork reads the file once, at its start), and give the fork the switch that makes it continue. A
@@ -5479,7 +5493,8 @@ namespace winrt::TerminalApp::implementation
         // switch, no in-place start).
         const bool takesBack = ::Agentmaster::ForkTurnTakesBack(forkTurn) && !forkFrom.empty();
         const auto extraEnv = takesBack ? _TakeBackStopForFork(forkFrom) : std::vector<std::pair<std::wstring, std::wstring>>{};
-        const auto forkedTab = _LaunchClaudeSession(winrt::hstring{ dir }, winrt::hstring{ ttl }, std::nullopt, forkFrom, insertPosition, modelOverride, {}, {}, {}, extraEnv);
+        const std::wstring launchPrompt = _OpeningLaunchPrompt(opening);
+        const auto forkedTab = _LaunchClaudeSession(winrt::hstring{ dir }, winrt::hstring{ ttl }, std::nullopt, forkFrom, insertPosition, modelOverride, launchPrompt, {}, {}, extraEnv, opening.mark);
         const std::wstring forkedId = forkedTab ? _ClaudeSessionForTab(forkedTab) : std::wstring{};
         _CarryDraftIntoFork(sourceId, forkedId, std::move(carry)); // a no-op for an empty draft / a failed launch
         // SESSION_NOTES.md §5: and the source's note, under "a fork of <source8>" (noexcept; nothing for an un-noted source or a
@@ -5498,6 +5513,13 @@ namespace winrt::TerminalApp::implementation
         {
             _StartForkSoonAfterTakeBack(forkedId); // the turn goes on now, while the source's file still carries the take-back
         }
+        // AI_TITLES.md §14: a title nobody chose is open, and the fork's first prompt names it — knowing what it was forked from.
+        // Then what the dialog gave besides the title (after the watch above is armed: the message waits for it). noexcept both.
+        if (opening.mark == ::Agentmaster::LaunchTitleMark::Open && !forkedId.empty())
+        {
+            ::Agentmaster::NoteForkForAiSessionTitle(forkedId, sourceId, src->title);
+        }
+        _FinishSessionOpening(forkedId, opening, !launchPrompt.empty(), sourceId);
         ::Agentmaster::LogNav(L"fork-managed-done " + (forkedId.empty() ? std::wstring{ L"(no tab \x2014 launch skipped/failed)" } : (L"new=" + ::Agentmaster::ShortId(forkedId))) + L" from=" + ::Agentmaster::ShortId(sourceId) + (forkFrom.empty() ? std::wstring{ L" (fresh \x2014 no transcript)" } : std::wstring{}) + ::Agentmaster::ForkTurnNavSuffix(forkTurn, takesBack));
         if (forkedIdOut)
         {
@@ -6398,8 +6420,8 @@ namespace winrt::TerminalApp::implementation
         _specifyModelReturnFocus = nullptr; // the next open captures its own target
     }
 
-    // ONE opener for every model submenu this page builds (the Sessions browser) or feeds (the WT
-    // tab menu, whose Tab is handed this at flyout-open) — so no surface can wire it differently.
+    // ONE opener for every place this page offers models — the launch dialogs' "Specify…" pill and the "+" card's hover menu —
+    // so no surface can wire it differently.
     std::function<void(std::function<void(winrt::hstring)>)> TerminalPage::_ModelSpecifyOpener()
     {
         auto weak = get_weak();
@@ -6407,24 +6429,6 @@ namespace winrt::TerminalApp::implementation
             if (const auto page = weak.get())
             {
                 page->_PromptForModel(pick);
-            }
-        };
-    }
-
-    // The "Add presets…" twin of _ModelSpecifyOpener: ONE decision for every model submenu this page builds or feeds.
-    std::function<void()> TerminalPage::_AddPresetsOpener()
-    {
-        // The one shared question (the cached config): with any preset in the list — even hidden ones — the menus
-        // offer no "Add presets…" item.
-        if (!::Agentmaster::ShouldOfferAddPresets())
-        {
-            return {};
-        }
-        auto weak = get_weak();
-        return [weak]() {
-            if (const auto page = weak.get())
-            {
-                page->_PromptAddPresets();
             }
         };
     }

@@ -9,7 +9,8 @@
 **What shipped.** The page predates 0.7.7 (it replaced the Archive page; FAVORITES.md); it is the only way back to a
 closed session, so its base behaviors are a regression surface for every release. 0.7.9: fork / open-new submenus with
 models and presets, the fork carries the unsent prompt, the tag filter chips. 0.7.10: **📂 Folders ▾** and "Works in →".
-0.8.0: a content search no longer hides matches when ripgrep refuses a batch of files.
+0.8.0: a content search no longer hides matches when ripgrep refuses a batch of files. 2026-12-25 (NOT BUILT): Fork here…
+and Open New Session Here… open their dialogs instead of a submenu of models (flows/23 TCM-14).
 
 ## Lifecycle model
 
@@ -17,7 +18,7 @@ models and presets, the fork carries the unsent prompt, the tag filter chips. 0.
  Sessions (toolbar, rightmost) ─► the page over the window ─► GATHER (the window's transcripts + sidecar indexes, off-thread)
      ─► rows (★ · title · tags · folder chip · created · active) ─► type: FAST phase (titles, paths, history) ─► SLOW phase
         (ripgrep-prefiltered content, scope-attributed) ─► ranked: name > folder/path > content
-     ─► a row: select (detail) · Resume here · Fork here ▸ · Open New Session Here ▸ · Edit Title · ★ · Tags · Hide · Filter ▸
+     ─► a row: select (detail) · Resume here · Fork here… · Open New Session Here… · Edit Title · ★ · Tags · Hide · Filter ▸
      ─► ← Back / a tab switch / Home ─► closed
 ```
 
@@ -124,12 +125,13 @@ models and presets, the fork carries the unsent prompt, the tag filter chips. 0.
    resume-click row=<sid8>` ↔ `resume-done`; [OS] the claude command line holds `--resume <id>`; [MOCK] the next turn's
    history is the old conversation.
 2. **An open session.** *Do:* Resume on an open session's row. *Expect:* jumps to its tab (`resume -> jump`), opens nothing.
-3. **Fork here ▸ Default.** *Do:* on a LIVE session's row. *Expect:* a new tab `<title> (fork)` with a new id; the source
+3. **Fork here…, Enter.** *Do:* on a LIVE session's row. *Expect:* a new tab `<title> (fork)` with a new id; the source
    keeps running; forking the fork → `(fork 2)`. *Check:* [LOG] `[nav] sessions fork-click …` → `[sessions-page->fork]` →
    `[fork] <new> (forked from <src>)` → `fork-done new=… from=…`.
-4. **Fork here ▸ a model / a preset / Specify….** *Expect:* the fork runs on it ([MOCK] the model); Specify… opens the
+4. **Fork here… on a model / a preset / Specify….** *Expect:* the fork runs on it ([MOCK] the model); Specify… opens the
    prompt pre-filled with the last committed model.
-5. **Open New Session Here ▸.** *Expect:* a fresh session in the row's folder (the inferred one when it differs).
+5. **Open New Session Here….** *Expect:* the new-session card over the page, on the row's folder (the inferred one when it
+   differs); its session opens in the background, and the page stays. With a first message it starts there at once.
 6. **The unsent prompt travels.** *Do:* type a draft in a live session's box (no Enter); Fork here from its row. *Expect:*
    the fork's box holds the same draft, never sent (DRF-07).
 

@@ -8,12 +8,14 @@
 
 **What shipped.** Windows Terminal's tab menu grew Agentmaster's session actions over the 0.7.x line: **Copy ▸**
 (Session Id, Path, Branch Name, Current Prompt, the launch command line, Summary, **Transcript ▸** at five levels),
-**Mark Unread**, **Open In Explorer**, the triage move, **Favorite**, **Tags**, **New Session Here ▸** and **Fork
-session ▸** with a model per launch (Default, Specify…, the launch models, then the presets), **Restart session**,
+**Mark Unread**, **Open In Explorer**, the triage move, **Favorite**, **Tags**, **New Session Here** and **Fork
+session** with a model per launch (Default, Specify…, the launch models, then the presets), **Restart session**,
 **Move tab ▸ Move to start / end**, and **Close tabs to the left**. 0.7.7: **Deactivate ▸** (Deactivate Tab, Other
 Tabs, All Tabs) and **Close ▸ Of Same Folder / Other of Same Folder**. 0.7.9: **Show Transcript**, Copy ▸
 **Transcript ▸** levels, the presets in every launch menu, Deactivate's left / right / folder scopes, Specify…
-remembers the last pick. This file covers the MENU — what it shows on which tab, what is enabled where, and what each
+remembers the last pick. 2026-12-25 (NOT BUILT): **New Session Here…** and **Fork session…** open a DIALOG — a title
+with suggested ones, an optional first message, the model and the preset (TCM-14); until then both were submenus of
+models. This file covers the MENU — what it shows on which tab, what is enabled where, and what each
 command does; the deeper behavior of Deactivate, Close and the strip lives in [07](07-tabs-park-close-dock.md)
 (TAB-01 … TAB-09), of the transcript view in [16](16-transcripts-and-summaries.md).
 
@@ -23,9 +25,10 @@ command does; the deeper behavior of Deactivate, Close and the strip lives in [0
  right-click a tab ─► Opening: the page decides, FOR THIS TAB NOW (the menu is never cached):
      │                   session or shell · Claude or Codex · adopted or launched · dormant or started ·
      │                   the session's state (the triage item) · the window holds a managed session (★ close-all) ·
-     │                   the tab color mode (Change tab color) · the launch models + presets (the two submenus)
+     │                   the tab color mode (Change tab color)
      ├─ hover a ▸ item ─► its submenu opens beside it (a second popup)
-     ├─ choose an item ─► the menu closes, the command runs on THIS tab (not on the selected one)
+     ├─ choose an item ─► the menu closes, the command runs on THIS tab (not on the selected one);
+     │                   one that ends in "…" opens its dialog or its editor for this tab first
      └─ Esc / click outside ─► closed, focus back to the terminal
 ```
 
@@ -49,9 +52,9 @@ command does; the deeper behavior of Deactivate, Close and the strip lives in [0
 | Move tab ▸ | ✓ | ✓ | Move tab to new window · Move right · Move left · Move to start · Move to end |
 | Change tab color | ✓ | ✓ | disabled in the "Remove colors" mode |
 | Export text · Find | ✓ | ✓ | |
-| New Session Here ▸ | ✓ (plain for Codex) | ✓ | Default · Specify… · the launch models · (presets) · Add presets… |
+| New Session Here… | ✓ ("New Session Here" for Codex: at once) | ✓ | the new-session card on this tab's folder (TCM-14). Before 2026-12-25 "New Session Here ▸": Default · Specify… · the launch models · (presets) · Add presets…; `test_tab_menu.py` accepts both forms |
 | Restart session | ✓ | ✓ | |
-| Fork session ▸ | ✓ (plain for Codex) | plain = Windows Terminal's duplicate tab | Default · Specify… · the launch models · (presets) · Add presets… |
+| Fork session… | ✓ ("Fork session" for Codex: at once) | "Fork session" = Windows Terminal's duplicate tab | the fork dialog (TCM-14). Before 2026-12-25 "Fork session ▸" with the same submenu |
 | Deactivate ▸ | ✓, never for an ADOPTED session | — | a mouse or pen click on the line itself parks this tab, like Deactivate Tab (2026-11-14; nothing for a dormant tab — TCM-11) · Deactivate Tab (disabled when dormant) · Tabs to the Left · Tabs to the Right · Other Tabs · Of Same Folder · Other of Same Folder · All Tabs · Deactivate All Idle Tabs (2026-10-24, NOT BUILT: the window's Idle sessions — asking "This window / All windows" first when other windows hold Idle tabs too; disabled while none would park in any window — flows/07 TAB-02 phases 7–8) · Deactivate All Waiting-for-you (2026-11-04, NOT BUILT: the same for the window's Waiting-for-you sessions, which keep that state when parked; its own gate — flows/07 TAB-02 phases 9–10) |
 | Close ▸ | ✓ | ✓ | a mouse or pen click on the line itself closes this tab, like Close tab below it, with the same question first (2026-12-24, NOT BUILT — TCM-13) · Close tabs to the left · Close tabs to the right · Close other tabs · Of Same Folder · Other of Same Folder (session) · Close all tabs · ★ Favorite & close all tabs (when the window holds a managed session) · Close pane (only when the tab is split) |
 | Close tab | ✓ | ✓ | |
@@ -75,7 +78,7 @@ Deactivate); a parked tab offers Activate; every item reflects the tab NOW, not 
    Same Folder and ★ Favorite & close all tabs.
 2. **Shell tab.** *Do:* right-click the window's PowerShell tab. *Expect:* none of Copy ▸, Show Transcript, Mark
    Unread, Open In Explorer, the triage item, Favorite, Tags, Deactivate ▸; Fork session is a plain item (no
-   submenu); Close ▸ has no folder items but still ★ Favorite & close all tabs (the window holds a session).
+   submenu and no "…"); Close ▸ has no folder items but still ★ Favorite & close all tabs (the window holds a session).
 3. **Dormant tab.** *Do:* Deactivate ▸ Deactivate Tab on the session (or restart, F-RS). *Expect:* "Activate Tab
    (Shift+Click)" is the FIRST item; Deactivate ▸ Deactivate Tab is disabled; the other Deactivate scopes stay
    enabled.
@@ -88,9 +91,10 @@ Deactivate); a parked tab offers Activate; every item reflects the tab NOW, not 
   Waiting-for-you"; Error → "Move to Idle/Done" (the error dismissal).
 - **E2 Favorite's label** — "Unfavorite" on a starred session.
 - **E3 "Remove colors" tab coloring** (the cog) → Change tab color disabled on every tab.
-- **E4 A Codex session** → Copy ▸ shows "Codex Launch CLI" and no "Copy Current Prompt"; New Session Here and Fork
-  session are plain items.
-- **E5 The launch models change** in the cog → the two submenus list the new models at the next open (no restart).
+- **E4 A Codex session** → Copy ▸ shows "Codex Launch CLI" and no "Copy Current Prompt"; its new-session and fork lines
+  have no "…" and act at once.
+- **E5 The launch models change** in the cog → the two dialogs' MODEL pills show the new models at the next open (no
+  restart).
 - **E6 A window with no managed session** → ★ Favorite & close all tabs is hidden.
 
 ---
@@ -218,34 +222,37 @@ and the board's.
 
 ---
 
-### TCM-07 · New Session Here ▸ and Fork session ▸ start a new session from this tab
+### TCM-07 · New Session Here… and Fork session… start a new session from this tab
 
-> **Since** ≤ 0.7.7; models 0.7.x; presets 0.7.9 · **P0** · **Needs** F-S, mock · **Spec** CLAUDE.md *Settings cog*
-> (launchModels, Specify…); HARNESSES.md
+> **Since** ≤ 0.7.7; models 0.7.x; presets 0.7.9; the dialogs 2026-12-25 (NOT BUILT; what they add is TCM-14) · **P0** ·
+> **Needs** F-S, mock · **Spec** CLAUDE.md *Settings cog* (launchModels, Specify…); HARNESSES.md; AI_TITLES.md §14
 
 **Promise.** Both start a NEW managed session from the tab they were opened on — New Session Here in its folder, Fork
-session as a branch of its conversation — on the model picked in the submenu.
+session as a branch of its conversation — on the model picked in the dialog that the line opens (in its submenu on a build
+before 2026-12-25: `launchdialogs.py` `new_session_from` / `fork_from` do either, so the tests run on both).
 
 **Phases**
-1. **New Session Here ▸ Default.** *Expect:* a new tab (selected), a new session id, the same folder, titled by the
+1. **New Session Here…, then Enter.** *Expect:* a new tab (selected), a new session id, the same folder, titled by the
    folder; a fresh conversation (its first request to the mock carries no earlier messages). *Check:* [LOG] `[nav]
    open-new claude dir=<folder>` … `done new=<sid8>`.
-2. **Fork session ▸ Default.** *Expect:* a new tab `t1 (fork)` right after the source, selected; the fork's first
+2. **Fork session…, then Enter (Fork).** *Expect:* a new tab `t1 (fork)` right after the source, selected; the fork's first
    prompt reaches the model WITH the source's conversation before it; the source session is untouched (same id,
    same transcript length). *Check:* [LOG] `[nav] fork-managed-begin` … `fork-managed-done new=<sid8> from=<sid8>`;
    [MOCK] the fork's request holds the source's prompt.
-3. **A model.** *Do:* Fork session ▸ Sonnet. *Expect:* the fork's claude runs `--model sonnet` (its command line);
+3. **A model.** *Do:* Fork session…, the MODEL pill **Sonnet**, Fork. *Expect:* the fork's claude runs `--model sonnet` (its command line);
    the mock sees the model Claude Code resolved for it.
-4. **Specify…** *Do:* Specify… → the "Specify a model" card → type `claude-mock-1` → **Use this model** (or Enter in
-   the box, acted on its key-up). *Expect:* the fork runs `--model claude-mock-1`; the next Specify… opens pre-filled
-   with it; **Cancel** launches nothing.
+4. **Specify…** *Do:* Fork session…, the pill **Specify…** → the "Specify a model" card → type `claude-mock-1` → **Use
+   this model** (or Enter in the box, acted on its key-up). *Expect:* a pill `claude-mock-1` stands lit in the dialog. *Do:*
+   Fork. *Expect:* the fork runs `--model claude-mock-1`; the next Specify… opens pre-filled with it; its **Cancel** picks
+   nothing and leaves the dialog open. (Before 2026-12-25 the card launched by itself.)
 
 **Edge cases**
 - **E1 Fork of a fork** → titled `t1 (fork 2)` (never `t1 (fork) (fork)`).
 - **E2 A fork with no message yet, then a restart** → it is re-forked into the SAME id (its branch is not lost).
-- **E3 New Session Here on a SHELL tab** → a Claude session in the shell's current folder.
+- **E3 New Session Here… on a SHELL tab** → a Claude session in the shell's current folder.
 - **E4 Fork session on a shell tab** → Windows Terminal's duplicate tab (a second shell), no session.
-- **E5 The source's unsent draft** is carried into the fork's box (DRF fork carry).
+- **E5 The source's unsent draft** is carried into the fork's box (DRF fork carry) — unless the fork dialog was given a
+  first message: the fork opens with that, and the source keeps its draft.
 
 ---
 
@@ -419,6 +426,70 @@ still open the submenu.
 - **E3 A press elsewhere released on Close**, or a press on it released off it → nothing closes.
 - **E4 A touch screen, the keyboard** → a tap, Enter, Space or → opens the submenu.
 - **E5 The session menus** (a side panel card, a board card, a tree row) → the same click (flows/02 SP-02 phase 11).
+
+---
+
+### TCM-14 · The launch dialogs: a title, suggested titles and a first message
+
+> **Since** 2026-12-25, NOT BUILT · **P0** · **Needs** F-S, mock, keys (F-W2 for phase 9) · **Spec** AI_TITLES.md §14;
+> TAB_STRIP.md *The + button: the launcher*; HOOKS.md *Interrupted turns* (the question inside the fork dialog)
+
+**Promise.** Before a new session or a fork starts, its dialog takes a **title** — the user's own, or one of three the AI
+suggests, with ⟳ for new ones — and an optional **first message**. One click on New Session Here… / Fork session… opens it; no
+line has a submenu of models any more. The launch never waits for the AI, and a click elsewhere never loses what was typed.
+
+**Phases**
+1. **Fork a session at rest.** *Do:* right-click t1 → Fork session…. *Expect:* the window dims under a card **Fork “t1”**:
+   MESSAGE (the caret in it, a gray "First message (optional)"), TITLE (`t1 (fork)`, dim), MODEL (Default lit), PRESET, then
+   **Fork** (Enter) · **Cancel**, and no question. *Do:* Esc. *Expect:* it closes, nothing is forked, t1's claude got no ESC.
+   *Check:* [LOG] `[nav] fork-dialog <t1>`, `fork-answer <t1> -> cancelled (no fork)`; [UIA] `#am.fork.title` ItemStatus
+   `automatic: t1 (fork)`.
+2. **A title and a message.** *Do:* the dialog again; type a message, a title, Enter in the title box. *Expect:* the fork opens
+   right after t1 under that title; its first turn is that message, with t1's conversation before it; t1 gets nothing. *Check:*
+   [LOG] `fork-answer <t1> -> fork (uninterrupted)`, `[launch-rows] fork: title "…" (settled), message N characters`; [MOCK]
+   the message's request carries t1's prompt before it.
+3. **New Session Here….** *Do:* right-click t1 → New Session Here…. *Expect:* the `+` card at the pointer on t1's folder, a
+   Claude session, the caret in MESSAGE; the folder list hangs under the whole card, from its left edge. *Do:* type a message.
+   *Expect:* Launch reads **Launch & send**. *Do:* Enter. *Expect:* the new tab stands right after t1 and answers the message.
+4. **A message the command line cannot carry.** *Do:* a new session with `- first line` ⇧Enter `- second line` as its message.
+   *Expect:* one first prompt, both lines, whole. *Check:* [LOG] `[first-message] <new8> queued …`, then `… handed to its input
+   box …`; [MOCK] one request holds both lines.
+5. **⟳.** *Do:* type a message, click ⟳. *Expect:* within a few seconds a title stands dim in the box with the sparkle and "Tab",
+   two more as pills under it. *Do:* click a pill. *Expect:* it goes into the box and lights, and the first title joins as the
+   third pill. *Do:* Tab in the title box. *Expect:* the title is text now, the keyboard still in the box. *Do:* launch. *Expect:*
+   the session has that title and keeps it. *Check:* [LOG] `[ai-title] titles #N asked (new session, from its message…)` → `->
+   “…”, “…”, “…”`.
+6. **What was typed survives.** *Do:* `+`, type half a message, click into the terminal; `+` again. *Expect:* the text is back.
+   *Do:* Esc until the card closes; `+` again. *Expect:* an empty box.
+7. **A fork that goes on with a turn.** *Do:* t1 running; Fork session…; type a message. *Expect:* above the buttons **Fork a
+   session in the middle of a turn?** with its explanation right under it, which says when the message goes; **Fork interrupted**
+   (Enter) · **Fork uninterrupted** · **Cancel**. *Do:* Fork uninterrupted. *Expect:* the fork runs the turn, and the message is its
+   next prompt, never one inside it. The other answer: the turn is stopped by one Esc, then the message goes (INT-06 phase 5).
+8. **By itself.** *Do:* the cog ▸ Tabs & Overlay ▸ TAB TITLES ▸ **AI titles for every other new session** on, Save; `+`, type a
+   message of more than eight characters and stop. *Expect:* titles come by themselves about two seconds later; new ones after the next pause;
+   typing in the title box ends them. *Do:* Enter right after the last letter of another message. *Expect:* the tab opens at once
+   under its folder's name, its title pulses, and the title lands a moment later. *Check:* [LOG] `… titles #N land later`,
+   `[ai-title] titles #N on <new8>: "<folder>" -> "…"`.
+9. **Two windows.** *Do:* the side panel on GLOBAL, a card of the OTHER window's session → Fork session…, answer it here.
+   *Expect:* the dialog opens here; the fork opens right after its source, in that window, which comes to the front.
+
+**Edge cases**
+- **E1 The title left alone in a fork** (the switch on, no message) → the fork's first prompt names it (AI_TITLES.md §14c).
+- **E2 The switch off** → nothing is asked until ⟳, and the title that stands is final.
+- **E3 A Codex session** → its two lines (New Session Here, in a card's menu Open New Codex Session Here, and Fork session)
+  have no "…" and act at once.
+- **E4 A shell tab** → New Session Here… opens the card on the shell's folder; Fork session is Windows Terminal's duplicate tab.
+- **E5 Ctrl+Shift+D** on a session tab → the fork dialog.
+- **E6 A turn that begins while the dialog is open** → the answer brings the question up first, everything typed kept; one that
+  ended meanwhile → a plain fork, whichever button was pressed.
+- **E7 While the fork dialog is open** Ctrl+Tab, Alt+[ and a click beside the card do nothing; **Specify…** opens its prompt above
+  the dialog, and its Escape closes only the prompt.
+- **E8 A launch that opens no tab** (no native claude.exe, a preset without its key) → its own notice, and the next open of the
+  dialog holds what was typed.
+- **E9 A source whose folder is gone** (fork from disk) → the missing-folder question first, then the dialog (FOLDER_GATE.md §2).
+- **E10 Two lines in a title** (Shift+Enter) → kept as two lines on the tab; ` / ` in every log.
+- **E11 A one-word message** (`update`, `/compact`) → typed into the session, never read as Claude Code's own command line verb.
+- **E12 A Paused runner** → the message goes all the same; until then the card's queue mark says "on hold".
 
 ---
 

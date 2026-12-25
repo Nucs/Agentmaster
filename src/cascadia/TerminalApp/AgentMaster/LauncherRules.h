@@ -351,9 +351,11 @@ namespace Agentmaster
     //   kind      - the launcher's kind.
     //   shellName - the picked profile's name (Shell only); an empty name reads "Open shell".
     //   create    - the box names a folder that does not exist yet and the launch will create it.
+    //   sends     - a first message is typed on the launcher card, so the launch sends it (Claude only: the card has no message
+    //               box for the other kinds, and a value left from Claude must not change their words).
     //   returns   - the label.
     //   throws    - std::bad_alloc.
-    inline std::wstring LaunchButtonLabel(LaunchKind kind, std::wstring_view shellName, bool create)
+    inline std::wstring LaunchButtonLabel(LaunchKind kind, std::wstring_view shellName, bool create, bool sends = false)
     {
         switch (kind)
         {
@@ -367,6 +369,10 @@ namespace Agentmaster
         }
         case LaunchKind::Claude:
         default:
+            if (sends)
+            {
+                return create ? L"Create, launch & send" : L"Launch & send";
+            }
             return create ? L"Create & Launch Claude" : L"Launch Claude";
         }
     }

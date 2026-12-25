@@ -12,6 +12,7 @@ import pytest
 from amdriver import inputs, uia, win32
 from amdriver.session import wait_new_session, wait_until_no_claude
 from amdriver.ui.dialogs import Dialog
+from amdriver.ui.launchdialogs import FORK_ASKS, ForkDialog, fork_from, new_session_from
 from amdriver.ui.menus import Menu
 from amdriver.waits import hold_true, wait_until
 
@@ -42,6 +43,10 @@ SESSION_SUBMENUS = ["Copy", "Move tab", "New Session Here", "Fork session", "Dea
 """The session tab menu's lines that open a submenu, in order, on a build without the Filter line."""
 SESSION_SUBMENUS_WITH_FILTER = ["Copy", "Filter", "Move tab", "New Session Here", "Fork session", "Deactivate", "Close"]
 """SESSION_SUBMENUS on a build with the tab menu's Filter ▸ (it is a submenu, right under Tags)."""
+LAUNCH_LINES = ("New Session Here", "Fork session")
+"""The two lines that start a session. On a build since 2026-12-25 they open a dialog in one click and end in "…" (flows/23
+TCM-07, TCM-14); before, they are submenus of models. The lists here hold the old names: test_menu_fits_the_tab takes the "…"
+off before comparing, and checks for itself that a line with it is no submenu."""
 SHELL_MENU = [
     "Rename tab (F2)", "Split tab", "Move tab", "Change tab color", "Export text", "Find", "New Session Here",
     "Restart session", "Fork session", "Close", "Close tab",
@@ -103,13 +108,15 @@ def test_menu_fits_the_tab(am, s1):
     # 2026-11-26 names F4 in Show Transcript's label (SHOW_TRANSCRIPT_F4): folded back to the plain form, so the same two
     # lists hold either way.
     names = [SHOW_TRANSCRIPT if n == SHOW_TRANSCRIPT_F4 else n for n in menu.names()]
+    asks = f"{LAUNCH_LINES[0]}…" in names  # a build whose two launch lines open their dialogs
+    names = [n[:-1] if n[:-1] in LAUNCH_LINES else n for n in names]
     # What stands right under Rename depends on the build (UNDER_RENAME): it must be there and in that order, then it goes.
     under_rename = [n for n in UNDER_RENAME if n in names]
     assert names[1:1 + len(under_rename)] == under_rename, names
     names = [n for n in names if n not in under_rename]
     assert names in (SESSION_MENU, SESSION_MENU_WITH_FILTER), names
     subs = [i.name for i in menu.items() if i.is_sub]
-    assert subs in (SESSION_SUBMENUS, SESSION_SUBMENUS_WITH_FILTER), subs
+    assert subs in [[n for n in lines if not (asks and n in LAUNCH_LINES)] for lines in (SESSION_SUBMENUS, SESSION_SUBMENUS_WITH_FILTER)], subs
     copy = menu.submenu("Copy")
     assert copy.names() == COPY_MENU
     assert copy.submenu("Transcript").names() == TRANSCRIPT_MENU
@@ -128,15 +135,16 @@ def test_menu_fits_the_tab(am, s1):
     menu = w.tabs.context_menu("t1")
     assert menu.submenu("Move tab").names() == MOVE_MENU
     menu.close()
-    menu = w.tabs.context_menu("t1")
-    fork = menu.submenu("Fork session")
-    assert fork.names()[:2] == ["Default", "Specify…"] and "Add presets…" in fork.names()
-    menu.close()
+    if not asks:  # the models and presets are the dialogs' pills now (TCM-14)
+        menu = w.tabs.context_menu("t1")
+        fork = menu.submenu("Fork session")
+        assert fork.names()[:2] == ["Default", "Specify…"] and "Add presets…" in fork.names()
+        menu.close()
 
-    # 2. The shell tab: no session item, no Deactivate; Fork session is Windows Terminal's plain duplicate.
+    # 2. The shell tab: no session item, no Deactivate; Fork session is Windows Terminal's plain duplicate, without a "…".
     menu = w.tabs.context_menu(SHELL)
-    assert menu.names() == SHELL_MENU
-    assert not menu.item("Fork session").is_sub and menu.item("New Session Here").is_sub
+    assert menu.names() == [f"{n}…" if asks and n == LAUNCH_LINES[0] else n for n in SHELL_MENU]
+    assert not menu.item("Fork session").is_sub and menu.item(f"{LAUNCH_LINES[0]}…" if asks else LAUNCH_LINES[0]).is_sub != asks
     close = menu.submenu("Close")
     assert "Of Same Folder" not in close.names() and "Other of Same Folder" not in close.names()
     assert "★ Favorite & close all tabs" in close.names()  # the WINDOW holds a managed session
@@ -432,8 +440,8 @@ def test_move_tab_reorders_the_strip(am, s2):
 @pytest.mark.p0
 @pytest.mark.flow("TCM-07")
 def test_fork_session_branches_the_conversation(am, s1, mock):
-    """TCM-07 phase 2 and E1: Fork session ▸ Default opens "t1 (fork)" next to the source, carrying the
-    conversation; a fork of the fork is "(fork 2)".
+    """TCM-07 phase 2 and E1: Fork session (its dialog's Fork, or ▸ Default before 2026-12-25) opens "t1 (fork)" next to the
+    source, carrying the conversation; a fork of the fork is "(fork 2)".
 
     Args:
         am: The app.
@@ -444,7 +452,7 @@ def test_fork_session_branches_the_conversation(am, s1, mock):
     s1.ask('first words [[mock reply "noted"]]')
     turns_before = len(am.claude.user_prompts(s1.id))
     mark = am.profile.hooks.mark()
-    w.tabs.context_menu("t1").choose_path("Fork session", "Default")
+    fork_from(w.tabs.context_menu("t1"), w)
     fork = wait_new_session(am, mark, pattern=r"\[nav\] fork-managed-done new=([0-9a-f]{8})", mock=mock)
     assert fork.id != s1.id
     assert fork.record().title == "t1 (fork)"
@@ -458,7 +466,7 @@ def test_fork_session_branches_the_conversation(am, s1, mock):
     assert len(am.claude.user_prompts(s1.id)) == turns_before  # the source is untouched
     # E1: a fork of the fork.
     mark = am.profile.hooks.mark()
-    w.tabs.context_menu("t1 (fork)").choose_path("Fork session", "Default")
+    fork_from(w.tabs.context_menu("t1 (fork)"), w)
     fork2 = wait_new_session(am, mark, pattern=r"\[nav\] fork-managed-done new=([0-9a-f]{8})", mock=mock)
     assert fork2.record().title == "t1 (fork 2)"
 
@@ -466,7 +474,8 @@ def test_fork_session_branches_the_conversation(am, s1, mock):
 @pytest.mark.p0
 @pytest.mark.flow("TCM-07")
 def test_new_session_here_starts_a_fresh_session(am, s1, mock):
-    """TCM-07 phase 1: New Session Here ▸ Default starts a new, independent session in the same folder.
+    """TCM-07 phase 1: New Session Here (its card's Launch, or ▸ Default before 2026-12-25) starts a new, independent session in
+    the same folder.
 
     Args:
         am: The app.
@@ -476,7 +485,7 @@ def test_new_session_here_starts_a_fresh_session(am, s1, mock):
     w = am.window
     first_turn_of_s1 = [e for e in mock.requests(session=s1.id, kind="main") if e.get("k", 0) == 0][0]
     mark = am.profile.hooks.mark()
-    w.tabs.context_menu("t1").choose_path("New Session Here", "Default")
+    new_session_from(w.tabs.context_menu("t1"), w)
     new = wait_new_session(am, mark, pattern=r"\[nav\] open-new claude done new=([0-9a-f]{8})", mock=mock)
     assert new.id != s1.id and new.record().working_dir.rstrip("\\") == str(s1.folder)
     assert len([t for t in w.tabs.titles() if t == "t1"]) == 2  # same folder, same derived title
@@ -802,8 +811,9 @@ def test_move_tab_to_new_window(am, s1):
 @pytest.mark.p1
 @pytest.mark.flow("TCM-07")
 def test_fork_on_a_model_and_on_a_specified_model(am, s1, mock):
-    """TCM-07 phases 3–4: Fork session ▸ Sonnet runs the fork on --model sonnet; Specify… launches a typed id,
-    which reaches the model; the next Specify… opens pre-filled with it, and Cancel launches nothing.
+    """TCM-07 phases 3–4: a fork on Sonnet runs --model sonnet; Specify… launches a typed id, which reaches the model; the
+    next Specify… opens pre-filled with it, and Cancel launches nothing. The picks are the fork dialog's pills, or Fork
+    session ▸'s entries on a build before 2026-12-25.
 
     Args:
         am: The app.
@@ -811,15 +821,35 @@ def test_fork_on_a_model_and_on_a_specified_model(am, s1, mock):
         mock: The scripted model.
     """
     w = am.window
+
+    def specify():
+        """Open the "Specify a model" card for a fork of t1.
+
+        Returns:
+            The fork dialog it was opened from, or None on a build whose menu opens the card itself.
+        """
+        menu = w.tabs.context_menu("t1")
+        line = next((n for n in menu.names() if n in FORK_ASKS), None)
+        if line is None:
+            menu.submenu("Fork session").choose("Specify…")
+            return None
+        menu.choose(line)
+        dialog = ForkDialog.wait(w)
+        dialog.pick("Specify…")
+        return dialog
+
     mark = am.profile.hooks.mark()
-    w.tabs.context_menu("t1").choose_path("Fork session", "Sonnet")
+    fork_from(w.tabs.context_menu("t1"), w, "Sonnet")
     fork = wait_new_session(am, mark, pattern=r"\[nav\] fork-managed-done new=([0-9a-f]{8})", mock=mock)
     wait_until(lambda: any("--model sonnet" in c for c in fork.claude_cmdlines()), 30,
                what="the fork's claude on --model sonnet", describe=fork.claude_cmdlines)
     # Specify… a model id.
     mark = am.profile.hooks.mark()
-    w.tabs.context_menu("t1").submenu("Fork session").choose("Specify…")
+    dialog = specify()
     w.specify.wait_open().use("claude-mock-1")
+    if dialog is not None:
+        wait_until(lambda: any("claude-mock-1" in p.name and p.item_status == "selected" for p in dialog.pills()), 5, what="the typed model lit")
+        dialog.press("Fork")
     fork2 = wait_new_session(am, mark, pattern=r"\[nav\] fork-managed-done new=([0-9a-f]{8})", mock=mock)
     wait_until(lambda: any("--model claude-mock-1" in c for c in fork2.claude_cmdlines()), 30,
                what="the second fork's claude on --model claude-mock-1", describe=fork2.claude_cmdlines)
@@ -831,10 +861,13 @@ def test_fork_on_a_model_and_on_a_specified_model(am, s1, mock):
     assert first["model"] == "claude-mock-1", first
     # The next Specify… opens pre-filled; Cancel launches nothing.
     mark = am.profile.hooks.mark()
-    w.tabs.context_menu("t1").submenu("Fork session").choose("Specify…")
+    dialog = specify()
     card = w.specify.wait_open()
     assert card.value() == "claude-mock-1"
     card.press("Cancel")
+    if dialog is not None:
+        assert dialog.is_open()  # the prompt's Cancel picks nothing; the dialog under it is answered on its own
+        dialog.press("Cancel")
     time.sleep(1.5)  # a wrong launch would have logged by now
     assert not am.profile.hooks.find(r"fork-managed-begin", since=mark)
 

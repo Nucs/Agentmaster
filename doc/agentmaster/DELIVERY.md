@@ -874,7 +874,9 @@ change restarts the window**, so the hold postpones itself until the status stab
 - **Fail-open edges:** an unstamped anchor holds nothing. A FUTURE anchor (a backward clock step)
   reads as settled, never a hold the size of the step.
 - **Not held:** Send-now (the human's explicit send bypasses `DecideAdvance`), and the /handover paste
-  pump (its own ~1.5 s settle and Send-now recipe).
+  pump (its own ~1.5 s settle and Send-now recipe), which also types in a launch dialog's first message
+  (AI_TITLES.md §14c). While such a message waits for a fork's turn, the pump keeps its queue time at now,
+  so the runner's own settle cannot send it first.
 - **(Removed 2026-10-09, §17.4)** the SemiAuto mode. While it existed, its Confirm click was not held
   and its ARMING was (an armed confirm raced the status exactly like an auto-send).
 

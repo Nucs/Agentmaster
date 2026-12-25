@@ -25,7 +25,6 @@
 #include "AgentMaster/Engine.h"
 #include "AgentMaster/HookWire.h"
 #include "AgentMaster/HooksBridge.h"
-#include "AgentMaster/LaunchPresetsOs.h" // PRESETS (HARNESSES.md): LaunchMenuEntries — the model menus list the visible presets after the models
 #include "AgentMaster/Persistence.h"
 #include "AgentMaster/ProcessInspect.h"
 #include "AgentMaster/ProcessObserver.h"
@@ -2363,6 +2362,12 @@ namespace winrt::TerminalApp::implementation
         {
             return;
         }
+        // Agentmaster (AI_TITLES.md §14): the fork dialog is modal and its keys tunnel through this root on their way in. It acts on
+        // its own; a tab switch from here (Ctrl+Tab over the Agent Manager page) would change what stands under the dimmed window.
+        if (_ForkDialogIsOpen())
+        {
+            return;
+        }
         // Agentmaster (TRANSCRIPT_OVERLAY.md §3m): the transcript key's press just CLOSED the overlay (the latch is set after
         // the dispatch at the end of this handler), and the key may still be held down. Its auto-repeat key-downs would
         // reach the terminal under the closed view, whose key binding opens the view again, so they are swallowed HERE,
@@ -2799,82 +2804,37 @@ namespace winrt::TerminalApp::implementation
             }
         });
 
-        // Agentmaster: context-menu "New Session Here" -> spawn a managed agent session in THIS tab's
-        // working directory (a new, independent conversation). Pick the dir: a managed Claude/Codex
-        // tab uses its EFFECTIVE work dir (EffectiveWorkingDir — the inferred dir under the Inferred
-        // tab-color mode, else its recorded workingDir; a claude/codex tab emits no OSC cwd, so the
-        // live control cwd would be empty), matching the Manager's Open-New-Session-Here; otherwise
-        // the live OSC-reported cwd of the active control (a shell tab 'cd'd somewhere). Spawn the
-        // SAME agent kind the tab hosts — Codex for a managed codex tab, else Claude (the default
-        // for shells / unmanaged tabs). An empty dir falls back to %USERPROFILE% inside the launch
-        // seam. `model` is the launch-model picker's per-LAUNCH `--model <id>` pick from the item's
-        // submenu ("" = Default; a Codex tab only ever shows the plain item, which sends "").
-        hostingTab.NewSessionHereRequested([weakTab, weakThis](winrt::hstring model) {
+        // Agentmaster: context-menu "New Session Here…" -> the new-session card at the pointer, on THIS tab's working directory
+        // (a new, independent conversation; AI_TITLES.md §14), whose launch opens right next to this tab ("Here"), wherever it
+        // stands by then. The dir: a managed tab's EFFECTIVE work dir, matching the Manager's Open New Session Here
+        // (_OpenNewSessionHere, which also starts a Codex session at once for a Codex tab: there is nothing to ask); a shell's the
+        // one its active control reports (OSC). An empty dir falls back inside the card and the launch seam.
+        hostingTab.NewSessionHereRequested([weakTab, weakThis]() {
             auto page{ weakThis.get() };
             auto tab{ weakTab.get() };
             if (!page || !tab)
             {
+                return;
+            }
+            const TerminalApp::Tab clicked = *tab;
+            LaunchPlace place;
+            place.besideTab = winrt::make_weak(clicked);
+            place.origin = L"tab-menu";
+            if (auto sid = page->_ClaudeSessionForTab(clicked); !sid.empty())
+            {
+                place.besideSession = sid; // the tab may move to another window while the card stands open
+                page->_OpenNewSessionHere(sid, std::move(place)); // never throws
                 return;
             }
             std::wstring dir;
-            bool codex = false;
-            if (const auto sid = page->_ClaudeSessionForTab(*tab); !sid.empty() && page->_sessionRegistry)
+            if (const auto ctrl = tab->GetActiveTerminalControl())
             {
-                if (const auto s = page->_sessionRegistry->Get(sid))
+                if (const auto wd = ctrl.WorkingDirectory(); Utils::IsValidDirectory(wd.c_str()))
                 {
-                    dir = ::Agentmaster::EffectiveWorkingDir(page->_appSettings.tabColorMode, *s);
-                    codex = (s->kind == ::Agentmaster::AgentKind::Codex);
+                    dir = std::wstring{ wd };
                 }
             }
-            if (dir.empty())
-            {
-                if (const auto ctrl = tab->GetActiveTerminalControl())
-                {
-                    if (const auto wd = ctrl.WorkingDirectory(); Utils::IsValidDirectory(wd.c_str()))
-                    {
-                        dir = std::wstring{ wd };
-                    }
-                }
-            }
-            // Place the new session's tab right next to the tab whose menu was used ("Here"):
-            // clickedIndex+1, not the end.
-            const uint32_t insertPosition = tab->TabViewIndex() + 1;
-            if (codex)
-            {
-                // A codex spawn takes no --model (`model` is always "" here — the Codex form of the
-                // menu is the plain item, which sends empty).
-                page->_SpawnCodexSession(winrt::hstring{ dir }, winrt::hstring{}, insertPosition);
-            }
-            else
-            {
-                page->_SpawnClaudeSession(winrt::hstring{ dir }, winrt::hstring{}, insertPosition, model);
-            }
-        });
-
-        // Agentmaster (launch-model picker): context-menu "Fork session ▸ <model>" -> fork THIS tab's
-        // managed Claude session starting on that model ("" = Default). Raised ONLY by the submenu form,
-        // which the flyout-Opening handler shows solely for a managed CLAUDE tab — so the session lookup
-        // here always resolves; a stale menu race (the session archived between open and click) just
-        // no-ops. Mirrors the plain item's path (_duplicateTabClicked -> DuplicateTab action ->
-        // _DuplicateTab -> _ForkManagedSessionById) with the same clickedIndex+1 placement, plus the pick.
-        hostingTab.ForkSessionRequested([weakTab, weakThis](winrt::hstring model) {
-            auto page{ weakThis.get() };
-            auto tab{ weakTab.get() };
-            if (!page || !tab)
-            {
-                return;
-            }
-            if (const auto sid = page->_ClaudeSessionForTab(*tab); !sid.empty())
-            {
-                // HOOKS.md "Interrupted turns": asked first when the session is in the middle of a turn.
-                ForkLaunchRequest request;
-                request.sourceId = sid;
-                request.managed = true;
-                request.model = std::wstring{ model };
-                request.insertPosition = tab->TabViewIndex() + 1;
-                request.origin = L"tab-menu";
-                page->_ForkAskingAboutRunningTurn(std::move(request));
-            }
+            page->_LauncherOpenForMenu(dir, {}, std::move(place)); // never throws
         });
 
         // Agentmaster: context-menu "Mark Unread" -> flash THIS tab's red attention ring until the user
@@ -3231,8 +3191,8 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
-    // Agentmaster: make THIS tab's context menu ready to show: which session lines show, their labels, the launch-model
-    // submenus, the Filter lines and the grays, read from the session and the settings as they are now. Two callers: the
+    // Agentmaster: make THIS tab's context menu ready to show: which session lines show, their labels, the Filter lines and
+    // the grays, read from the session and the settings as they are now. Two callers: the
     // tab menu's own Opening (every right click on the tab, wired in _RegisterTabEvents above), and the notification card's
     // right click, which shows a COPY of the menu made ready here (_ShowTabMenuOnNotificationCard, NOTIFICATIONS.md §11.5:
     // the tab's menu itself belongs to the tab's window for good), so both always show the same lines. UI thread.
@@ -3263,23 +3223,10 @@ namespace winrt::TerminalApp::implementation
             }
         }
         tab.SetAgentCopyMenuVisible(isSession, isCodex);
-        // Agentmaster (launch-model picker): (re)populate the "New Session Here" AND
-        // "Fork session" model submenus from the LIVE settings list each open — the cog
-        // edits it without a restart, and the tab's agent kind picks each form (a Codex
-        // tab keeps both plain items: the models are Claude models, and neither a codex
-        // spawn nor `codex fork` takes --model; a shell tab gets the New-Session submenu
-        // — spawning Claude in its cwd — but keeps the plain "Fork session", which for it
-        // is really WT's duplicate-tab). The Tab change-gates the rebuilds, so an
-        // unchanged list costs only the one parse.
-        const auto launchModels = ::Agentmaster::LaunchMenuEntries(_appSettings.launchModels);
-        // The "Specify..." item's opener is the PAGE's prompt (a Tab has no visual root
-        // of its own to host a modal in) — handed over here so the tab menu's submenus
-        // show the very same card the Manager and Sessions surfaces do. Same for the
-        // PRESETS "Add presets…" item: the page's opener, decided here at flyout-open
-        // (empty while the user has any preset, so the item is left out).
-        const auto addPresets = _AddPresetsOpener();
-        tab.SetNewSessionModels(launchModels, isCodex, _ModelSpecifyOpener(), addPresets);
-        tab.SetForkSessionModels(launchModels, isSession && !isCodex, _ModelSpecifyOpener(), addPresets);
+        // Agentmaster (AI_TITLES.md §14): which of the two launch lines open a dialog. "New Session Here…" does on a Claude and on
+        // a shell tab (a Codex tab's starts a Codex session at once), "Fork session…" on a managed Claude tab only (`codex fork`
+        // asks nothing, and a shell tab's is WT's duplicate-tab).
+        tab.SetAgentLaunchLines(!isCodex, isSession && !isCodex);
         tab.SetAgentMarkUnreadVisible(isSession); // Agentmaster: "Mark Unread" is session-only too
         tab.SetAgentOpenInExplorerVisible(isSession); // Agentmaster: "Open In Explorer" is session-only too (opens the session's EFFECTIVE work dir — inferred → cwd — like the overlay Open Path)
         tab.SetAgentFavoriteState(isSession, isSession && ::Agentmaster::IsSessionFavorite(sid)); // Agentmaster (FAVORITES.md): session-only; label reflects the current star
@@ -7313,7 +7260,10 @@ namespace winrt::TerminalApp::implementation
         // consistent. This also leaves room for customizing this menu with
         // actions in the future.
 
-        makeItem(RS_(L"DuplicateTabText"), L"\xF5ED", ActionAndArgs{ ShortcutAction::DuplicateTab, nullptr }, menu);
+        // Agentmaster (AI_TITLES.md §14): on a managed Claude session's tab it opens the fork dialog, so it ends in "…" there.
+        const auto forkSource = _sessionRegistry ? _sessionRegistry->GetWithoutQueue(_ClaudeSessionForTab(*_GetFocusedTabImpl())) : std::nullopt;
+        const bool forkAsks = forkSource && forkSource->kind != ::Agentmaster::AgentKind::Codex;
+        makeItem(forkAsks ? RS_(L"DuplicateTabText") + L"\x2026" : RS_(L"DuplicateTabText"), L"\xF5ED", ActionAndArgs{ ShortcutAction::DuplicateTab, nullptr }, menu);
 
         const auto focusedProfileName = focusedProfile.Name();
         const auto focusedProfileIcon = focusedProfile.Icon().Resolved();

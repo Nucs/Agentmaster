@@ -2905,9 +2905,9 @@ namespace Agentmaster
         double treeFraction{ 0.4 }; // Explorer Tree width / (Tree + Auto Testing)   [bottom cols]
     };
 
-    // Agentmaster (launch-model picker): the SHIPPED default launch-model list — what every
-    // "Open New Session Here" model submenu offers until the user edits the list in the Settings
-    // cog. One entry per line, "Display name | model-id": the left side is the submenu label, the
+    // Agentmaster (launch-model picker): the SHIPPED default launch-model list — what the MODEL row
+    // of the new-session card and of the fork dialog offers until the user edits the list in the Settings
+    // cog. One entry per line, "Display name | model-id": the left side is the button's label, the
     // right is what the spawn passes as `--model <id>` (see ParseLaunchModels in ClaudeSpawn.h).
     //
     // The ids are Claude Code's ALIASES ("fable" / "opus" / "sonnet"), NOT pinned version ids
@@ -3072,15 +3072,15 @@ namespace Agentmaster
         // "" (As Is) => don't override the model. Else == what you'd type after `/model `
         //  (e.g. "opus" / "sonnet" / a full id) -> emitted as the settings `model` key.
         std::wstring model{};
-        // Agentmaster (launch-model picker): the models every "Open New Session Here" submenu
-        // offers (the Manager board/tree + External row menus, the Sessions page row menu +
-        // detail button, and the WT tab context menu) — picking one launches that session with
-        // `--model <id>`, overriding the global `model` above for THAT session only ("Default"
-        // launches exactly as before). One "Display name | model-id" entry per line (';' also
+        // Agentmaster (launch-model picker): the models offered wherever the user starts or forks a
+        // session (the MODEL row of the new-session card and of the fork dialog, AI_TITLES.md §14; the
+        // Manager launch row's hover menu; Telegram's new-thread wizard) — picking one launches that
+        // session with `--model <id>`, overriding the global `model` above for THAT session only
+        // ("Default" launches exactly as before). One "Display name | model-id" entry per line (';' also
         // separates, '#' comments a line; a bare entry is both name and id — ParseLaunchModels,
-        // ClaudeSpawn.h). Editable in the Settings cog (Sessions tab; the submenu tooltips point
+        // ClaudeSpawn.h). Editable in the Settings cog (Sessions tab; the rows' tooltips point
         // there). An ABSENT settings.json key seeds these shipped defaults; a PRESENT value —
-        // even "" (the user cleared the box; submenus then offer just "Default") — is kept
+        // even "" (the user cleared the box; the rows then offer just "Default") — is kept
         // verbatim (Persistence gates the default on key presence, not emptiness).
         std::wstring launchModels{ kDefaultLaunchModels };
         // Agentmaster (current-model adornment): the Anthropic model-FAMILY words ShortModelName
@@ -4192,16 +4192,22 @@ namespace Agentmaster
         // Agentmaster (AI_TITLES.md — AI SESSION TITLES; the cog's Tabs & Overlay tab, TAB TITLES). A NEW session whose tab title
         // was derived from its folder is renamed by a small model at its first real prompt, in the style of up to twenty titles
         // of the user's other tabs (ten of that folder, ten of other folders, most recently active first) — AiSessionTitle.h,
-        // SessionTitler.cpp. A title someone gave (a named Telegram thread, a rename before the first prompt, a fork's or a
-        // handover's name) is never replaced, and a rename made while the model thinks wins. GLOBAL; each launch reads the switch
-        // for its origin, and each naming call reads the model and the instructions fresh (no live re-apply needed).
+        // SessionTitler.cpp. A title someone gave (a named Telegram thread, one typed or picked in a launch dialog, a rename
+        // before the first prompt, a handover's name) is never replaced, and a rename made while the model thinks wins. GLOBAL;
+        // each launch reads the switch for its origin, and each naming call reads the model and the instructions fresh (no live
+        // re-apply needed).
         //  - aiTitleTelegramSessions: sessions the PHONE started (the Telegram new-thread wizard, /newsession) — default ON,
         //    the user's "turned on by default for Telegram".
         //  - aiTitleOtherSessions: every other new session (the launch bar, the + launcher, Open New Session Here, the Sessions
-        //    page) — default OFF: "the user has to enable it by choosing".
+        //    page) — default OFF: "the user has to enable it by choosing". The same switch decides the launch DIALOGS (AI_TITLES.md
+        //    §14): on, they suggest titles by themselves (a fork's from the source's conversation the moment it opens, both dialogs'
+        //    from the first message at every pause in the typing), and a fork whose title was left alone is named again from its
+        //    first message. Off, they ask only when the user presses the refresh button.
         //  - aiTitleModel: the model a title is asked from ("" or "off" = the default, claude-sonnet-5-5; the switches turn the
         //    feature off). ⚠ Each title is one hidden `claude -p` on the PC's Claude Code login (its plan or API key); the first
         //    prompt's first 2,000 characters and the titles of the listed tabs reach Anthropic, as the prompt itself does anyway.
+        //    A dialog's three titles are one such call per pause or press; a guess made without a message sends the end of the
+        //    fork's source conversation, or the folder's branch and newest commits and the last exchange of the tab the user was on.
         //  - aiTitleInstructions / aiRetitleInstructions (AI_TITLES.md §7a, the user's request of 2026-12-02: "edit in settings
         //    the instructions we give the title picking model"): the SYSTEM PROMPT of the first-prompt naming and of Telegram's
         //    /retitle, as the user wrote it in the cog's two boxes. "" (the default) = Agentmaster's built-in prompt

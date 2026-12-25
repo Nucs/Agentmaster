@@ -1653,7 +1653,7 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
       settings.json). Check it again → every session back.
     - A session that was never forked → ⛓ is dimmed (no face, a faint glyph), a click does nothing, its tip says this
       session continues no earlier one; a Codex session → dimmed from the start.
-    - A fork made mid-turn (Fork session ▸ uninterrupted on a running session), unchecked → its first view shows the
+    - A fork made mid-turn ("Fork uninterrupted" on a running session), unchecked → its first view shows the
       continued turn (with its parent's prompt) under the fork's heading, then its own turns.
     - The Diff tab of a session with no temp file → the outline's **temp** button stays in place, dimmed (it used to vanish),
       a click does nothing; a session whose turns changed no file → the **sync** button dims too.

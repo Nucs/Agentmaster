@@ -54,7 +54,11 @@ the tab row*, below); it opens a menu, never Windows Terminal's profile list.
 - the `openNewTabDropdown` action — **Ctrl+Shift+Space**, and **Ctrl+Shift+T** (Agentmaster's `defaults.json` binds it
   to `Terminal.OpenNewTabDropdown`; `newTab` keeps its palette entry, Ctrl+Shift+1…9 keep opening profile 1…9);
 - the split button's own drop-down keys, Alt+Down and F4 (a `PreviewKeyDown` turns them into the launcher);
-- a **folder dropped** on `+` (the card opens on that folder; a drop of several items opens it on the first).
+- a **folder dropped** on `+` (the card opens on that folder; a drop of several items opens it on the first);
+- **Open New Session Here…** / **New Session Here…** in every menu that has it (2026-12-25, NOT BUILT yet; the user's "And no
+  >, new and fork become a dialog", [AI_TITLES.md](AI_TITLES.md) §14): the card at the pointer, on the folder that line names, a
+  Claude session whatever `+` started last, the caret in the message box; the new tab opens next to that session's tab
+  (`_LauncherOpenForMenu`, SIDE_PANEL.md §2k). A press on either `+` closes such a card and opens its own.
 
 **What stays Windows Terminal's:** Alt+click `+` splits the focused pane, Shift+click opens a new window, Ctrl+click an
 elevated one — all with the default profile (`_LauncherNewTabModifiersHeld` → `_OpenNewTerminalViaDropdown`), and the
@@ -65,11 +69,15 @@ center when the strip is hidden), placed by `PlacePointerCard` toward the window
 
 ```
  [● Claude ⌄] [ K:\source\Agentmaster        ] [Launch Claude]     ← the kind chip, the folder box, Launch (Fork for an id)
+ MESSAGE [ First message (optional)                             ]     ← since 2026-12-25 (NOT BUILT yet)
+ TITLE   [ ✦ quic retry budget                          Tab ⟳ ]     ← the same: a suggested title, dim; two more below
+           ( ✦ http/3 bench ) ( ✦ retry flags )
  MODEL   (Default) (Fable) (Opus) (Sonnet) (Astra) (Sol) (Sol 6.1) (Specify…)
  PRESET  (MiMo Flash Abliterated · NanoGPT) (GLM-5.3 Flash Uncensored · NanoGPT) (Apex …)
  ─────────────────────────────────────────────────────────────
  ⟲ Sessions…    ⚙ Agentmaster settings    ▭ Windows Terminal ⌄
-   └ the folder list (Browse…, RECENT, GIT WORKTREES, SUBFOLDERS) opens with the card, UNDER the card
+ └ the folder list (Browse…, RECENT, GIT WORKTREES, SUBFOLDERS) opens with the card, UNDER the card, from the card's left
+   edge and as wide as the card
 ```
 
 - **The kind chip** (`#am.launcher.kind`, named "What to launch: <kind>"): a click opens a menu — **Claude**, **Codex**,
@@ -82,6 +90,11 @@ center when the strip is hidden), placed by `PlacePointerCard` toward the window
   (`LaunchButtonLabel`); a session id turns the box red; an empty box opens the profile in its own starting directory.
   `_LauncherSpawnShell`: `NewTerminalArgs` with the profile's GUID and the folder → `_MakePane` → `_CreateNewTabFromPane`
   (the tab Windows Terminal's menu opened; over the Agent Manager page it shows). Logs `[nav] launcher shell begin / end`.
+- **MESSAGE and TITLE** (2026-12-25, NOT BUILT yet; [AI_TITLES.md](AI_TITLES.md) §14 has the design, the rules and the calls): the
+  session's first message, optional and gray while empty, and its title, with three titles suggested by the AI and ⟳ for new
+  ones. A typed message turns Launch into **Launch & send**. They show with the pills, for a NEW Claude session only
+  (`AgentOpeningFields`, AgentLaunchRows — the fork dialog has the same rows). A card closed by a click elsewhere keeps what was
+  typed for ten minutes; Escape drops it.
 - **The pills** (MODEL and PRESET, only for a NEW Claude session: `LauncherShowsModelRows` hides them for Codex, a shell
   and a session id): Default · each launch model (AppSettings `launchModels`) · Specify… (the page's model prompt; the
   typed id becomes a lit pill of its own) · each visible preset, or one **Add presets…** while there is none. One is lit
@@ -95,8 +108,9 @@ center when the strip is hidden), placed by `PlacePointerCard` toward the window
   "profile:{guid}"; a freshest-disk RMW, `_LauncherRememberKind`) and every open of the card starts on it
   (`ApplyLaunchKindPick`: a profile gone since, or a kind the host cannot start, falls back to Claude). The Agent
   Manager's row keeps its own kind per window.
-- **Keys:** Enter in the box launches what is lit (it only committed the path before), on the KEY-UP; Esc closes the
-  folder list, then the card.
+- **Keys:** Enter in the folder, the message or the title box launches what is lit (it only committed the path before), on the
+  KEY-UP; Shift+Enter in the message and the title starts a line; Tab in the title box takes the dim title as text; Esc closes
+  the folder list, then the card.
 - **The footer:** Sessions… (the Sessions browser) · Agentmaster settings (the Agent Manager's ⚙ IN PLACE, since
   2026-11-26: over the tab on screen, or the page's own cog on the Agent Manager page — `_OpenAgentmasterSettingsInPlace`,
   the seam of the side panel's `⋯ ▸ Settings` and the `▾` menu, SIDE_PANEL.md §2i *Settings over the tab*; it closes the
@@ -444,8 +458,10 @@ transcript, F4 again closes the view; it passes the key through on a shell tab),
 Filter ▸ right under Tags (the side panel card menu's Filter lines for the tab's session, filled at every open by
 `TerminalPage::_SidePanelFillTabFilterMenu`; a pick narrows this window's side panel and brings its cards on screen —
 [SIDE_PANEL.md](SIDE_PANEL.md) §2l *The Folder line's own click, and the tab menu's Filter*),
-Favorite / Unfavorite, New Session Here ▸ and Fork session ▸ (Default, `Specify…`, the launch models, the
-presets; a shell tab's Fork session is Windows Terminal's duplicate tab), Restart session, Deactivate ▸ (a mouse
+Favorite / Unfavorite, New Session Here… and Fork session… (each opens its dialog, where the first message, the title, the
+model and the preset are picked — [AI_TITLES.md](AI_TITLES.md) §14, 2026-12-25, NOT BUILT; before, submenus of models —; a
+Codex tab's two lines have no "…" and act at once; a shell tab's Fork session is Windows Terminal's duplicate tab;
+`Tab::SetAgentLaunchLines`), Restart session, Deactivate ▸ (a mouse
 or pen click on the line itself parks this tab, the same as its Deactivate Tab, unless the tab is already parked;
 resting on it opens the submenu — `AgentWireSubmenuHeaderClick`, AGENT_MANAGER.md *Deactivating sessions*)
 and Close ▸ (a click on the line itself closes this tab, the same as Close tab right below it, with the same

@@ -3500,7 +3500,7 @@ send - nothing is submitted until the user presses Enter in that tab.
             return out;
         };
         // First matching entry in LIST ORDER wins (the user's own ordering is the tie-break —
-        // same rule the launch-model submenus render by). Returns the model ID to launch with.
+        // same rule the launch dialogs list the models by). Returns the model ID to launch with.
         // An EMPTY launchModels list simply never matches — the TITLE slot must still parse
         // (with no models configured, every leading bracket is a title).
         // A PRESET entry ("Name | @<id>", appended by LaunchMenuSpecFrom — HARNESSES.md §8.2) is

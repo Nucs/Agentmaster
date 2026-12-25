@@ -274,8 +274,8 @@ model's answer and its list of sessions instead of the session cards; the summar
   argument, held weakly) so the menu's **Tags** item opens the tag panel right under the card,
   as on the board (without an anchor it opened at the window's top-left). Right under its **Jump to Tab**, the card's
   own two items (§2j, 2026-11-06, NOT BUILT yet): **Pin to Top**, and **Unpin** on a pinned card — the board card and
-  the tree row do not have them. Its **Open New Session Here ▸** and **Fork session ▸** open the new tab right after the
-  card's tab, in the window that hosts that tab (§2k, 2026-11-07, NOT BUILT yet). Its **Rename** opens a small floating
+  the tree row do not have them. Its **Open New Session Here…** and **Fork session…** open their dialogs, and the new tab goes
+  right after the card's tab, in the window that hosts that tab (§2k). Its **Rename** opens a small floating
   rename card under the card (§2o, 2026-11-18, NOT BUILT yet) — it opened the Explorer tree's editor on the hidden Agent
   Manager page before, so nothing showed. Below it, **Rename Automatically** has the AI write the title (§2v). The menu ends with
   **Deactivate ▸** over **Close ▸**, the WT tab menu's two submenus with its items in its order
@@ -635,6 +635,11 @@ window no wider than the room beside the panel); no `[exc] Side-panel card …` 
 >   path before.
 > - **Item 7 (closing):** the `+` that opened the card is inside (its click toggles); the OTHER `+` is outside, so its
 >   press closes the card and its click reopens it there. A dock move closes only a card the side panel's `+` opened.
+>
+> **Since 2026-12-25 (NOT BUILT yet; PURGE)** the card also takes the session's first **MESSAGE** and its **TITLE**, right under
+> the launch row (AI_TITLES.md §14; TAB_STRIP.md has the picture), and it is the dialog of every menu's **Open New Session
+> Here…** (§2k), opened at the pointer with the caret in the message. The folder list hangs from the CARD's left edge and is as
+> wide as the card (the user's "have browse be vertically-left aligned"); it started at the box's edge before.
 
 Built 2026-10-06 (commit f73481af7); in production 0.6.8.19 since 2026-10-12 and in the v0.7.9
 pre-release. The fix of item 5 below (2026-10-12, commit bd9ba2eae) is in dev since 0.0.1.6 and in
@@ -1204,8 +1209,8 @@ shifts the box's own clear button (the template part `DeleteButton`) left by the
   double-click = `_SidePanelAiOpenResult` on a clean tick (an open session's tab is activated, cross-window; a closed one is
   resumed as a new tab in this window through the Sessions page's `_ResumeSessionFromDisk`; a folder not known yet opens the
   transcript); right-click = the shared session menu for an open session, and for a closed one a lazy menu of its own
-  (`_SidePanelAiMakeClosedResultMenu`): Resume here (Jump to Tab if it opened since) · Fork here ▸ · Open New Session Here ▸
-  (the shared launch-model pick lists) · Show Transcript · Copy ▸ Session Id / Folder Path. The selection ring follows
+  (`_SidePanelAiMakeClosedResultMenu`): Resume here (Jump to Tab if it opened since) · Fork here… · Open New Session Here…
+  (each opens its dialog, AI_TITLES.md §14) · Show Transcript · Copy ▸ Session Id / Folder Path. The selection ring follows
   `_sidePanelSelectedId` on the result cards too (`_SidePanelAiRestyleSelection`).
 - **Freshness**: the result cards are rebuilt per list (a handful); a registry change while the view shows only OWES them a
   refresh, which the periodic tick pays (at most one per ~2.5 s tick, however busy the drain), and the tick refreshes every
@@ -1893,11 +1898,11 @@ with mockups of the card):
   - No `[exc] _SidePanelSetPinned`, `[exc] session menu: the host's items under Jump to Tab` or `[sidepanel] … out of
     step` line in hooks.log.
 
-### 2k. Open New Session Here and Fork session open next to the card's tab (2026-11-07, NOT BUILT yet)
+### 2k. Open New Session Here and Fork session open next to the card's tab (2026-11-07) — through their dialogs (2026-12-25, NOT BUILT yet)
 
 The user's rule: "When user right-click a sidemenu card and fork or open new, then the new tab must be created next to the
-card's tab we right-clicked (and that tab's window obviously)". Before, a card menu's **Open New Session Here ▸** and
-**Fork session ▸** went through the Agent Manager content's own handlers, which open the new tab at the END of the strip of
+card's tab we right-clicked (and that tab's window obviously)". Before, a card menu's **Open New Session Here** and
+**Fork session** went through the Agent Manager content's own handlers, which open the new tab at the END of the strip of
 the window the user clicked in — for a GLOBAL list's card of another window's session, in the wrong window too. The WT tab
 menu's own two items always placed the new tab right after the clicked tab (`TabViewIndex() + 1`); the card now does the
 same, in the window that hosts the card's tab.
@@ -1908,34 +1913,35 @@ same, in the window that hosts the card's tab.
  or Open New Session Here    [ t1 ][ t2 ][ <folder>  ][ t3 ]            side panel the card was right-clicked in
 ```
 
-- **Where the new tab opens** (`_SidePanelLaunchNextToTab`): this window hosts the card's tab → right after it here
-  (`_SidePanelLaunchNextToTabHere`, the slot read from the strip at the click, `_tabs.IndexOf(tab) + 1`). Another window
-  hosts it → the request goes there through the session-action fan-out (`RequestSessionActionInWindows`, the words
-  `sidepanel-new-session-next` / `sidepanel-fork-next`, the model as the argument; `_RemoteSessionAction`), and that window
-  comes to the FRONT (the session menu's cross-window Close recipe: restore, foreground, `SwitchToThisWindow`) and opens it
-  right after the tab — the new tab, and a fork's interrupted-turn question when one is asked, show there. No window hosts a
-  tab of it — a live session adopted from a claude that no window has bound to its own ConPTY (no stdin injector), or one
-  closed since the menu opened — → the old behavior: this window, at the end of the strip. A live MANAGED session always has
-  a tab somewhere (a Close archives the record, a closing window archives its sessions), so the fan-out is used only when
-  some window can answer; a tab that leaves every window during that hop (closed, mid tear-out) opens nothing.
-- **What opens is unchanged** (`_SidePanelOpenNewOrFork`): a new session in the card session's EFFECTIVE working directory
-  (the folder the menu's "Here" names), on the picked model or preset (Default, Specify…, the configured list); a Codex
-  card's **Open New Codex Session Here** spawns codex; a fork is the kind-aware fork with the picked model, asking the
-  interrupted-turn question first when the source is in the middle of a turn (HOOKS.md *Interrupted turns*,
-  `_ForkAskingAboutRunningTurn` with the slot in its `ForkLaunchRequest`, origin `side-panel`). With the Agent Manager page on
-  screen in the window that opens it, the new tab still opens behind the page and the page selects it
-  (`_LaunchFromManagerPage`, MGR-K1); over a tab it opens in front.
+- **The dialog opens where the user clicked, the tab where the card's tab is** (`_SidePanelLaunchNextToTab`; since 2026-12-25 the
+  two lines are plain items ending in "…", AI_TITLES.md §14): the line only names the place (`LaunchPlace`: beside this session's
+  tab), and the slot is looked up when the user LAUNCHES (`_LaunchSlotFor`), because the dialog can stand open while tabs move,
+  close or leave for another window. This window hosts the card's tab then → right after it here (`_tabs.IndexOf(tab) + 1`).
+  Another window hosts it → the whole answer (folder, model, title, message, a fork's choice: `DialogLaunch`, SessionOpening.h,
+  as one string) goes there through the session-action fan-out (`_HandLaunchToHostingWindow` → `RequestSessionActionInWindows`,
+  the words `sidepanel-new-session-next` / `sidepanel-fork-next`; `_RemoteSessionAction` → `_SidePanelLaunchNextToTabHere`), and
+  that window comes to the FRONT (the session menu's cross-window Close recipe: restore, foreground, `SwitchToThisWindow`) and
+  opens it right after the tab. No window hosts a tab of it — a live session adopted from a claude that no window has bound to
+  its own ConPTY (no stdin injector), or one closed since the menu opened — → the old behavior: this window, at the end of the
+  strip. A live MANAGED session always has a tab somewhere (a Close archives the record, a closing window archives its
+  sessions), so the fan-out is used only when some window can answer; a tab that leaves every window during that hop (closed,
+  mid tear-out) opens nothing. ⚠ A fork is handed over only beside its OWN source: the launcher card can be open on one
+  session's folder while the user types another's id into it and forks that.
+- **What opens:** a new session in the card session's EFFECTIVE working directory (the folder the menu's "Here" names; the card's
+  box can still change it), or a fork through the fork dialog, which also asks about a turn the source is in the middle of
+  (HOOKS.md *Interrupted turns*, `_ForkAskingAboutRunningTurn`, origin `side-panel`). A Codex card's **Open New Codex Session
+  Here** and **Fork session** act at once. With the Agent Manager page on screen in the window that opens it, the new tab still
+  opens behind the page and the page selects it (`_LaunchFromManagerPage`, MGR-K1); over a tab it opens in front.
 - **How the card takes them over:** the shared session menu's host (`AgentManagerContent::SessionMenuHost`, §2j's hook
   grown into a struct) has two more optional members, `openNewSessionHere` and `forkSession`; when set, the menu's items
-  call them instead of the content's `_spawnHandler` / `_codexLaunchHandler` / `_forkManagedSessionHandler` — after the
+  call them instead of the content's `_openNewSessionHandler` / `_codexLaunchHandler` / `_forkManagedSessionHandler` — after the
   menu's one-tick defer and, for Claude, its claude.exe gate. The session cards and the AI search's result cards of OPEN
-  sessions set both (a closed result's own menu, Fork here ▸ / Open New Session Here ▸, has no tab to sit next to and is
-  unchanged). The Triage Board card, its ⋯ button and the Explorer tree row pass no host: their items behave as before.
-- **Log:** `[nav] sidepanel new-session|fork next to <sid8>[ model=…]`, then `… -> handed to the window that hosts its tab`
-  or `… -> no window hosts a tab of it: opened in this window, at the end of the strip`; in the hosting window
-  `[nav] sidepanel-remote … (asked from another window's side panel card)`; then the spawn / fork seams' own lines. A tab
-  mapped but not in the strip at that moment: `[sidepanel] … its tab is not in this window's strip right now (nothing
-  opened)`.
+  sessions set both (a closed result's own menu, Fork here… / Open New Session Here…, has no tab to sit next to: this window, the
+  end of the strip). The Triage Board card, its ⋯ button and the Explorer tree row pass no host: the same dialogs, the new tab at
+  the end of the strip.
+- **Log:** `[nav] sidepanel new-session|fork next to <sid8>` (the line), then the dialog's own lines (AI_TITLES.md §14e), then
+  `[nav] new-session|fork next to <sid8> (side-panel) -> handed to the window that hosts its tab` and, there, `[nav]
+  sidepanel-remote … (answered in another window)`; then the spawn / fork seams' own lines.
 - **Tested** (no build): `cl /Zs` against the 2026-11-06 Release worktree build (§2j's recipe) of the six units that
   changed or call the menu (`TerminalPage.AgentSidePanel.cpp`, `.AgentMessaging.cpp`, `.AgentEngine.cpp`,
   `AgentManagerContent.Tree.cpp`, `.Board.cpp`, `AgentManagerContent.cpp`): all pass; six undeclared names planted in the new
@@ -1943,11 +1949,11 @@ same, in the window that hosts the card's tab.
   exactly their lines. The e2e test `test_side_panel.py::test_card_menu_opens_next_to_its_tab`
   (flows/02 SP-12 phases 1–2, `needs_fix("SP-F3")`) is written, never run (it needs a build).
 - **Check after the build** (a PURGED build: `TerminalPage.h` and `AgentManagerContent.h` changed):
-  - Three tabs in one window, right-click the MIDDLE tab's card: **Open New Session Here ▸ Default** opens the new tab
-    right after it (not at the strip's end), in front; **Fork session ▸ Default** the same, its fork question first for a
+  - Three tabs in one window, right-click the MIDDLE tab's card: **Open New Session Here…** and Launch open the new tab
+    right after it (not at the strip's end), in front; **Fork session…** and Fork the same, the fork question in the dialog for a
     session in the middle of a turn.
-  - The card list on GLOBAL in window A, right-click a card of window B's session: window B comes to the front with the
-    new tab (or the fork) right after that session's tab; window A's strip is unchanged.
+  - The card list on GLOBAL in window A, right-click a card of window B's session: the dialog opens in window A; its launch
+    brings window B to the front with the new tab (or the fork) right after that session's tab; window A's strip is unchanged.
   - On the Agent Manager page: the new tab opens behind the page right after the card's tab, and the page selects it.
   - A Codex card's **Open New Codex Session Here** and **Fork session** open next to its tab too.
   - The Triage Board card's and the tree row's **Open New Session Here** / **Fork session** still open at the end of the
@@ -2458,7 +2464,7 @@ suggestions were shown as mockups; their answers the same day:
  Copy                      ›  │ 📁 Folder                  › │──┌──────────────────────────────────────────┐
  Show Transcript              │ ●  State: Waiting for you    │  │ 📁 e2e           K:\source\Agentmaster\e2e │
  ─────────────                │ 🏷 Tag: release              │  │ 📁 Agentmaster   K:\source\Agentmaster     │
- Open New Session Here     ›  │ 🏷 Tag: ui                   │  │ 📁 source        K:\source                 │
+ Open New Session Here…       │ 🏷 Tag: ui                   │  │ 📁 source        K:\source                 │
  …                            │ ⎇  Branch: agentmaster       │  │ ──────────────────────────────────────── │
                               │ ⧉  Fork family    3 sessions │  │ 📁 e2e (exactly)   without its subfolders  │
                               │ ─────────────────────────── │  └──────────────────────────────────────────┘
@@ -3686,8 +3692,8 @@ acts on what the user sees):
   new tab in this window (`_ResumeSessionFromDisk`: transcript-gated, the "Claude not detected" gate); one whose folder is not
   known opens its transcript; `[nav] sidepanel history-open <id8> -> …`;
 - **right-click**: the closed-session menu, now SHARED with the AI view's closed results (`_SidePanelMakeClosedSessionMenu`;
-  `_SidePanelAiMakeClosedResultMenu` hands it the AI view's facts): Resume here (Jump to Tab once it opened) · Fork here ▸ ·
-  Open New Session Here ▸ · Show Transcript · Copy ▸ Session Id / Folder Path, filled at open from the registry, else the
+  `_SidePanelAiMakeClosedResultMenu` hands it the AI view's facts): Resume here (Jump to Tab once it opened) · Fork here… ·
+  Open New Session Here… · Show Transcript · Copy ▸ Session Id / Folder Path, filled at open from the registry, else the
   history's row (`_SidePanelHistoryFactsOf`).
 
 The tag ribbons and the note glyph work on a closed card as on an open one; ⌖ never targets one (a tab's session is open).
@@ -4684,8 +4690,8 @@ below).
   comment).
   Open New Session Here / Fork session next to the card's tab (§2k): `AgentManagerContent.{h,Tree.cpp}` (`SessionMenuHost`
   with `openNewSessionHere` / `forkSession`, used by the Open New … Here and Fork session items of `_PopulateSessionMenu`),
-  `TerminalPage.AgentSidePanel.cpp` (`_SidePanelLaunchNextToTab`, `_SidePanelLaunchNextToTabHere`,
-  `_SidePanelOpenNewOrFork`; both card menus' hosts), `TerminalPage.AgentMessaging.cpp` (`_RemoteSessionAction`'s two
+  `TerminalPage.AgentSidePanel.cpp` (`_SidePanelLaunchNextToTab`, `_SidePanelLaunchNextToTabHere`; both card menus' hosts),
+  `TerminalPage.AgentLaunchDialogs.cpp` (where a launch goes), `TerminalPage.AgentMessaging.cpp` (`_RemoteSessionAction`'s two
   words), `TerminalPage.h` (the declarations, `kSidePanelNewSessionNextAction` / `kSidePanelForkNextAction`),
   `TerminalPage.AgentEngine.cpp` (the spawn handler's comment), `e2e/suites/test_side_panel.py` (SP-12).
   The filters (§2l): `AgentMaster/SidePanelFilters.h` (the facets, the six states and four windows, the edits, the matcher,

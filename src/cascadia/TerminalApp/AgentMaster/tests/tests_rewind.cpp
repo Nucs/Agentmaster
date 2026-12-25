@@ -2230,6 +2230,42 @@ namespace
         const auto na = ForkInterruptQuestionBody(L"x", false, true, L"p", AutoContinueAtRestart::On, L"", L"/login");
         CHECK(na.find(L"What you ran after the interrupt (/login) stays out of the fork; the source keeps it.") != std::wstring::npos && na.find(L"What you ran") < na.find(L"Fork interrupted:"),
               "asides texts: the user-interrupt fork question names them inside the uninterrupted answer");
+
+        // A FIRST MESSAGE typed in the fork dialog (AI_TITLES.md §14, 2026-12-25): each answer says when it is sent, and a
+        // question without one reads as it always did.
+        const auto fm = ForkTurnQuestionBody(L"Build", false, L"Bash", true, {}, true);
+        CHECK(fm.find(L"presses Esc the moment the fork starts running, then sends your message.") != std::wstring::npos && fm.find(L"on its own, beside the original, then gets your message.") != std::wstring::npos &&
+                  fm.find(L"waits for you") == std::wstring::npos,
+              "message texts: a turn in flight - both answers send the message after it");
+        CHECK(ForkTurnQuestionBody(L"Build", false, L"Bash", true, {}, false) == f && ForkTurnQuestionBody(L"", true, L"", false, {}, true).find(L"runs the turn on its own, then gets your message.") != std::wstring::npos,
+              "message texts: no message, today's words; a turn left on disk");
+        const auto lm = ApiErrorTurnQuestionBody(true, L"x", L"e", false, AutoContinueAtRestart::On, L"", {}, true);
+        CHECK(lm.find(L"It gets your message when that turn is done.") != std::wstring::npos && lm.find(L"a regular interrupt in place of the error, then sends your message.") != std::wstring::npos && lm.find(L"waits for you") == std::wstring::npos,
+              "message texts: an API error");
+        const auto mm = ApiErrorTurnQuestionBody(true, L"x", L"e", false, AutoContinueAtRestart::OffInSettings, L"C:\\cfg\\settings.json", {}, true);
+        CHECK(mm.find(L"so nothing continues by itself: your message continues the turn.") != std::wstring::npos && mm.find(L"takes the error back for the fork too, then sends your message.") != std::wstring::npos &&
+                  mm.find(L"your next message there") == std::wstring::npos,
+              "message texts: an API error with the switch off in settings");
+        CHECK(ApiErrorTurnQuestionBody(false, L"open bugs", L"API Error: Server error mid-response.", false, AutoContinueAtRestart::On, L"", {}, true) == k,
+              "message texts: a restart's question has no message box and never speaks of one");
+        const auto nm = ForkInterruptQuestionBody(L"Parser work", false, true, L"refactor the parser", AutoContinueAtRestart::On, L"", {}, true);
+        CHECK(nm.find(L"It gets your message when that turn is done.") != std::wstring::npos && nm.find(L"Fork interrupted: the fork starts interrupted like its source, and gets your message at once.") != std::wstring::npos,
+              "message texts: the user's own interrupt - a plain fork gets it at once");
+        CHECK(ForkInterruptQuestionBody(L"x", false, false, L"", AutoContinueAtRestart::OffInSettings, L"", {}, true).find(L"your message continues the turn.") != std::wstring::npos,
+              "message texts: the user's own interrupt with the switch off in settings");
+
+        // WHETHER IT WAITS for a turn the fork goes on with (ForkMessageWaitsForTurn), per situation and answer.
+        const auto on = AutoContinueAtRestart::On;
+        const auto off = AutoContinueAtRestart::OffInSettings;
+        CHECK(!ForkMessageWaitsForTurn(false, false, on, ForkTurnChoice::Uninterrupted), "message wait: no question, nothing goes on - it is sent with the launch");
+        CHECK(ForkMessageWaitsForTurn(true, false, on, ForkTurnChoice::Interrupted) && ForkMessageWaitsForTurn(true, false, on, ForkTurnChoice::Uninterrupted),
+              "message wait: a turn in flight - for the Esc, or for the turn's end");
+        CHECK(ForkMessageWaitsForTurn(true, false, on, ForkTurnChoice::TakeBackAndInterrupt) && ForkMessageWaitsForTurn(true, false, on, ForkTurnChoice::TakeBackAndContinue), "message wait: an API error, both answers");
+        CHECK(!ForkMessageWaitsForTurn(true, true, on, ForkTurnChoice::Uninterrupted) && ForkMessageWaitsForTurn(true, true, on, ForkTurnChoice::TakeBackAndContinue),
+              "message wait: the user's own interrupt - a plain fork takes it at once, a continued turn comes first");
+        CHECK(!ForkMessageWaitsForTurn(true, false, off, ForkTurnChoice::TakeBackAndContinue) && !ForkMessageWaitsForTurn(true, true, off, ForkTurnChoice::TakeBackAndContinue) &&
+                  ForkMessageWaitsForTurn(true, false, off, ForkTurnChoice::Interrupted),
+              "message wait: with the switch off nothing starts by itself, so nothing is waited for - except the stop watch, which is armed whatever happens");
     }
 }
 

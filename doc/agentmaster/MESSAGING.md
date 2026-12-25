@@ -138,7 +138,7 @@ configurable, backfill, the activity draft → P4 the Search agent and revive �
 | Send a prompt safely | `SessionRegistry::SubmitPrompt` — the one send seam: delivery gate, draft swap, verified placement, Enter-retry, lost-send verdict, invisible-character sanitize | DELIVERY.md, PENDING_INPUT.md §9 |
 | Queue and run | The Prompt Queue + `Scheduler::DecideAdvance` (dormant gate, settle hold, question guard with `kAnswersQuestionOk`, global pause, interrupt hold) | DELIVERY.md §14–§17 |
 | Read the box or a menu | `ControlCore::ReadPendingInputDraft`, `IsMenuOptionCaret`, `pendingBoxState`, the remembered draft `pendingInput` | PENDING_INPUT.md |
-| The tab's right-click actions | The tab menu (Rename, Change tab color, Copy ▸, Mark Unread, Move to Waiting-for-you / Idle, Favorite, Tags, Activate, Fork session ▸, New Session Here ▸, Restart session, Deactivate ▸, Close ▸, …) and the per-window sinks that reach the hosting window | `Tab.cpp`, `Engine.h` |
+| The tab's right-click actions | The tab menu (Rename, Change tab color, Copy ▸, Mark Unread, Move to Waiting-for-you / Idle, Favorite, Tags, Activate, Fork session…, New Session Here…, Restart session, Deactivate ▸, Close ▸, …) and the per-window sinks that reach the hosting window | `Tab.cpp`, `Engine.h` |
 | Search every session | `SessionSearchAgent` on the agent harness (the Sessions page's AI search; thinking levels low → max — no off since 2026-11-01: it fails every request on Claude Code 2.1.310) and, when On, the session database's tools | SESSIONS.md §9, SDK_HARNESS.md, SESSIONS_DB.md |
 | Resume, fork, start | `_RestoreArchivedSession`, `_ResumeSessionFromDisk`, `_ForkSessionFromDisk`, `_ForkManagedSessionById`, the launch seam | `TerminalPage.AgentSessions.cpp` |
 | Durable per-session flags | `SessionStore` (the `favorite`, `tags` keys) | `SessionStore.h` |
@@ -771,8 +771,8 @@ The right-click menu of a tab, as commands in its topic — the non-destructive 
 | Favorite / Unfavorite | `/favorite`, `/unfavorite` | |
 | Tags | `/tags`, `/tag <name>`, `/untag <name>` | |
 | Activate Tab | `/activate` | starts a dormant tab's claude in place, without focus |
-| Fork session ▸ (models, presets) | `/forksession [model \| @preset]` | a new tab + a new topic, held in Waiting for you |
-| New Session Here ▸ (models, presets) | `/newsession [model \| @preset]` | the same folder; a new tab + topic |
+| Fork session… (its dialog's models, presets) | `/forksession [model \| @preset]` | a new tab + a new topic, held in Waiting for you |
+| New Session Here… (its dialog's models, presets) | `/newsession [model \| @preset]` | the same folder; a new tab + topic |
 | Restart session | `/restartsession` | a confirmation while Running (the turn is cut) |
 | Deactivate ▸ Deactivate Tab | `/deactivate` | parks the tab (its claude ends, the conversation resumes on the next message); a confirmation while Running |
 | Deactivate ▸ other scopes, Close ▸ (all), Move ▸, Split tab, Close pane, Export text, Find, Open In Explorer | — | destructive, other tabs, layout, or the PC's screen only |
@@ -3861,7 +3861,7 @@ with `/add-dir`'s own three answers chosen here.
 #### 21.25.3 The model: the right-click menu's list, or a typed id
 
 - The choices are `LaunchMenuEntries(launchModels)` — the configured launch models, then every visible preset as `@id`, the
-  list of the PC's "Fork session ▸" / "Open New Session Here ▸" — plus the model last committed in a "Specify a model" prompt
+  list of the PC's launch dialogs (Fork session…, Open New Session Here…) — plus the model last committed in a "Specify a model" prompt
   (`LoadLastSpecifiedModel`, the PC prompt's pre-fill) first when the menu lacks it. The presets live in app-only code, so the
   app layer hands the service a source (`MessagingService::SetLaunchMenuSource`, set with the Search factory in
   `TerminalPage::_InitAgentmasterEngine`); the settings' `launchModels` and `model` reach the service with every `Apply`.

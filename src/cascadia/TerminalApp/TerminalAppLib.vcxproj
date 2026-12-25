@@ -181,6 +181,9 @@
          grid - the header line and the strip in its menu draw the same ones. -->
     <ClInclude Include="AgentSidePanelIcons.h" />
     <ClInclude Include="AgentLaunchBar.h" />
+    <!-- Agentmaster (AI_TITLES.md section 14): the rows the new-session card and the fork dialog share - the first message, the title
+         with its suggestions and its refresh button, the MODEL and PRESET pills. -->
+    <ClInclude Include="AgentLaunchRows.h" />
     <ClInclude Include="AgentClipboard.h" />
     <ClInclude Include="AgentCopyActions.h" />
     <ClInclude Include="AgentLocalTooltip.h" />
@@ -288,6 +291,12 @@
          the job queue and worker, the hidden claude call, the guarded rename). -->
     <ClInclude Include="AgentMaster\AiSessionTitle.h" />
     <ClInclude Include="AgentMaster\SessionTitler.h" />
+    <!-- Agentmaster (AI_TITLES.md section 14): THE LAUNCH DIALOGS' titles - what three titles are suggested from, the prompts, the
+         answer's reading, what the title box and its pills show and what a launch does with the title (TitleSuggest.h) - and what a
+         dialog gives the session it starts: the title, the first message and when that message goes (SessionOpening.h). Both
+         header-only and pure (tests_title_suggest.cpp). -->
+    <ClInclude Include="AgentMaster\TitleSuggest.h" />
+    <ClInclude Include="AgentMaster\SessionOpening.h" />
     <!-- Agentmaster (MESSAGING.md section 21.43): where a voice note goes - a session's topic, a new thread's wizard, a binding
          topic's bind, or a refusal - and why one cannot be read (MessagingVoice.h, header-only and pure). -->
     <ClInclude Include="AgentMaster\MessagingVoice.h" />
@@ -541,6 +550,13 @@
       <DependentUpon>TerminalPage.xaml</DependentUpon>
       <SubType>Code</SubType>
     </ClCompile>
+    <!-- Agentmaster (AI_TITLES.md section 14): THE LAUNCH DIALOGS' page half - where a dialog's launch opens its tab (another
+         window's strip included), what is left to do once its session exists (the first message, the late titles), and the fork
+         dialog itself. The new-session card is TerminalPage.AgentSidePanel.cpp's. -->
+    <ClCompile Include="TerminalPage.AgentLaunchDialogs.cpp">
+      <DependentUpon>TerminalPage.xaml</DependentUpon>
+      <SubType>Code</SubType>
+    </ClCompile>
     <!-- Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the auto-hiding tab row's page half (the setting's one writer,
          the hold while the Agent Manager page shows, the peeks) and the strip's ▾ menu button. -->
     <ClCompile Include="TerminalPage.AgentTabRow.cpp">
@@ -676,6 +692,8 @@
          Manager's launch row moved out of AgentManagerContent.Launch.cpp so the side panel's "+" launcher card runs the
          same code (SIDE_PANEL.md §2e). -->
     <ClCompile Include="AgentLaunchBar.cpp" />
+    <!-- Agentmaster (AI_TITLES.md section 14): the launch dialogs' shared rows (AgentLaunchRows.h). -->
+    <ClCompile Include="AgentLaunchRows.cpp" />
     <!-- The engine is plain C++ (no WinRT): opt out of the WinRT precompiled header. -->
     <ClCompile Include="AgentMaster\SessionRegistry.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>

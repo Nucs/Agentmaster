@@ -654,6 +654,17 @@ namespace Agentmaster
         return ParseGitHead(Utf8ToWide(ReadFileHead(gitDir + L"\\HEAD", 4096)));
     }
 
+    // Agentmaster (AI_TITLES.md §14): the end of the repository's HEAD reflog (see ProcessInspect.h).
+    std::wstring ReadGitHeadLogTail(const std::wstring& dir, size_t maxBytes)
+    {
+        const std::wstring gitDir = FindGitDirForPath(dir);
+        if (gitDir.empty() || maxBytes == 0)
+        {
+            return {};
+        }
+        return Utf8ToWide(ReadFileTail(gitDir + L"\\logs\\HEAD", maxBytes));
+    }
+
     // Agentmaster: every worktree of the repo containing `dir` (see ProcessInspect.h). The main
     // worktree (the repo root) first, then each linked worktree under <common>\worktrees\<id>,
     // alphabetized. Pure filesystem — mirrors ReadGitBranchForDir's reads.

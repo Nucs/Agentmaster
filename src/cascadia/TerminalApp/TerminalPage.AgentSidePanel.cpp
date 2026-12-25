@@ -90,7 +90,7 @@
 
 #include "AgentManagerContent.h" // CycleBoardSort / BuildSessionMenuFor / SelectSession (the Linked-Lenses delegation targets) + LaunchBoxText / SetLaunchBoxText / LaunchRecentDirs (the "+" launcher mirrors its box)
 #include "AgentLaunchBar.h" // the "+" launcher card's launch row — the Agent Manager's own launch bar, Claude only (SIDE_PANEL.md §2e)
-#include "AgentModelMenu.h" // AgentFillModelPickItems — the AI search's closed-result menu: Fork here ▸ / Open New Session Here ▸ (SIDE_PANEL.md §2h)
+#include "AgentLaunchRows.h" // AgentOpeningFields / AgentFillTargetPills — the card's MESSAGE and TITLE rows and its MODEL / PRESET pills, shared with the fork dialog (AI_TITLES.md §14)
 #include "AgentSessionToolTip.h" // the cards' rich session tooltip host ("Sum" off — the tab tooltip's lifecycle, shared)
 #include "AgentStatusGlyph.h" // every card's STATUS ICON — the tab's dot with its 3 dots, flash ring and spark crown (SIDE_PANEL.md §2g)
 #include "AgentLeatherCard.h" // the collapsed panel's LEATHER CARD: its body brushes, corners and face (SIDE_PANEL.md §2q); brings AgentMaster/SidePanelLeatherCard.h
@@ -106,7 +106,6 @@
 #include "AgentMaster/ClaudeSpawn.h" // AppendStateLog / LogNav / ShortId
 #include "AgentMaster/Engine.h" // BroadcastSettingsChanged — the ⌖ scroll-to-tab toggle reaches every OTHER open window live; CurrentUnreadSessionIds — which cards' status icons ring (SIDE_PANEL.md §2g)
 #include "AgentMaster/KeyedListDiff.h" // PlanKeyedListOps / ApplyKeyedListOp — the card list's fewest removes / inserts / moves (SIDE_PANEL.md §2c)
-#include "AgentMaster/LaunchPresetsOs.h" // PRESETS (HARNESSES.md): LaunchMenuEntries — the AI search's closed-result menu lists the models, then the visible presets (SIDE_PANEL.md §2h)
 #include "AgentMaster/VirtualListWindow.h" // PlanRealizedRows / RowsAroundRow / SpacersFor / MedianRowHeight — which rows of the card list have cards (SIDE_PANEL.md §2f)
 #include "AgentMaster/PointerCardPlacement.h" // PlacePointerCard — the "+" launcher card opens at the click, toward the window's center (SIDE_PANEL.md §2e)
 #include "AgentMaster/Persistence.h" // Load/SaveAppSettings + EffectiveWorkingDir / ResolveSessionColorHex + LoadDirColorIndex (one color snapshot per list update)
@@ -2068,10 +2067,13 @@ namespace
     // PRESET, the footer) and the width of the MODEL / PRESET captions' column — wide enough for "PRESET" at 10.5 px with
     // its letter spacing, so the pills of both rows start on one line.
     constexpr double kLauncherRowGapPx = 8.0;
-    constexpr double kLauncherLabelColumnPx = 58.0;
-    // A pill's margin on top of the wrap panel's own 4 / 3 DIP gaps: 6 DIPs between pills and lines in all.
-    constexpr double kLauncherPillGapRightPx = 2.0;
-    constexpr double kLauncherPillGapBottomPx = 3.0;
+    constexpr double kLauncherLabelColumnPx = kAgentLaunchLabelColumnPx; // the shared rows' own (AgentLaunchRows.h)
+    // Launch is at least this wide on the card, so its words can change between "Launch Claude" and "Launch & send" while the user
+    // types a message without the card changing its width.
+    constexpr double kLauncherLaunchMinWidthPx = 124.0;
+    // The room a card opened from a menu keeps free under itself for its folder list ("Browse…", a header and about five folders):
+    // such a card can open anywhere in the window, the "+" buttons' only near its top.
+    constexpr double kLauncherListRoomPx = 190.0;
 
     // The COM identity of `o` (its IUnknown pointer), or null for a null object: two references to one element compare
     // equal by it whatever interface they hold. Read once per element, so a walk that compares an ancestor chain with
@@ -8279,7 +8281,7 @@ namespace winrt::TerminalApp::implementation
                 if (showsClosed(*self, id))
                 {
                     // A CLOSED session (SIDE_PANEL.md §2r): the closed-session menu the AI view's closed results show (Resume here
-                    // · Fork here ▸ · Open New Session Here ▸ · Show Transcript · Copy ▸), its facts read from the history's result
+                    // · Fork here… · Open New Session Here… · Show Transcript · Copy ▸), its facts read from the history's result
                     // when it opens. A session the registry knows is selected first, so the summary shows the one the menu is about.
                     if (self->_sessionRegistry && self->_sessionRegistry->Contains(id))
                     {
@@ -8346,18 +8348,18 @@ namespace winrt::TerminalApp::implementation
                                 page->_SidePanelAppendFilterItems(m, id);
                             }
                         };
-                        // SIDE_PANEL.md §2k: "Open New Session Here" and "Fork session" open the new tab right next to THIS
-                        // card's tab, in the window that hosts it — not at the end of this window's strip.
-                        host.openNewSessionHere = [weakThis, id](winrt::hstring model) {
+                        // SIDE_PANEL.md §2k: "Open New Session Here…" and "Fork session…" open their dialog here, and the new
+                        // tab right next to THIS card's tab, in the window that hosts it — not at the end of this window's strip.
+                        host.openNewSessionHere = [weakThis, id]() {
                             if (const auto page = weakThis.get())
                             {
-                                page->_SidePanelLaunchNextToTab(id, /*fork*/ false, std::wstring{ model });
+                                page->_SidePanelLaunchNextToTab(id, /*fork*/ false);
                             }
                         };
-                        host.forkSession = [weakThis, id](winrt::hstring model) {
+                        host.forkSession = [weakThis, id]() {
                             if (const auto page = weakThis.get())
                             {
-                                page->_SidePanelLaunchNextToTab(id, /*fork*/ true, std::wstring{ model });
+                                page->_SidePanelLaunchNextToTab(id, /*fork*/ true);
                             }
                         };
                         // SIDE_PANEL.md §2o: "Rename" opens the floating rename card under THIS card. Without it the menu opened
@@ -8524,9 +8526,9 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
-    // "Open New Session Here" / "Fork session" next to the card's tab, in that tab's window (SIDE_PANEL.md §2k; see the
+    // "Open New Session Here…" / "Fork session…" next to the card's tab, in that tab's window (SIDE_PANEL.md §2k; see the
     // declaration in TerminalPage.h).
-    void TerminalPage::_SidePanelLaunchNextToTab(const std::wstring& sessionId, const bool fork, const std::wstring& model) noexcept
+    void TerminalPage::_SidePanelLaunchNextToTab(const std::wstring& sessionId, const bool fork) noexcept
     {
         try
         {
@@ -8534,125 +8536,82 @@ namespace winrt::TerminalApp::implementation
             {
                 return;
             }
-            const std::wstring what = std::wstring{ fork ? L"fork" : L"new-session" } + L" next to " + ::Agentmaster::ShortId(sessionId) + (model.empty() ? std::wstring{} : (L" model=" + model));
-            ::Agentmaster::LogNav(L"sidepanel " + what);
-            if (_SidePanelLaunchNextToTabHere(sessionId, fork, model, /*fromOtherWindow*/ false))
+            ::Agentmaster::LogNav(std::wstring{ fork ? L"sidepanel fork" : L"sidepanel new-session" } + L" next to " + ::Agentmaster::ShortId(sessionId));
+            // The slot, and the window that has it, are found when the user launches (_LaunchSlotFor): the dialog can stand open
+            // while the tab moves. fromManagerPage: behind the Agent Manager page when it is on screen then, in front over a tab.
+            LaunchPlace place;
+            place.besideSession = sessionId;
+            place.fromManagerPage = true;
+            place.origin = L"side-panel";
+            if (!fork)
             {
-                return; // this window hosts the card's tab: the new tab opened right after it, here
-            }
-            // Not hosted here. Does ANY window host a tab of it? A live MANAGED session always has one: a launch makes it, a Close
-            // archives the record (live = false), and a closing window archives its sessions — so it is another window's. A live
-            // ADOPTED session (external) has a tab only once a window bound it to that window's own ConPTY, which gave it a stdin
-            // injector; one that no window bound (a claude running outside Agentmaster) has none, and no window would answer.
-            const auto info = _sessionRegistry ? _sessionRegistry->GetWithoutQueue(sessionId) : std::nullopt;
-            const bool tabSomewhere = info && info->live && (!info->external || _sessionRegistry->HasInjector(sessionId));
-            if (tabSomewhere)
-            {
-                // Hand it to the window that hosts the tab: every window gets it on its own UI thread and only the host acts
-                // (_RemoteSessionAction -> _SidePanelLaunchNextToTabHere). Fire-and-forget, like the session menu's Deactivate ▸ /
-                // Close ▸: a tab that left every window meanwhile (closed, or in the middle of a tear-out) opens nothing.
-                ::Agentmaster::LogNav(L"sidepanel " + what + L" -> handed to the window that hosts its tab");
-                ::Agentmaster::RequestSessionActionInWindows(sessionId, fork ? kSidePanelForkNextAction : kSidePanelNewSessionNextAction, model, {});
+                _OpenNewSessionHere(sessionId, std::move(place)); // never throws; a Codex card starts a Codex session at once
                 return;
             }
-            // No tab anywhere to sit next to: the menu's old behavior — THIS window, at the end of the strip.
-            ::Agentmaster::LogNav(L"sidepanel " + what + L" -> no window hosts a tab of it: opened in this window, at the end of the strip");
-            _SidePanelOpenNewOrFork(sessionId, fork, model, static_cast<uint32_t>(-1));
+            // The content's own fork (its _forkManagedSessionHandler: kind-aware, Claude --fork-session / `codex fork`), with the
+            // place: the fork dialog, which also asks about a turn the source is in the middle of (HOOKS.md "Interrupted turns").
+            ForkLaunchRequest request;
+            request.sourceId = sessionId;
+            request.managed = true;
+            request.place = std::move(place);
+            _ForkAskingAboutRunningTurn(std::move(request));
         }
         catch (...)
         {
-            // Rule #18. Recovery: nothing opened (or what opened before the throw stays); the user can pick the item again.
+            // Rule #18. Recovery: nothing opened; the user can pick the item again.
             ::Agentmaster::AgentLogCaughtException(L"_SidePanelLaunchNextToTab");
         }
     }
 
-    bool TerminalPage::_SidePanelLaunchNextToTabHere(const std::wstring& sessionId, const bool fork, const std::wstring& model, const bool fromOtherWindow)
+    bool TerminalPage::_SidePanelLaunchNextToTabHere(const std::wstring& sessionId, const bool fork, const std::wstring& answer)
     {
         const auto it = _claudeTabs.find(sessionId);
-        const auto tab = (it != _claudeTabs.end()) ? it->second.get() : nullptr;
-        if (!tab)
+        if (it == _claudeTabs.end() || !it->second.get())
         {
-            return false; // not hosted here (another window's tab, or no tab anywhere): the caller hands it on, a sink just misses
+            return false; // not hosted here (another window's tab, or no tab anywhere): every window gets the request, one acts
         }
         const std::wstring what = std::wstring{ fork ? L"fork" : L"new-session" } + L" next to " + ::Agentmaster::ShortId(sessionId);
-        // The slot is read NOW, from the strip as it is (it may have changed since the menu opened): right after the tab.
-        uint32_t index = 0;
-        if (!_tabs.IndexOf(tab, index))
+        const auto launch = ::Agentmaster::DecodeDialogLaunch(answer);
+        if (!launch)
         {
-            // Mapped, but not in this window's strip this very moment (being torn out or moved): there is no "next to it" here,
-            // and the window it is moving to does not know it yet.
-            ::Agentmaster::AppendStateLog(L"hooks.log", L"[sidepanel] " + what + L": its tab is not in this window's strip right now (nothing opened)\n");
+            // Never seen: both ends are this build. Half an answer must not start a session without the user's message.
+            ::Agentmaster::AppendStateLog(L"hooks.log", L"[sidepanel] " + what + L": the answer handed over did not read back (nothing opened)\n");
             return true;
         }
-        if (fromOtherWindow)
+        ::Agentmaster::LogNav(L"sidepanel-remote " + what + L" (answered in another window)");
+        // The new tab shows in THIS window, which can sit behind the one the user clicked in: bring it to the front first, with the
+        // restore / foreground / SwitchToThisWindow recipe of the session menu's cross-window Close (_RunSessionMenuScopeHere). The
+        // process owns the foreground (the click happened in its other window), so SetForegroundWindow may hand it over.
+        if (_hostingHwnd)
         {
-            ::Agentmaster::LogNav(L"sidepanel-remote " + what + L" (asked from another window's side panel card)");
-            // The new tab — and a fork's interrupted-turn question, when one is asked — shows in THIS window, which can sit behind
-            // the one the user clicked in: bring it to the front first, with the restore / foreground / SwitchToThisWindow recipe
-            // of the session menu's cross-window Close (_RunSessionMenuScopeHere). The process owns the foreground (the click
-            // happened in its other window), so SetForegroundWindow may hand it over.
-            if (_hostingHwnd)
+            const HWND hwnd = *_hostingHwnd;
+            if (::IsIconic(hwnd))
             {
-                const HWND hwnd = *_hostingHwnd;
-                if (::IsIconic(hwnd))
-                {
-                    ::ShowWindow(hwnd, SW_RESTORE);
-                }
-                ::SetForegroundWindow(hwnd);
-                if (::GetForegroundWindow() != hwnd)
-                {
-                    ::SwitchToThisWindow(hwnd, TRUE); // belt-and-braces when the shell denies the hand-off
-                }
+                ::ShowWindow(hwnd, SW_RESTORE);
+            }
+            ::SetForegroundWindow(hwnd);
+            if (::GetForegroundWindow() != hwnd)
+            {
+                ::SwitchToThisWindow(hwnd, TRUE); // belt-and-braces when the shell denies the hand-off
             }
         }
-        _SidePanelOpenNewOrFork(sessionId, fork, model, index + 1);
-        return true;
-    }
-
-    void TerminalPage::_SidePanelOpenNewOrFork(const std::wstring& sessionId, const bool fork, const std::wstring& model, const uint32_t insertPosition)
-    {
+        LaunchPlace place;
+        place.besideSession = sessionId; // hosted here (checked above), so the slot is this window's
+        place.fromManagerPage = true;
+        place.origin = L"side-panel-remote";
         if (fork)
         {
-            // The content's own fork (its _forkManagedSessionHandler: kind-aware, Claude --fork-session / `codex fork`), with the
-            // slot: the interrupted-turn question first when the source is in the middle of a turn (HOOKS.md "Interrupted
-            // turns"), then the fork through _LaunchFromManagerPage (fromManagerPage — decided when the fork RUNS, after the
-            // question: behind the page while it is on screen, in front over a tab). The slot is the one read now, as the WT tab
-            // menu's own fork does.
             ForkLaunchRequest request;
             request.sourceId = sessionId;
             request.managed = true;
-            request.model = model;
-            request.insertPosition = insertPosition;
-            request.origin = L"side-panel";
-            request.fromManagerPage = true;
-            _ForkAskingAboutRunningTurn(std::move(request));
-            return;
+            request.model = launch->model;
+            request.place = std::move(place);
+            request.opening = launch->opening;
+            _LaunchForkRequest(request, ::Agentmaster::ForkTurnChoiceForLaunch(static_cast<::Agentmaster::ForkTurnChoice>(launch->forkTurn)));
+            return true;
         }
-        // "Open New Session Here": the card session's EFFECTIVE working directory — the folder the menu's "Here" names (the
-        // content's _WorkDirOf) — and its kind, read now. An empty directory goes through as it did (the launch seam falls back to
-        // its default folder), so a record without one behaves as before.
-        std::wstring dir;
-        bool codex = false;
-        if (_sessionRegistry)
-        {
-            if (const auto s = _sessionRegistry->GetWithoutQueue(sessionId))
-            {
-                dir = ::Agentmaster::EffectiveWorkingDir(_appSettings.tabColorMode, *s);
-                codex = (s->kind == ::Agentmaster::AgentKind::Codex);
-            }
-        }
-        if (codex)
-        {
-            // A Codex card spawns codex, which takes no --model (the Codex item sends ""), as the content's Codex launch does.
-            _LaunchFromManagerPage(L"side panel new codex session", [&]() {
-                _SpawnCodexSession(winrt::hstring{ dir }, winrt::hstring{}, insertPosition);
-                return std::wstring{}; // the seam returns no id: the launch records it (_NoteLaunchedSessionTab)
-            });
-            return;
-        }
-        _LaunchFromManagerPage(L"side panel new session", [&]() {
-            return _SpawnClaudeSession(winrt::hstring{ dir }, winrt::hstring{}, insertPosition, winrt::hstring{ model });
-        });
+        _LaunchNewSessionAt(place, *launch);
+        return true;
     }
 
     // ===== the RENAME CARD (SIDE_PANEL.md §2o) ======================================================================================
@@ -10923,8 +10882,8 @@ namespace winrt::TerminalApp::implementation
         // The "+" launcher card (SIDE_PANEL.md §2e) stays open across a settings broadcast — the user may be typing in
         // it while another window saves — unless the broadcast MOVED the dock: its "+" button then sits on the other
         // side of the window, away from the card it opened.
-        // A card the TAB STRIP's "+" opened is not the side panel's: a dock move leaves its "+" where it was.
-        if (_SidePanelLaunchCardOpen() && !_launcherFromTabStrip && _sidePanelLaunchCardDockLeft != _appSettings.sidePanelOnLeft)
+        // A card the TAB STRIP's "+" or a menu opened is not the side panel's: a dock move leaves its place where it was.
+        if (_SidePanelLaunchCardOpen() && !_launcherFromTabStrip && !_launcherFromMenu && _sidePanelLaunchCardDockLeft != _appSettings.sidePanelOnLeft)
         {
             _SidePanelCloseLaunchCard(L"dock moved by a settings change");
         }
@@ -11010,15 +10969,15 @@ namespace winrt::TerminalApp::implementation
         _sidePanelLaunchAnchorFromPress = false;
         if (_SidePanelLaunchCardOpen())
         {
-            if (!_launcherFromTabStrip)
+            if (!_launcherFromTabStrip && !_launcherFromMenu)
             {
                 // The "+" press itself is exempt from the outside-press close (_SidePanelLaunchPressIsInside), so a click on
                 // "+" with the card open lands here: a toggle, like a second click on any button that opened a pane.
                 _SidePanelCloseLaunchCard(L"+ again");
                 return;
             }
-            // The card is open under the TAB STRIP's "+" (a click from UI Automation, which has no press to close it first):
-            // move it here — close it there, open it at this "+".
+            // The card is open under the TAB STRIP's "+", or where a menu's "Open New Session Here…" was clicked (a click from UI
+            // Automation, which has no press to close it first): move it here — close it there, open it at this "+".
             _SidePanelCloseLaunchCard(L"reopened at the side panel's +");
         }
         _SidePanelOpenLaunchCard(fromPress);
@@ -11081,9 +11040,18 @@ namespace winrt::TerminalApp::implementation
             host.popupHost = root;
             host.popupRowSpan = 3;
             host.dialogAnchor = card; // a "Couldn't create folder" dialog takes the forced-Dark card's island and theme
-            // The folder list hangs under the whole CARD, not right under the box: the MODEL / PRESET pills and the footer sit
-            // below the box, and the list — open with the card — must leave them visible and clickable.
+            // The folder list hangs under the whole CARD, on its left edge and as wide as it is, not right under the box: the rows
+            // and the footer sit below the box, and the list — open with the card — must leave them visible and clickable.
             host.pickerAnchorBelow = card;
+            // It stays open while the user types a message or a title: it covers neither, and a folder can still be picked in it.
+            host.keepPickerOpen = [weakThis]() -> bool {
+                const auto self = weakThis.get();
+                if (!self || !self->_SidePanelLaunchCardOpen() || !self->_sidePanelLaunchCard)
+                {
+                    return false; // the card closed (its own close shut the list already)
+                }
+                return AgentIsUnderElement(AgentFocusedElement(self->Root().XamlRoot()), self->_sidePanelLaunchCard);
+            };
             host.dispatcher = winrt::Windows::System::DispatcherQueue::GetForCurrentThread();
             // Read at call time, like the Manager's host: a cog Save or a settings broadcast replaces _appSettings.
             host.registry = [weakThis]() -> std::shared_ptr<::Agentmaster::SessionRegistry> {
@@ -11115,15 +11083,21 @@ namespace winrt::TerminalApp::implementation
             // MGR-K1 (2026-10-23): over the Agent Manager page, a launch from the card is a PAGE launch
             // (_LaunchFromManagerPage): the page stays, the new session starts behind it and is selected there, as when it is
             // launched from the page's own row. Over a tab, the new tab opens in front as before.
+            // Since 2026-12-25 the card can also have been opened by a menu's "Open New Session Here…": where the tab goes is the
+            // open's (_launcherPlace), for the three kinds alike (_LaunchNewSessionAt).
             host.spawnClaude = [weakThis](const std::wstring& dir, const std::wstring& target) {
                 if (const auto self = weakThis.get())
                 {
+                    ::Agentmaster::DialogLaunch launch;
+                    launch.model = target; // "" (Default), a model id or "@<presetId>": the lit pill
+                    launch.dir = dir;
+                    if (self->_launcherFields)
+                    {
+                        launch.opening = self->_launcherFields->Take(); // the title and the message, BEFORE the close drops them
+                    }
+                    const LaunchPlace place = self->_launcherPlace;
                     self->_SidePanelCloseLaunchCard(L"launch");
-                    // An empty title lets the page derive one from the dir; `target` is "" (Default), a model id or
-                    // "@<presetId>" from the Launch hover menu.
-                    self->_LaunchFromManagerPage(L"plus-card", [&]() {
-                        return self->_SpawnClaudeSession(winrt::hstring{ dir }, winrt::hstring{}, static_cast<uint32_t>(-1), winrt::hstring{ target });
-                    });
+                    self->_LaunchNewSessionAt(place, launch);
                 }
             };
             host.resumeSession = [weakThis](const std::wstring& id, const std::wstring& dir, const std::wstring& title) {
@@ -11145,13 +11119,16 @@ namespace winrt::TerminalApp::implementation
                 if (const auto self = weakThis.get())
                 {
                     self->_SidePanelCloseLaunchCard(L"fork");
-                    // HOOKS.md "Interrupted turns": asked first when the session is in the middle of a turn.
+                    // The fork dialog, which also asks about a turn the session is in the middle of (HOOKS.md "Interrupted turns").
                     ForkLaunchRequest request;
                     request.sourceId = id;
                     request.dir = dir;
                     request.title = title;
-                    request.origin = L"side-panel-launcher";
-                    request.fromManagerPage = true; // MGR-K1: over the page, the fork stays behind it (decided when it runs)
+                    // Not _launcherPlace: the session was typed into the box, so its fork belongs beside no tab the card was
+                    // opened from — the end of this window's strip, as the Agent Manager's launch row does it.
+                    request.place.background = self->_launcherPlace.background;
+                    request.place.origin = L"side-panel-launcher";
+                    request.place.fromManagerPage = true; // MGR-K1: over the page, the fork stays behind it (decided when it runs)
                     self->_ForkAskingAboutRunningTurn(std::move(request));
                 }
             };
@@ -11167,11 +11144,12 @@ namespace winrt::TerminalApp::implementation
             host.spawnCodex = [weakThis](const std::wstring& dir) {
                 if (const auto self = weakThis.get())
                 {
+                    ::Agentmaster::DialogLaunch launch;
+                    launch.kind = ::Agentmaster::FormatLaunchKindToken({ ::Agentmaster::LaunchKind::Codex, {} });
+                    launch.dir = dir;
+                    const LaunchPlace place = self->_launcherPlace;
                     self->_SidePanelCloseLaunchCard(L"launch");
-                    self->_LaunchFromManagerPage(L"plus-card codex", [&]() {
-                        self->_SpawnCodexSession(winrt::hstring{ dir }, winrt::hstring{});
-                        return std::wstring{}; // a Codex seam returns no id: _LaunchCodexSession records the tab itself
-                    });
+                    self->_LaunchNewSessionAt(place, launch);
                 }
             };
             // THE SHELLS (the kind chip's profiles): Windows Terminal's new-tab menu, read at each menu open, and its icons.
@@ -11194,8 +11172,13 @@ namespace winrt::TerminalApp::implementation
                 {
                     // Close first (the card must not sit over the new tab), then a plain new tab with that profile: over the
                     // Agent Manager page the shell shows (no card on the page to select it by).
+                    ::Agentmaster::DialogLaunch launch;
+                    launch.kind = ::Agentmaster::FormatLaunchKindToken({ ::Agentmaster::LaunchKind::Shell, profileGuid });
+                    launch.dir = dir;
+                    launch.shellName = profileName;
+                    const LaunchPlace place = self->_launcherPlace;
                     self->_SidePanelCloseLaunchCard(L"launch");
-                    self->_LauncherSpawnShell(dir, profileGuid, profileName, L"launcher card"); // never throws
+                    self->_LaunchNewSessionAt(place, launch);
                 }
             };
             // A USER's pick on the kind chip: remember it for the next open (any window), and show / hide the MODEL / PRESET
@@ -11246,6 +11229,11 @@ namespace winrt::TerminalApp::implementation
                 {
                     return;
                 }
+                // The folder names the session until the user or the AI does: the TITLE box shows that name dim.
+                if (self->_launcherFields)
+                {
+                    self->_launcherFields->SetAutomaticTitle(self->_LauncherAutomaticTitle());
+                }
                 // Live: the Manager's box reads the same text while you type here. Its own TextChanged re-validates it
                 // and stays quiet otherwise (no textEdited on the Manager's host, so the mirror can never echo back).
                 if (const auto ipc = self->_agentManagerContent.get())
@@ -11267,33 +11255,56 @@ namespace winrt::TerminalApp::implementation
             row.Children().Append(bar->CwdColumn());
             row.Children().Append(bar->LaunchButton());
             row.Children().Append(bar->ForkButton());
+            bar->LaunchButton().MinWidth(kLauncherLaunchMinWidthPx);
             AgentSetAutomationId(bar->AgentElement(), L"am.launcher.kind");
 
+            // THE MESSAGE AND THE TITLE (AI_TITLES.md §14; the user's pick of 2026-12-25, "Message + title": "Make message 2nd row
+            // and 'optional' in placeholder gray when empty"): right under the launch row, shared with the fork dialog.
+            AgentOpeningFieldsHost fieldsHost;
+            fieldsHost.idStem = L"am.launcher";
+            fieldsHost.dispatcher = winrt::Windows::System::DispatcherQueue::GetForCurrentThread();
+            fieldsHost.facts = [weakThis]() -> ::Agentmaster::TitleSuggestRequest {
+                ::Agentmaster::TitleSuggestRequest facts;
+                if (const auto self = weakThis.get(); self && self->_sidePanelLaunchBar)
+                {
+                    facts.folder = NormPath(self->_sidePanelLaunchBar->BoxText());
+                    facts.automaticTitle = self->_LauncherAutomaticTitle();
+                    facts.previousId = self->_launcherPreviousId;
+                }
+                return facts;
+            };
+            fieldsHost.autoTitles = [weakThis]() -> bool {
+                const auto self = weakThis.get();
+                return self && self->_appSettings.aiTitleOtherSessions; // read at call time: a cog Save applies to the open card
+            };
+            fieldsHost.messageChanged = [weakThis]() {
+                if (const auto self = weakThis.get(); self && self->_sidePanelLaunchBar && self->_launcherFields)
+                {
+                    self->_sidePanelLaunchBar->SetLaunchSends(self->_launcherFields->HasMessage()); // "Launch & send"
+                }
+            };
+            fieldsHost.resized = [weakThis]() {
+                if (const auto self = weakThis.get())
+                {
+                    self->_SidePanelQueueLaunchCardPlacement(); // the card grew or shrank: its corner and the folder list follow
+                }
+            };
+            auto fields = AgentOpeningFields::Create(std::move(fieldsHost));
+
             // THE PANEL (the user's pick of 2026-11-14, "One + panel, no ▾"): the row on top, then — for a new Claude session
-            // only — the MODEL and PRESET rows of pills, every choice one click and visible, and the footer line. The rows'
-            // widths are pinned to the row's by _SidePanelFitLaunchBox (a wrap panel inside a Popup is measured with no width
-            // limit and would put every pill on one line).
+            // only — MESSAGE, TITLE and the MODEL and PRESET rows of pills, every choice one click and visible, and the footer
+            // line. The rows' widths are pinned to the row's by _SidePanelFitLaunchBox (a wrap panel inside a Popup is measured
+            // with no width limit and would put every pill on one line).
             StackPanel panel{};
             panel.Orientation(Orientation::Vertical);
             panel.Spacing(kLauncherRowGapPx);
             panel.Children().Append(row);
+            panel.Children().Append(fields->MessageRow());
+            panel.Children().Append(fields->TitleRow());
             const auto makePillRow = [](const wchar_t* label, Panel& pills, const wchar_t* automationId) {
-                Grid line{};
-                ColumnDefinition labelColumn{};
-                labelColumn.Width(GridLengthHelper::FromPixels(kLauncherLabelColumnPx));
-                line.ColumnDefinitions().Append(labelColumn);
-                line.ColumnDefinitions().Append(ColumnDefinition{});
-                auto caption = Text(label, 10.5, false, 0.6);
-                caption.VerticalAlignment(VerticalAlignment::Top);
-                caption.Margin(ThicknessHelper::FromLengths(2, 5, 0, 0)); // level with the first pill line's text
-                caption.CharacterSpacing(60);
-                line.Children().Append(caption);
-                pills = winrt::make<AgentSidePanelWrapPanel>();
+                pills = AgentMakeWrapPanel();
                 pills.HorizontalAlignment(HorizontalAlignment::Left);
-                Grid::SetColumn(pills, 1);
-                line.Children().Append(pills);
-                AgentSetAutomationId(line, automationId);
-                return line;
+                return AgentMakeLaunchRow(label, 5, pills, automationId); // 5: level with the first pill line's text
             };
             _launcherModelRow = makePillRow(L"MODEL", _launcherModelPills, L"am.launcher.models");
             _launcherPresetRow = makePillRow(L"PRESET", _launcherPresetPills, L"am.launcher.presets");
@@ -11438,12 +11449,15 @@ namespace winrt::TerminalApp::implementation
             // that claude's unsent draft, the ESC would interrupt its running turn. By the key-up the character has gone
             // to the card's own focused element, which ignores it. PreviewKeyDown TUNNELS, so it runs before the box and
             // the buttons, and marking the key handled there keeps them from acting on it:
-            //   - Escape with the drop-down CLOSED closes the card. With the drop-down open the box takes its own
-            //     Escape (it closes the list, as on the Agent Manager page) and the card stays.
+            //   - Escape with the drop-down CLOSED closes the card (and throws away what was typed in it: a click elsewhere keeps
+            //     it for the next open). With the drop-down open the box takes its own Escape (it closes the list, as on the
+            //     Agent Manager page) and the card stays; from the card's other boxes this handler closes the list the same way.
             //   - Enter on the focused Launch / Fork button runs what its click runs. Enter in the BOX LAUNCHES too since the
             //     launcher panel (the user's pick of 2026-11-14, "One + panel": "Enter launches with what is lit"), so
             //     "+, Enter" starts the lit kind in the focused tab's folder; while Launch is disabled (a red box) the box keeps
             //     its own commit (close the drop-down, normalize the path — the Agent Manager page's Enter).
+            //   - Enter in the MESSAGE or TITLE box launches as well (2026-12-25); Shift+Enter there starts a new line. With Launch
+            //     disabled it does nothing: a line break the user did not mean would end up in the message.
             //   - Never for a Ctrl / Alt chord (Alt+Enter is Terminal's full-screen toggle).
             card.PreviewKeyDown([weakThis](const IInspectable&, const KeyRoutedEventArgs& e) {
                 const auto self = weakThis.get();
@@ -11475,9 +11489,27 @@ namespace winrt::TerminalApp::implementation
                     {
                         if (bar->PathPickerOpen())
                         {
+                            if (self->_launcherFields && self->_launcherFields->IsInput(e.OriginalSource()))
+                            {
+                                bar->ClosePathPicker(); // the folder list first, the card with the next Escape
+                                e.Handled(true);
+                            }
                             return; // the box's own Escape closes the drop-down first (the Agent Manager page's key)
                         }
                         action = SidePanelLaunchKeyAction::Close;
+                    }
+                    else if (self->_launcherFields && self->_launcherFields->IsInput(e.OriginalSource()))
+                    {
+                        if (GetKeyState(VK_SHIFT) & 0x8000)
+                        {
+                            return; // Shift+Enter: the box starts a new line
+                        }
+                        if (!bar->LaunchButton() || !bar->LaunchButton().IsEnabled())
+                        {
+                            e.Handled(true); // nothing to launch: the red folder box says why
+                            return;
+                        }
+                        action = SidePanelLaunchKeyAction::Launch;
                     }
                     else
                     {
@@ -11628,6 +11660,7 @@ namespace winrt::TerminalApp::implementation
             _sidePanelLaunchPopup = popup;
             _sidePanelLaunchCard = card;
             _sidePanelLaunchBar = std::move(bar);
+            _launcherFields = std::move(fields);
             ::Agentmaster::AppendStateLog(L"hooks.log", L"[sidepanel] launcher card built (window " + ::Agentmaster::ShortId(_windowId) + L")\n");
             return true;
         }
@@ -11659,7 +11692,6 @@ namespace winrt::TerminalApp::implementation
                 _sidePanelLaunchAnchor = _sidePanelLaunchBtn.TransformToVisual(Root()).TransformPoint(bottomCenter);
             }
             _sidePanelLaunchCardDockLeft = _appSettings.sidePanelOnLeft; // a broadcast that moves the dock closes the card
-            _launcherFromTabStrip = false; // this card belongs to the side panel's "+": its dock and collapse rules apply
         }
         catch (...)
         {
@@ -11669,6 +11701,7 @@ namespace winrt::TerminalApp::implementation
         // The box opens on the FOCUSED TAB's folder since the user's pick of 2026-11-14 ("Focused tab's folder", for both
         // "+"); before, it opened on the Agent Manager box's text (the user's "keep the last, same one we have in agent manager
         // tab" of 2026-10-06), which stays the fallback when the focused tab names no folder.
+        _LauncherNotePlusOpen(/*fromTabStrip*/ false); // this card belongs to the side panel's "+": its dock and collapse rules apply
         _LauncherShowCard(fromPress ? L"sidepanel launcher open (at the click)" : L"sidepanel launcher open (under the + button)", std::wstring{});
     }
 
@@ -11697,13 +11730,18 @@ namespace winrt::TerminalApp::implementation
                 _sidePanelLaunchBar->ValidateLaunchBox(); // nothing names a folder: keep the card's own text, re-judged now
             }
             // 2. THE KIND: the last one the user picked on this card, in any window (AppSettings::launcherKind, read fresh from
-            //    disk — another window may have picked since). A remembered profile that is gone now falls back to Claude.
-            _sidePanelLaunchBar->ApplyLaunchKindPick(::Agentmaster::ParseLaunchKindToken(::Agentmaster::LoadAppSettings().launcherKind)); // noexcept
+            //    disk — another window may have picked since). A remembered profile that is gone now falls back to Claude. A menu's
+            //    "Open New Session Here…" means a Claude session, whatever "+" started last; it remembers nothing.
+            _sidePanelLaunchBar->ApplyLaunchKindPick(_launcherFromMenu ? ::Agentmaster::LaunchKindPick{} : ::Agentmaster::ParseLaunchKindToken(::Agentmaster::LoadAppSettings().launcherKind)); // noexcept
             // 3. THE TARGET: every open starts on Default (a preset never sticks unseen); the pills are rebuilt when the models,
             //    the presets or the lit pill changed since the last open.
             _launcherCustomModel.clear();
             _sidePanelLaunchBar->SetLaunchTarget(std::wstring{});
             _LauncherRebuildPills(); // never throws
+            // 4. THE MESSAGE AND THE TITLE: empty, the folder's name dim in the title box — or what was typed when the card last
+            //    closed by a click elsewhere: then the caret goes there, so the user sees what an Enter would send.
+            const bool typedBack = _launcherFields && _launcherFields->Open(_LauncherAutomaticTitle());
+            _launcherCaretInMessage = _launcherFromMenu || typedBack;
             _LauncherUpdateRows(); // never throws
             _SidePanelFitLaunchBox();
             _sidePanelLaunchPopup.IsOpen(true);
@@ -11772,11 +11810,17 @@ namespace winrt::TerminalApp::implementation
         // 2. Focus the box PROGRAMMATICALLY: the caret waits in it, and Enter / Escape reach the card's key handlers. The
         //    bar reads this focus's real input mode from the box's GettingFocus — GotFocus would report the last input
         //    device's state instead (Pointer after the "+" click) — so the focus itself opens nothing; step 3 opens the
-        //    list, once.
+        //    list, once. The MESSAGE box takes the caret instead when the folder is chosen already (_launcherCaretInMessage),
+        //    unless its row is hidden (a remembered Codex or shell).
         try
         {
-            if (const auto box = _sidePanelLaunchBar->CwdBox())
+            const bool inMessage = _launcherCaretInMessage && _launcherFields && _launcherFields->MessageRow().Visibility() == Visibility::Visible;
+            if (const auto box = inMessage ? _launcherFields->MessageInput() : _sidePanelLaunchBar->CwdBox())
             {
+                if (inMessage)
+                {
+                    box.SelectionStart(static_cast<int32_t>(box.Text().size())); // behind what came back, so typing goes on from there
+                }
                 if (!box.Focus(FocusState::Programmatic))
                 {
                     // Keys then still go where focus was (the terminal): an Esc meant for the list would reach that claude.
@@ -11830,6 +11874,12 @@ namespace winrt::TerminalApp::implementation
             // The box's blur work, done now: the drop-down closed, the dismissal latched, the text normalized — so the
             // text mirrored below is the normalized one (the bar's own LostFocus tick would run after this).
             _sidePanelLaunchBar->DismissForHide(); // noexcept
+        }
+        if (_launcherFields)
+        {
+            // Escape and a launch are the user's word that the card is done with. Any other close — a click elsewhere, a tab
+            // switch to look something up — keeps what was typed for the next open (AgentLaunchRows.h kKeepTypedMs).
+            _launcherFields->Close(/*keepTyped*/ reason != L"esc" && reason != L"launch"); // noexcept
         }
         _SidePanelSyncLaunchTextToManager(); // the Manager's box ends on the card's last text
         try
@@ -11893,7 +11943,7 @@ namespace winrt::TerminalApp::implementation
                 self->_SidePanelFitLaunchBox(); // never throws
                 self->_SidePanelPlaceLaunchCard(); // never throws
                 // The folder list hangs under the card's BOTTOM (host.pickerAnchorBelow): a card that grew or shrank in place
-                // (the MODEL / PRESET rows shown or hidden by a kind pick) moved that edge without moving the card, so the
+                // (rows shown or hidden by a kind pick, a title of two lines) moved that edge without moving the card, so the
                 // placement above saw no move. Re-anchor after the next layout pass (noexcept; a no-op while the list is closed;
                 // the bar writes offsets only on a real move).
                 if (self->_sidePanelLaunchBar)
@@ -11925,10 +11975,13 @@ namespace winrt::TerminalApp::implementation
             // width or Fork changed. Measuring outside a layout pass is legal; the next pass re-measures if needed.
             _sidePanelLaunchCard.Measure(winrt::Windows::Foundation::Size{ kSidePanelLaunchMeasureBound, kSidePanelLaunchMeasureBound });
             const auto size = _sidePanelLaunchCard.DesiredSize();
+            // A menu can be clicked anywhere: in the window's lower half the card opens upward, and its folder list would hang out
+            // of the window. The place counts the list in, so the block of both stays inside.
+            const double listRoom = _launcherFromMenu ? kLauncherListRoomPx : 0.0;
             const auto placed = ::Agentmaster::PlacePointerCard(static_cast<double>(_sidePanelLaunchAnchor.X),
                                                                 static_cast<double>(_sidePanelLaunchAnchor.Y),
                                                                 static_cast<double>(size.Width),
-                                                                static_cast<double>(size.Height),
+                                                                static_cast<double>(size.Height) + listRoom,
                                                                 root ? root.ActualWidth() : 0.0,
                                                                 root ? root.ActualHeight() : 0.0);
             // Written only on a real move, so a re-placement that changes nothing invalidates nothing.
@@ -12006,10 +12059,14 @@ namespace winrt::TerminalApp::implementation
                 const double room = rootW - 2.0 * ::Agentmaster::kPointerCardMarginDips - chrome - gaps - othersW;
                 width = std::clamp(room, kSidePanelLaunchBoxMinPx, kSidePanelLaunchBoxMaxPx);
             }
-            // THE PILL ROWS (the launcher panel): as wide as the row above less their caption column, so their wrap panels —
-            // measured with no width limit inside the card's Popup — wrap where the row ends instead of widening the card.
-            // Written on a change only (a width write invalidates the rows' measure).
+            // THE ROWS BELOW (the launcher panel): as wide as the row above less their caption column, so the wrap panels and the
+            // two boxes — measured with no width limit inside the card's Popup — end where the row ends instead of widening the
+            // card. Written on a change only (a width write invalidates the rows' measure).
             const double pillsWidth = std::max(0.0, othersW + gaps + width - kLauncherLabelColumnPx);
+            if (_launcherFields)
+            {
+                _launcherFields->SetContentWidth(pillsWidth);
+            }
             if (std::abs(pillsWidth - _launcherPillsWidth) >= 0.5)
             {
                 _launcherPillsWidth = pillsWidth;
@@ -12074,11 +12131,12 @@ namespace winrt::TerminalApp::implementation
             inside.push_back(SidePanelLaunchIdentity(_sidePanelLaunchCard));
             // The "+" that OPENED the card is inside (its Click toggles it closed); the OTHER "+" is outside, so its press closes
             // the card here and its Click then reopens it at that "+" (TAB_STRIP.md "The + button: the launcher").
+            // For a card a menu opened, both are.
             if (_launcherFromTabStrip)
             {
                 inside.push_back(SidePanelLaunchIdentity(_newTabButton));
             }
-            else
+            else if (!_launcherFromMenu)
             {
                 inside.push_back(SidePanelLaunchIdentity(_sidePanelLaunchBtn));
             }
@@ -12191,12 +12249,120 @@ namespace winrt::TerminalApp::implementation
                 const auto root = Root();
                 _sidePanelLaunchAnchor = winrt::Windows::Foundation::Point{ static_cast<float>((root ? root.ActualWidth() : 0.0) / 2.0), 40.0f };
             }
-            _launcherFromTabStrip = true;
+            _LauncherNotePlusOpen(/*fromTabStrip*/ true);
             _LauncherShowCard(L"tab strip launcher open (" + std::wstring{ origin } + L")", folder);
         }
         catch (...)
         {
             ::Agentmaster::AgentLogCaughtException(L"tab strip launcher: open"); // the card stays as it was; the next "+" tries again
+        }
+    }
+
+    void TerminalPage::_LauncherNotePlusOpen(const bool fromTabStrip) noexcept
+    {
+        _launcherFromTabStrip = fromTabStrip;
+        _launcherFromMenu = false;
+        _launcherPreviousId.clear();
+        try
+        {
+            _launcherPlace = LaunchPlace{};
+            _launcherPlace.fromManagerPage = true;
+            _launcherPlace.origin = L"plus-card";
+            if (const auto tab = _GetFocusedTab()) // none while the Agent Manager page shows
+            {
+                _launcherPreviousId = _ClaudeSessionForTab(tab);
+            }
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"launcher: who opened it"); // Rule #18. Recovery: a guess at titles goes on the folder alone
+        }
+    }
+
+    void TerminalPage::_LauncherOpenForMenu(const std::wstring& folder, const std::wstring& previousId, LaunchPlace place) noexcept
+    {
+        try
+        {
+            // The pointer NOW, on the menu's line: by the tick below it may have moved on. Without one (a line picked with the
+            // keyboard and the pointer outside the window, a read that failed) the card opens at the window's top center.
+            const auto root = Root();
+            winrt::Windows::Foundation::Point anchor{ static_cast<float>((root ? root.ActualWidth() : 0.0) / 2.0), 40.0f };
+            POINT cursor{};
+            const auto xamlRoot = root ? root.XamlRoot() : nullptr;
+            const double scale = xamlRoot ? xamlRoot.RasterizationScale() : 0.0;
+            if (_hostingHwnd && scale > 0.0 && ::GetCursorPos(&cursor) && ::ScreenToClient(*_hostingHwnd, &cursor))
+            {
+                // The XAML island fills the client area, so client px / scale is a point of the island; Root() starts below the
+                // title bar inside it (_SidePanelStripCursorNear's recipe).
+                const auto origin = root.TransformToVisual(nullptr).TransformPoint({ 0.0f, 0.0f });
+                const double x = static_cast<double>(cursor.x) / scale - static_cast<double>(origin.X);
+                const double y = static_cast<double>(cursor.y) / scale - static_cast<double>(origin.Y);
+                if (x >= 0.0 && y >= 0.0 && x <= root.ActualWidth() && y <= root.ActualHeight())
+                {
+                    anchor = { static_cast<float>(x), static_cast<float>(y) };
+                }
+            }
+            // A tick later: the menu's popup hands the focus back to its target as it closes, and that must land before the card
+            // takes the keyboard.
+            Dispatcher().RunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Normal, [weakThis = get_weak(), folder, previousId, place, anchor]() {
+                const auto self = weakThis.get();
+                if (!self)
+                {
+                    return; // the window closed before the tick: nothing left to open
+                }
+                try
+                {
+                    if (self->_SidePanelLaunchCardOpen())
+                    {
+                        self->_SidePanelCloseLaunchCard(L"reopened for a menu's folder");
+                    }
+                    if (!self->_SidePanelEnsureLaunchCard())
+                    {
+                        return; // the build failed (logged); the next click tries again
+                    }
+                    self->_sidePanelLaunchAnchor = anchor;
+                    self->_launcherFromTabStrip = false;
+                    self->_launcherFromMenu = true;
+                    self->_launcherPlace = place;
+                    self->_launcherPreviousId = previousId;
+                    self->_LauncherShowCard(L"launcher open (Open New Session Here, " + place.origin + L")", folder);
+                }
+                catch (...)
+                {
+                    ::Agentmaster::AgentLogCaughtException(L"launcher: open for a menu (tick)"); // the card stays closed; the menu can be used again
+                }
+            });
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"launcher: open for a menu"); // Rule #18. Recovery: nothing opened; the menu can be used again
+        }
+    }
+
+    std::wstring TerminalPage::_LauncherAutomaticTitle() const noexcept
+    {
+        try
+        {
+            // The box's folder; an empty box launches in the user's own folder (_LaunchClaudeSession).
+            std::wstring dir = _sidePanelLaunchBar ? NormPath(_sidePanelLaunchBar->BoxText()) : std::wstring{};
+            if (dir.empty())
+            {
+                wchar_t home[MAX_PATH];
+                const DWORD n = ::GetEnvironmentVariableW(L"USERPROFILE", home, MAX_PATH);
+                dir = (n > 0 && n < MAX_PATH) ? std::wstring{ home, n } : std::wstring{};
+            }
+            // The launch derives it from settings.json; the page holds the same settings, and this runs at every keystroke in the box.
+            auto naming = ::Agentmaster::TitleNamingFromSettings(_appSettings);
+            if (::Agentmaster::TitleNamingUsesBranch(naming.naming))
+            {
+                naming.branch = ::Agentmaster::ReadGitBranchForDir(dir);
+            }
+            return ::Agentmaster::DeriveSessionTitle(dir, naming);
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"launcher: the automatic title"); // Rule #18. Recovery: the title box shows nothing dim; the launch names the session all the same
+            return {};
         }
     }
 
@@ -12408,14 +12574,14 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
-    void TerminalPage::_LauncherSpawnShell(const std::wstring& dir, const std::wstring& profileGuid, const std::wstring& profileName, std::wstring_view origin) noexcept
+    void TerminalPage::_LauncherSpawnShell(const std::wstring& dir, const std::wstring& profileGuid, const std::wstring& profileName, std::wstring_view origin, uint32_t insertPosition) noexcept
     {
         try
         {
             ::Agentmaster::LogNav(L"launcher shell begin (" + std::wstring{ origin } + L"): " + profileName + L" in " + (dir.empty() ? std::wstring{ L"its own starting directory" } : dir));
             // Exactly what Windows Terminal's new-tab menu opened for this profile, with the folder as its starting directory:
-            // the same pane factory and the same tab placement (the end of the strip, the tab selected — which also takes the
-            // Agent Manager page down, so a shell launched from the page shows).
+            // the same pane factory and the same tab placement (the end of the strip unless the caller names a slot, the tab
+            // selected — which also takes the Agent Manager page down, so a shell launched from the page shows).
             NewTerminalArgs args;
             if (!profileGuid.empty())
             {
@@ -12432,7 +12598,7 @@ namespace winrt::TerminalApp::implementation
                 ::Agentmaster::LogNav(L"launcher shell end (" + std::wstring{ origin } + L"): no tab here");
                 return;
             }
-            _CreateNewTabFromPane(pane);
+            _CreateNewTabFromPane(pane, insertPosition);
             ::Agentmaster::LogNav(L"launcher shell end (" + std::wstring{ origin } + L"): " + profileName);
         }
         catch (...)
@@ -12449,151 +12615,64 @@ namespace winrt::TerminalApp::implementation
         }
         try
         {
-            // The pills' inputs: the launch models + the visible presets (one list, the presets' ids are "@<id>"), whether
-            // "Add presets…" takes the presets' place, the Specify… pick and the lit target. Unchanged inputs: nothing to do.
-            const auto entries = ::Agentmaster::LaunchMenuEntries(_appSettings.launchModels);
-            const bool offerAddPresets = ::Agentmaster::ShouldOfferAddPresets();
-            const std::wstring target = _sidePanelLaunchBar->LaunchTarget();
-            std::wstring signature = std::wstring{ offerAddPresets ? L"A" : L"-" } + L"\x1f" + _launcherCustomModel + L"\x1f" + target;
-            for (const auto& [name, id] : entries)
-            {
-                signature += L"\x1e" + name + L"\x1f" + id;
-            }
+            // The pills are the launch dialogs' shared ones (AgentLaunchRows.h AgentFillTargetPills), kept while their inputs are
+            // unchanged: the launch models + the visible presets, whether "Add presets…" takes the presets' place, the Specify…
+            // pick and the lit target.
+            const auto weakThis = get_weak();
+            AgentTargetPillsSpec spec;
+            spec.idStem = L"am.launcher";
+            spec.launchModels = _appSettings.launchModels;
+            spec.target = _sidePanelLaunchBar->LaunchTarget();
+            spec.customModel = _launcherCustomModel;
+            spec.defaultTip = L"No model or preset pick: the new session uses the Settings model (blank there = Claude's own default).";
+            spec.pick = [weakThis](const std::wstring& target) {
+                if (const auto self = weakThis.get())
+                {
+                    self->_LauncherSelectTarget(target); // never throws
+                }
+            };
+            spec.specify = [weakThis]() {
+                const auto self = weakThis.get();
+                if (!self)
+                {
+                    return;
+                }
+                try
+                {
+                    // The page's own prompt (a Root() popup the card counts as inside, so it stays open meanwhile). A commit
+                    // lights the typed id as its own pill; a cancel (never calling back, or "") changes nothing.
+                    const auto opener = self->_ModelSpecifyOpener();
+                    if (opener)
+                    {
+                        opener([weakThis](winrt::hstring model) {
+                            const auto page = weakThis.get();
+                            if (!page || model.empty())
+                            {
+                                return;
+                            }
+                            page->_launcherCustomModel = std::wstring{ model };
+                            page->_LauncherSelectTarget(std::wstring{ model }); // never throws
+                        });
+                    }
+                }
+                catch (...)
+                {
+                    ::Agentmaster::AgentLogCaughtException(L"launcher: Specify\x2026"); // nothing picked; the pills stay
+                }
+            };
+            spec.addPresets = [weakThis]() {
+                if (const auto self = weakThis.get())
+                {
+                    self->_PromptAddPresets(); // the help every model menu's "Add presets…" opens
+                }
+            };
+            std::wstring signature = AgentTargetPillsSignature(spec);
             if (signature == _launcherPillsSignature)
             {
                 return;
             }
-            _launcherPillsSignature = signature;
-            _launcherModelPills.Children().Clear();
-            _launcherPresetPills.Children().Clear();
-
-            const auto weakThis = get_weak();
-            // One pill: a Button that never takes focus (the caret stays in the box, so Enter still launches) and wears its
-            // lit / unlit colors through ITS OWN resources as well as its properties — set before it enters the tree, so the
-            // template's hover and press states keep the pill's colors instead of the card's generic hover lift.
-            const auto makePill = [](const std::wstring& label, bool lit) {
-                Button pill{};
-                pill.Content(winrt::box_value(winrt::hstring{ label }));
-                pill.FontSize(12);
-                pill.MinWidth(0);
-                pill.MinHeight(0);
-                pill.Padding(ThicknessHelper::FromLengths(10, 2, 10, 3));
-                pill.CornerRadius(CornerRadiusHelper::FromUniformRadius(12));
-                pill.BorderThickness(ThicknessHelper::FromUniformLength(1));
-                pill.Margin(ThicknessHelper::FromLengths(0, 0, kLauncherPillGapRightPx, kLauncherPillGapBottomPx));
-                pill.IsTabStop(false);
-                pill.AllowFocusOnInteraction(false);
-                const auto rest = lit ? Fill(0xFF, 0x2A, 0x4D, 0x66) : Fill(0xFF, 0x2F, 0x2F, 0x2F);
-                const auto over = lit ? Fill(0xFF, 0x33, 0x60, 0x7F) : Fill(0xFF, 0x3A, 0x3A, 0x3A);
-                const auto down = lit ? Fill(0xFF, 0x22, 0x40, 0x5A) : Fill(0xFF, 0x45, 0x45, 0x45);
-                const auto edge = lit ? Fill(0xFF, 0x60, 0xCD, 0xFF) : Fill(0xFF, 0x4A, 0x4A, 0x4A);
-                const auto ink = lit ? Fill(0xFF, 0xFF, 0xFF, 0xFF) : Fill(0xFF, 0xE6, 0xE6, 0xE6);
-                pill.Background(rest);
-                pill.BorderBrush(edge);
-                pill.Foreground(ink);
-                const auto res = pill.Resources();
-                res.Insert(winrt::box_value(L"ButtonBackground"), rest);
-                res.Insert(winrt::box_value(L"ButtonBackgroundPointerOver"), over);
-                res.Insert(winrt::box_value(L"ButtonBackgroundPressed"), down);
-                res.Insert(winrt::box_value(L"ButtonBorderBrush"), edge);
-                res.Insert(winrt::box_value(L"ButtonBorderBrushPointerOver"), edge);
-                res.Insert(winrt::box_value(L"ButtonBorderBrushPressed"), edge);
-                res.Insert(winrt::box_value(L"ButtonForeground"), ink);
-                res.Insert(winrt::box_value(L"ButtonForegroundPointerOver"), Fill(0xFF, 0xFF, 0xFF, 0xFF));
-                res.Insert(winrt::box_value(L"ButtonForegroundPressed"), Fill(0xFF, 0xFF, 0xFF, 0xFF));
-                AgentSetItemStatus(pill, lit ? kAgentStatusSelected : std::wstring_view{});
-                return pill;
-            };
-            // A pill that picks a TARGET: its click lights it and makes it what Launch starts. Weak page, never the pill.
-            const auto addTargetPill = [&](const Panel& host, const std::wstring& label, const std::wstring& pillTarget, const std::wstring& tip, const std::wstring& automationKey) {
-                auto pill = makePill(label, pillTarget == target);
-                AgentSetTip(pill, winrt::hstring{ tip });
-                AgentSetAutomationId(pill, L"am.launcher." + automationKey);
-                pill.Click([weakThis, pillTarget](const IInspectable&, const RoutedEventArgs&) {
-                    if (const auto self = weakThis.get())
-                    {
-                        self->_LauncherSelectTarget(pillTarget); // never throws
-                    }
-                });
-                host.Children().Append(pill);
-            };
-
-            // MODEL: Default · each launch model · (the Specify… pick) · Specify…
-            addTargetPill(_launcherModelPills, L"Default", std::wstring{},
-                          L"No model or preset pick: the new session uses the Settings model (blank there = Claude's own default).", L"model.default");
-            bool anyPreset = false;
-            for (const auto& [name, id] : entries)
-            {
-                if (::Agentmaster::IsPresetToken(id))
-                {
-                    anyPreset = true;
-                    addTargetPill(_launcherPresetPills, name, id,
-                                  L"Start the session with the \x201C" + name + L"\x201D preset \x2014 its provider, models, limits and arguments. Resume, restart, fork and /handover keep it. Edit presets in the Manager's Settings (\x2699) \x2192 Presets.",
-                                  L"preset." + id.substr(1));
-                }
-                else
-                {
-                    addTargetPill(_launcherModelPills, name, id,
-                                  L"Start the session on --model " + id + L". Resume, restart, fork and /handover keep that model. Edit this list in the Manager's Settings (\x2699) \x2192 Sessions \x2192 Launch models.",
-                                  L"model." + id);
-                }
-            }
-            if (!_launcherCustomModel.empty())
-            {
-                // The model typed into Specify… (this open only): its own pill, so what Launch starts stays visible.
-                addTargetPill(_launcherModelPills, L"\x270E " + _launcherCustomModel, _launcherCustomModel,
-                              L"The model you typed into Specify\x2026, for this launch only.", L"model.custom");
-            }
-            {
-                auto specify = makePill(L"Specify\x2026", false);
-                AgentSetTip(specify, L"Type any model id for this ONE session \x2014 e.g. a model newer than your list, or a pinned version. The prompt remembers what you type.");
-                AgentSetAutomationId(specify, L"am.launcher.model.specify");
-                specify.Click([weakThis](const IInspectable&, const RoutedEventArgs&) {
-                    const auto self = weakThis.get();
-                    if (!self)
-                    {
-                        return;
-                    }
-                    try
-                    {
-                        // The page's own prompt (a Root() popup the card counts as inside, so it stays open meanwhile). A commit
-                        // lights the typed id as its own pill; a cancel (never calling back, or "") changes nothing.
-                        const auto opener = self->_ModelSpecifyOpener();
-                        if (opener)
-                        {
-                            opener([weakThis](winrt::hstring model) {
-                                const auto page = weakThis.get();
-                                if (!page || model.empty())
-                                {
-                                    return;
-                                }
-                                page->_launcherCustomModel = std::wstring{ model };
-                                page->_LauncherSelectTarget(std::wstring{ model }); // never throws
-                            });
-                        }
-                    }
-                    catch (...)
-                    {
-                        ::Agentmaster::AgentLogCaughtException(L"launcher: Specify\x2026"); // nothing picked; the pills stay
-                    }
-                });
-                _launcherModelPills.Children().Append(specify);
-            }
-            // PRESET: the visible presets above, or — while the user has none at all — one "Add presets…" that says where they
-            // are made (the help every model menu's "Add presets…" opens).
-            if (!anyPreset && offerAddPresets)
-            {
-                auto add = makePill(std::wstring{ ::Agentmaster::kAddPresetsMenuText }, false);
-                AgentSetTip(add, winrt::hstring{ ::Agentmaster::kAddPresetsMenuTip });
-                AgentSetAutomationId(add, L"am.launcher.preset.add");
-                add.Click([weakThis](const IInspectable&, const RoutedEventArgs&) {
-                    if (const auto self = weakThis.get())
-                    {
-                        self->_PromptAddPresets();
-                    }
-                });
-                _launcherPresetPills.Children().Append(add);
-            }
+            _launcherPillsSignature = std::move(signature);
+            AgentFillTargetPills(_launcherModelPills, _launcherPresetPills, spec);
         }
         catch (...)
         {
@@ -12638,6 +12717,19 @@ namespace winrt::TerminalApp::implementation
                 return;
             }
             const bool show = ::Agentmaster::LauncherShowsModelRows(_sidePanelLaunchBar->LaunchKind(), _sidePanelLaunchBar->BoxHoldsSessionId());
+            // A message and a title belong to a new Claude session alone, as the pills do: Codex and a shell take neither, and a
+            // resumed session has its own.
+            if (_launcherFields)
+            {
+                for (const auto& row : { _launcherFields->MessageRow(), _launcherFields->TitleRow() })
+                {
+                    const auto rowVisibility = show ? Visibility::Visible : Visibility::Collapsed;
+                    if (row.Visibility() != rowVisibility)
+                    {
+                        row.Visibility(rowVisibility);
+                    }
+                }
+            }
             const auto modelVisibility = show ? Visibility::Visible : Visibility::Collapsed;
             // The PRESET row also steps aside when it has no pill (presets all hidden, and no "Add presets…" to offer).
             const bool presetPills = _launcherPresetPills && _launcherPresetPills.Children().Size() > 0;
@@ -19597,7 +19689,8 @@ namespace winrt::TerminalApp::implementation
                             // (AgentManagerContent::SessionMenuHost; the page held weakly — the menu keeps the functions for
                             // its life): Pin to Top / Unpin under Jump to Tab (SIDE_PANEL.md §2j — from here the pin owes no
                             // scroll, the cards list being behind the AI view, and the result cards show the pushpin at once),
-                            // and "Open New Session Here" / "Fork session" right next to the session's tab, in its window (§2k).
+                            // and "Open New Session Here…" / "Fork session…", whose tab opens right next to the session's, in its
+                            // window (§2k).
                             implementation::AgentManagerContent::SessionMenuHost host;
                             host.afterJumpToTab = [weakThis, id](MenuFlyout& m) {
                                 if (const auto page = weakThis.get())
@@ -19605,16 +19698,16 @@ namespace winrt::TerminalApp::implementation
                                     page->_SidePanelAppendPinItems(m, id, /*fromAiView*/ true);
                                 }
                             };
-                            host.openNewSessionHere = [weakThis, id](winrt::hstring model) {
+                            host.openNewSessionHere = [weakThis, id]() {
                                 if (const auto page = weakThis.get())
                                 {
-                                    page->_SidePanelLaunchNextToTab(id, /*fork*/ false, std::wstring{ model });
+                                    page->_SidePanelLaunchNextToTab(id, /*fork*/ false);
                                 }
                             };
-                            host.forkSession = [weakThis, id](winrt::hstring model) {
+                            host.forkSession = [weakThis, id]() {
                                 if (const auto page = weakThis.get())
                                 {
-                                    page->_SidePanelLaunchNextToTab(id, /*fork*/ true, std::wstring{ model });
+                                    page->_SidePanelLaunchNextToTab(id, /*fork*/ true);
                                 }
                             };
                             // SIDE_PANEL.md §2o: "Rename" opens the floating rename card under THIS result card, as on a session
@@ -21004,51 +21097,37 @@ namespace winrt::TerminalApp::implementation
                 });
                 m.Items().Append(resume);
 
-                // Fork here ▸ and Open New Session Here ▸: the shared launch-model pick lists (Default, Specify…, the models,
-                // the presets), each acting on a clean tick (the menu restores focus as it closes).
-                const auto models = ::Agentmaster::LaunchMenuEntries(self->_appSettings.launchModels);
-                MenuFlyoutSubItem fork;
-                fork.Text(L"Fork here");
+                // Fork here… and Open New Session Here…: each opens its dialog (AI_TITLES.md §14), which has the models and the
+                // presets. The dialogs open on a tick of their own: the menu restores the focus as it closes.
+                MenuFlyoutItem fork;
+                fork.Text(L"Fork here\x2026");
                 fork.IsEnabled(!dir.empty());
-                AgentSetTip(fork, winrt::hstring{ L"Branch a new conversation off this one in a new tab here \x2014 the original is left exactly as it is. Pick the model the fork starts on, or Default. " } + AgentModelEditHint());
-                AgentFillModelPickItems(fork.Items(), models, [weakThis, id, dir, forkTitle, forkOrigin](winrt::hstring model) {
-                    if (const auto s = weakThis.get())
+                AgentSetTip(fork, L"Branch a new conversation off this one in a new tab here \x2014 the original is left exactly as it is. Opens a dialog: its title, its first message, and the model it starts on.");
+                fork.Click([weakThis, id, dir, forkTitle, forkOrigin](const IInspectable&, const RoutedEventArgs&) {
+                    if (const auto page = weakThis.get())
                     {
-                        s->Dispatcher().RunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Normal, [weakThis, id, dir, forkTitle, forkOrigin, model]() {
-                            if (const auto page = weakThis.get())
-                            {
-                                // The fork question first when the source is mid-turn (HOOKS.md "Interrupted turns"), then the fork
-                                // seam for a session on disk — the Sessions page's row menu, in the foreground.
-                                ForkLaunchRequest request;
-                                request.sourceId = id;
-                                request.dir = dir;
-                                request.title = forkTitle;
-                                request.model = std::wstring{ model };
-                                request.background = false;
-                                request.origin = forkOrigin;
-                                page->_ForkAskingAboutRunningTurn(std::move(request));
-                            }
-                        });
+                        // The fork seam for a session on disk — the Sessions page's row menu, in the foreground.
+                        ForkLaunchRequest request;
+                        request.sourceId = id;
+                        request.dir = dir;
+                        request.title = forkTitle;
+                        request.place.origin = forkOrigin;
+                        page->_ForkAskingAboutRunningTurn(std::move(request)); // never throws
                     }
-                },
-                                        self->_ModelSpecifyOpener(), self->_AddPresetsOpener());
+                });
                 m.Items().Append(fork);
-                MenuFlyoutSubItem fresh;
-                fresh.Text(L"Open New Session Here");
+                MenuFlyoutItem fresh;
+                fresh.Text(L"Open New Session Here\x2026");
                 fresh.IsEnabled(!dir.empty());
-                AgentSetTip(fresh, winrt::hstring{ L"Start a FRESH session in this session's folder. Pick the model it starts on, or Default. " } + AgentModelEditHint());
-                AgentFillModelPickItems(fresh.Items(), models, [weakThis, dir](winrt::hstring model) {
-                    if (const auto s = weakThis.get())
+                AgentSetTip(fresh, L"Start a FRESH session in this session's folder. Opens the new-session card: its first message, its title, and the model it starts on.");
+                fresh.Click([weakThis, id, dir, forkOrigin](const IInspectable&, const RoutedEventArgs&) {
+                    if (const auto page = weakThis.get())
                     {
-                        s->Dispatcher().RunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Normal, [weakThis, dir, model]() {
-                            if (const auto page = weakThis.get())
-                            {
-                                page->_SpawnClaudeSession(winrt::hstring{ dir }, winrt::hstring{}, static_cast<uint32_t>(-1), model);
-                            }
-                        });
+                        LaunchPlace place;
+                        place.origin = forkOrigin;
+                        page->_LauncherOpenForMenu(dir, id, std::move(place)); // never throws
                     }
-                },
-                                        self->_ModelSpecifyOpener(), self->_AddPresetsOpener());
+                });
                 m.Items().Append(fresh);
 
                 m.Items().Append(MenuFlyoutSeparator{});

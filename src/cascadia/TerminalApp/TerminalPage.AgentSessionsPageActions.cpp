@@ -59,6 +59,7 @@
 #include "AgentMaster/ProcessObserver.h" // Presence()
 #include "AgentMaster/SessionRegistry.h"
 #include "AgentMaster/SessionSearch.h" // the two-phase search
+#include "AgentMaster/SessionTitler.h" // NoteForkForAiSessionTitle — a fork whose title nobody chose is named by its first prompt (AI_TITLES.md §14)
 #include "AgentMaster/SessionStore.h" // durable per-session store (LoadAllStoredSessionTitles — the title overlay)
 #include "AgentMaster/TranscriptStore.h" // EnumerateTranscripts / LoadOrRefreshSessionIndex / PickDisplayTitle
 #include "AgentMaster/SessionFolderFilter.h" // Agentmaster (SESSIONS.md §10): the folder filter's pure half — the folder universe, the two orders, the find box, the OR predicate, GitRootMemo
@@ -184,7 +185,8 @@ namespace winrt::TerminalApp::implementation
     // C) — takes the stop back in the source's transcript before the launch, launches with CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1
     // and starts the fork at once. TakeBackAndInterrupt — "Fork interrupted" of an API-errored source — does all of that AND arms
     // the stop watch, so the fork's continuation is stopped with Claude Code's own interrupt in place of the error.
-    std::wstring TerminalPage::_ForkSessionFromDisk(const std::wstring& parentId, const std::wstring& dir, const std::wstring& title, const std::wstring& modelOverride, uint32_t insertPosition, ::Agentmaster::ForkTurnChoice forkTurn)
+    // opening (AI_TITLES.md §14): what the fork dialog gave — the title in place of "<title> (fork)", and the first message.
+    std::wstring TerminalPage::_ForkSessionFromDisk(const std::wstring& parentId, const std::wstring& dir, const std::wstring& title, const std::wstring& modelOverride, uint32_t insertPosition, ::Agentmaster::ForkTurnChoice forkTurn, const ::Agentmaster::SessionOpening& opening)
     {
         if (!_sessionRegistry || parentId.empty() || dir.empty())
         {
@@ -198,10 +200,10 @@ namespace winrt::TerminalApp::implementation
         ::Agentmaster::LogNav(L"sessions fork-click row=" + ::Agentmaster::ShortId(parentId) + L" \"" + title.substr(0, 80) + L"\" dir=" + dir + (modelOverride.empty() ? std::wstring{} : (L" model=" + modelOverride)) + (_openClaudeTabInBackground ? L" [bg]" : L""));
         // Agentmaster (FOLDER_GATE.md — THE MISSING-FOLDER GATE): the fork starts in its source's folder; one that is gone only
         // fails. "Choose the folder…" moves the SOURCE session there (its conversation, its record), then forks in the new folder.
-        if (!_FolderGatePasses(parentId, dir, L"a fork of it", [weak = get_weak(), parentId, dir, title, modelOverride, insertPosition, forkTurn](std::wstring newFolder) {
+        if (!_FolderGatePasses(parentId, dir, L"a fork of it", [weak = get_weak(), parentId, dir, title, modelOverride, insertPosition, forkTurn, opening](std::wstring newFolder) {
                 if (const auto self = weak.get())
                 {
-                    self->_ForkSessionFromDisk(parentId, newFolder.empty() ? dir : newFolder, title, modelOverride, insertPosition, forkTurn);
+                    self->_ForkSessionFromDisk(parentId, newFolder.empty() ? dir : newFolder, title, modelOverride, insertPosition, forkTurn, opening);
                 }
             }))
         {
@@ -214,6 +216,7 @@ namespace winrt::TerminalApp::implementation
         {
             ::Agentmaster::LogNav(L"sessions fork-done (blocked \x2014 no native claude.exe; install prompt shown)"); // pair the BEGIN so an unpaired begin always means a crash, never the gate
             _PromptClaudeMissing();
+            _FinishSessionOpening({}, opening, false, parentId); // noexcept: what was typed in the dialog waits there for the next open
             return {};
         }
         // Fork EXACTLY the picked session — no timing-based "continuation tail" redirect (it merged
@@ -223,15 +226,16 @@ namespace winrt::TerminalApp::implementation
         const std::wstring forkDir = dir;
         const std::wstring forkBaseTitle = title;
         const std::wstring forkBase = !forkBaseTitle.empty() ? forkBaseTitle : ::Agentmaster::DeriveSessionTitle(forkDir);
-        const std::wstring ttl = ::Agentmaster::DeriveForkTitle(forkBase); // bump " (fork N)" instead of stacking
+        const std::wstring ttl = !opening.title.empty() ? opening.title : ::Agentmaster::DeriveForkTitle(forkBase); // the fork dialog's title, else bump " (fork N)" instead of stacking
         const std::wstring forkFrom = ::Agentmaster::ClaudeConversationExists(forkParentId) ? forkParentId : std::wstring{};
         ::Agentmaster::AppendStateLog(L"hooks.log",
                                       L"[sessions-page->fork] source=" + forkParentId + (forkFrom.empty() ? L" (no transcript -> fresh session)" : L"") + L"\n");
         // PENDING_INPUT.md §11 — the FORK CARRY: snapshot the source's unsent draft + paste journal BEFORE the
         // launch. A row can be any on-disk session: a live one hosted here (the live box answers), one in
         // another window or a closed one with a persisted memory (the remembered draft answers), or one the
-        // registry never knew (nothing to carry — _CaptureDraftForFork returns empty).
-        auto carry = _CaptureDraftForFork(forkParentId);
+        // registry never knew (nothing to carry — _CaptureDraftForFork returns empty). With a first message from the fork
+        // dialog nothing is carried: that message is what the fork opens with, and the source keeps its draft.
+        auto carry = opening.message.empty() ? _CaptureDraftForFork(forkParentId) : ForkDraftCapture{};
         // HOOKS.md "Interrupted turns", situations B and C: a fork of a source whose turn was STOPPED (an API error, the user's
         // own interrupt) whose user picked a take-back — append the take-back to the SOURCE's transcript right before the
         // launch (the fork reads the file once, at its start), and give the fork the switch that makes it continue. A fresh
@@ -239,7 +243,8 @@ namespace winrt::TerminalApp::implementation
         // switch, no in-place start).
         const bool takesBack = ::Agentmaster::ForkTurnTakesBack(forkTurn) && !forkFrom.empty();
         const auto extraEnv = takesBack ? _TakeBackStopForFork(forkFrom) : std::vector<std::pair<std::wstring, std::wstring>>{};
-        const auto forkedTab = _LaunchClaudeSession(winrt::hstring{ forkDir }, winrt::hstring{ ttl }, std::nullopt, forkFrom, insertPosition, modelOverride, {}, {}, {}, extraEnv);
+        const std::wstring launchPrompt = _OpeningLaunchPrompt(opening);
+        const auto forkedTab = _LaunchClaudeSession(winrt::hstring{ forkDir }, winrt::hstring{ ttl }, std::nullopt, forkFrom, insertPosition, modelOverride, launchPrompt, {}, {}, extraEnv, opening.mark);
         _CarryDraftIntoFork(forkParentId, forkedTab ? _ClaudeSessionForTab(forkedTab) : std::wstring{}, std::move(carry));
         // Nav audit END (pairs with the fork-click BEGIN above): the NEW forked id — exactly "the id of the
         // new forked session" the user asked to be able to trace, alongside the source it forked from. A
@@ -264,6 +269,13 @@ namespace winrt::TerminalApp::implementation
         {
             _StartForkSoonAfterTakeBack(forkedId); // the turn goes on now, while the source's file still carries the take-back
         }
+        // AI_TITLES.md §14: a title nobody chose is open, and the fork's first prompt names it — knowing what it was forked from.
+        // Then what the dialog gave besides the title (after the watch above is armed: the message waits for it). noexcept both.
+        if (opening.mark == ::Agentmaster::LaunchTitleMark::Open && !forkedId.empty())
+        {
+            ::Agentmaster::NoteForkForAiSessionTitle(forkedId, forkParentId, forkBaseTitle);
+        }
+        _FinishSessionOpening(forkedId, opening, !launchPrompt.empty(), forkParentId);
         ::Agentmaster::LogNav(L"sessions fork-done " + (forkedId.empty() ? std::wstring{ L"(no tab \x2014 launch skipped/failed)" } : (L"new=" + ::Agentmaster::ShortId(forkedId))) + L" from=" + ::Agentmaster::ShortId(forkParentId) + (forkFrom.empty() ? std::wstring{ L" (fresh \x2014 no parent transcript)" } : std::wstring{}) +
                               ::Agentmaster::ForkTurnNavSuffix(forkTurn, takesBack));
         if (!_openClaudeTabInBackground)
@@ -322,13 +334,13 @@ namespace winrt::TerminalApp::implementation
         }
         else if (result == ContentDialogResult::Secondary)
         {
-            // HOOKS.md "Interrupted turns": a fork of a session in the middle of a turn asks "interrupted or uninterrupted?"
-            // first (a second dialog, only when it applies).
+            // The fork dialog (AI_TITLES.md §14), which also asks "interrupted or uninterrupted?" about a session in the middle of a
+            // turn (HOOKS.md "Interrupted turns").
             ForkLaunchRequest request;
             request.sourceId = sessionId;
             request.dir = dir;
             request.title = forkTitle;
-            request.origin = L"sessions-open-dialog";
+            request.place.origin = L"sessions-open-dialog";
             _ForkAskingAboutRunningTurn(std::move(request));
         }
         // else Close/Cancel -> do nothing

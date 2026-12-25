@@ -313,6 +313,13 @@ namespace winrt::TerminalApp::implementation
     {
         _spawnHandler = std::move(handler);
     }
+    // Agentmaster (AI_TITLES.md §14): store what a menu's "Open New Session Here…" does (see the header). A menu reads it when the
+    // item is CLICKED, so a handler installed after the menu opened still serves it.
+    // handler: (sessionId, dir); replaces any previous one. Returns nothing; throws nothing.
+    void AgentManagerContent::SetOpenNewSessionHandler(std::function<void(winrt::hstring, winrt::hstring)> handler)
+    {
+        _openNewSessionHandler = std::move(handler);
+    }
     void AgentManagerContent::SetActivateHandler(std::function<void(winrt::hstring)> handler)
     {
         _activateHandler = std::move(handler);
@@ -383,7 +390,7 @@ namespace winrt::TerminalApp::implementation
     {
         _restartSessionHandler = std::move(handler);
     }
-    void AgentManagerContent::SetForkManagedSessionHandler(std::function<void(winrt::hstring, winrt::hstring)> handler)
+    void AgentManagerContent::SetForkManagedSessionHandler(std::function<void(winrt::hstring)> handler)
     {
         _forkManagedSessionHandler = std::move(handler);
     }
@@ -1408,7 +1415,7 @@ namespace winrt::TerminalApp::implementation
             _launchBtns.Spacing(8);
             _launchBtns.VerticalAlignment(VerticalAlignment::Center);
 
-            // The bar's Launch button (its PRESETS hover menu rides it: a hover opens the "Open New Session Here" picker
+            // The bar's Launch button (its PRESETS hover menu rides it: a hover opens the launch-model picker
             // at once, a touch after a 450 ms hold) and its Fork twin (shown only while the box holds a FOUND session id),
             // first in the wrappable group, as before.
             _launchBtns.Children().Append(_launch->LaunchButton());

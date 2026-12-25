@@ -57,15 +57,17 @@ Shift+Tab cycle inside the card.
   touches `~/.claude.json`. HOOKS.md *Workspace trust*.
 - `model` (empty): the default model (`/model <v>`).
 - `launchModels` (`Fable | fable` · `Opus | opus` · `Sonnet | sonnet`): `Display name | model-id` lines;
-  the ids are Claude Code's latest-model aliases. Every Open New Session Here and Fork session menu is a
-  submenu: **Default** (the `model` setting), **`Specify…`**, one item per model (`--model <id>` for that
-  one launch; a fork's pick rides its command line), then the presets. Resume follows `model`. A stored
+  the ids are Claude Code's latest-model aliases. The new-session card and the fork dialog (AI_TITLES.md
+  §14) offer them as pills — **Default** (the `model` setting; in a fork, the source's model or preset),
+  one per model (`--model <id>` for that one launch; a fork's pick rides its command line),
+  **`Specify…`**, then the presets in a row of their own —, and the hover menu of the Manager's Launch
+  button lists the same. Resume follows `model`. A stored
   list equal to a retired shipped default is upgraded on load (`LaunchModelsAreSupersededDefault`); an
   edited or empty list stays. The editor is live-lexed (`LexLaunchModelsText`: border color + a status
   line; at most 32 models, `kMaxLaunchModels`). A Codex row keeps the plain items.
 - **The "Specify a model" prompt** (`AgentBuildSpecifyModelCard`, `AgentModelPrompt.h`; hosted by
-  `AgentManagerContent::_PromptForModel` and `TerminalPage::_PromptForModel`, which also serves the tab
-  menu): an editable ComboBox listing the configured models, then the model list `model-list.json`
+  `AgentManagerContent::_PromptForModel` and `TerminalPage::_PromptForModel`, which serves the launch
+  dialogs): an editable ComboBox listing the configured models, then the model list `model-list.json`
   (every id specified here, newest first, cap 100; `RememberSpecifiedModel`; merged by
   `MergeModelIdGroups`), pre-filled with the last committed id (the file's `last` key,
   `LoadLastSpecifiedModel`, the same in every window). Links to Anthropic's model overview and the Codex
@@ -312,15 +314,16 @@ Shift+Tab cycle inside the card.
     over 255 chars (to 252 + `...`); a live preview derives four sample paths (`_UpdateTitleNamingPreview`).
 - **AI titles** ([AI_TITLES.md](AI_TITLES.md)): a NEW session whose title was derived above is renamed by a small model at its
   first real prompt, in the style of up to twenty titles of the user's other tabs (ten of its folder, the open ones first; ten
-  open tabs of other folders; most recently active first). A title someone gave, a fork, a resume and a rename made before the
-  model answers are never replaced. GLOBAL; each launch reads the switch for its origin, and each call the model and the
+  open tabs of other folders; most recently active first). A title someone gave, a resume and a rename made before the
+  model answers are never replaced; a fork is named only when its dialog's title was left alone (AI_TITLES.md §14). GLOBAL; each launch reads the switch for its origin, and each call the model and the
   instructions (no live re-apply needed).
   - `aiTitleTelegramSessions` (true): sessions the phone starts (the Telegram wizard, `/newsession`).
   - `aiTitleOtherSessions` (false): every other new session (the launch row, the `+` launcher, Open New Session Here, the
-    Sessions page).
+    Sessions page), and whether the new-session card and the fork dialog suggest titles BY THEMSELVES (AI_TITLES.md §14;
+    2026-12-25, NOT BUILT). Off, they suggest only at a click on ⟳.
   - `aiTitleModel` (`claude-sonnet-5-5`; the cog offers Haiku 5.5 too, and keeps another id written in the file; `""` and `off`
     read as the default). Each title is one hidden `claude -p` on the PC's Claude Code login. Also the model of a title asked for:
-    **Rename Automatically** in the menus and Telegram's `/retitle` (AI_TITLES.md §13, §12).
+    **Rename Automatically** in the menus and Telegram's `/retitle` (AI_TITLES.md §13, §12), and of the dialogs' suggestions.
   - `aiTitleInstructions` / `aiRetitleInstructions` (`""` = Agentmaster's built-in prompt): the WHOLE system prompt of the
     first-prompt naming and of a title asked for (Rename Automatically, Telegram's `/retitle`), as the user wrote it in the cog's two "AI title instructions" boxes (each
     starts on the built-in text; a box saved unchanged or empty stores `""`, so the default keeps following later builds;

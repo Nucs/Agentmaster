@@ -584,6 +584,22 @@ void TestSideQuestion()
         const ClaudeStreamResult s = RunClaudeStreamJson(stuck);
         CHECK(s.started && s.timedOut && !s.done && s.tookMs < 10000, "stream: a child that never answers is ended at the timeout, with what it started");
 
+        // The same child, given up by its caller long before its timeout (a launch dialog that closed, AI_TITLES.md §14).
+        ClaudeStreamRun given = stuck;
+        given.timeoutMs = 25000;
+        given.cancel = std::make_shared<std::atomic<bool>>(false);
+        std::thread closing([cancel = given.cancel]() {
+            ::Sleep(400);
+            cancel->store(true);
+        });
+        const ClaudeStreamResult g = RunClaudeStreamJson(given);
+        closing.join();
+        CHECK(g.started && g.cancelled && !g.timedOut && !g.done && g.tookMs < 10000, "stream: a cancelled run ends its child at once and reads as cancelled, not as timed out");
+        ClaudeStreamRun kept = stuck;
+        kept.cancel = std::make_shared<std::atomic<bool>>(false);
+        const ClaudeStreamResult k = RunClaudeStreamJson(kept);
+        CHECK(k.started && k.timedOut && !k.cancelled && k.tookMs < 10000, "stream: a run that could be cancelled and was not still keeps its timeout");
+
         ClaudeStreamRun missing;
         missing.exe = L"C:\\no\\such\\claude.exe";
         missing.onLine = [](std::string_view) noexcept -> bool { return true; };

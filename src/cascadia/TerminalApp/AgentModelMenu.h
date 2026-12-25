@@ -1,18 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Eli Belash <elibelash@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Agentmaster — the ONE "<launch a Claude session> ▸ <model>" picker recipe (launch-model
-// picker), shared by every surface that offers a session-CREATING action: "Open New Session
-// Here" AND "Fork session"/"Fork here" — the Manager's session menu (board card + tree row) and
-// External row menu (AgentManagerContent.Tree.cpp), the Sessions page's row menu + detail-pane
-// split buttons (TerminalPage.AgentSessionsPage.cpp), and the WT tab context menu (Tab.cpp) —
-// the AgentCopyActions.h convergence pattern, so the many menus can never drift. (A fork IS a
-// launch variant — `claude --resume <src> --fork-session …` — so `--model <id>` applies to it
-// exactly like to a fresh spawn: the forked session starts on the picked model.)
+// Agentmaster — the launch-model picker as a MENU: the hover menu of the Launch button in the Agent
+// Manager's launch row (AgentLaunchBar.cpp), which starts a session at once. (Every "Open New Session
+// Here…" and "Fork session…" opens a dialog instead, whose MODEL and PRESET rows offer the same list
+// as pills: AgentLaunchRows.h AgentFillTargetPills, AI_TITLES.md §14.)
 //
-// The picker shape is: a "Default" item (act EXACTLY as the plain item always did — the
-// Settings model, or Claude's own default when that is blank; for a fork, the SOURCE's own model or
-// preset) over one item per configured model from AppSettings.launchModels ("Display name |
+// The picker shape is: a "Default" item (act EXACTLY as the plain click does — the
+// Settings model, or Claude's own default when that is blank) over one item per configured model from
+// AppSettings.launchModels ("Display name |
 // model-id", parsed by ParseLaunchModels), then — after a separator — one item per visible PRESET
 // (doc/agentmaster/HARNESSES.md; the callers pass LaunchMenuEntries, whose preset entries carry the
 // "@<presetId>" token). Picking a model starts that session with `--model <id>`; picking a preset
@@ -99,7 +95,7 @@ namespace winrt::TerminalApp::implementation
 
         WUXC::MenuFlyoutItem def;
         def.Text(L"Default");
-        AgentSetTip(def, winrt::hstring{ L"No model or preset pick: a new session uses the Settings model (blank there = Claude's own default), and a fork keeps the model or preset its source runs on \x2014 exactly what the plain action always did. " } + AgentModelEditHint());
+        AgentSetTip(def, winrt::hstring{ L"No model or preset pick: the session uses the Settings model (blank there = Claude's own default) \x2014 exactly what a click on the button does. " } + AgentModelEditHint());
         def.Click([pick](const winrt::Windows::Foundation::IInspectable&, const winrt::Windows::UI::Xaml::RoutedEventArgs&) {
             pick(winrt::hstring{});
         });

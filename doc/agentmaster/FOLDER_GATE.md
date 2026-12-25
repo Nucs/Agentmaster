@@ -48,7 +48,7 @@ project memory follows.
 | You enter a tab that has not started (click, keys, a jump) | **The dialog.** The selection goes back to the tab you were on (or the Agent Manager page stays), so the un-started control is never laid out and never starts |
 | Activate (a tab's menu, Shift+Click, a launch from the Manager page) | The dialog |
 | Resume / Restore from the Sessions page, the side panel, the AI search, the tab trail | The dialog, before any record is seeded |
-| Fork (the Sessions page, the side panel) | The dialog. Choose the folder moves the SOURCE session, then forks in the new folder |
+| Fork (the Sessions page, the side panel) | The dialog. Choose the folder moves the SOURCE session, then forks in the new folder. Since 2026-12-25 (NOT BUILT) it comes BEFORE the fork dialog (AI_TITLES.md §14), so its Cancel cannot throw away a message already typed there |
 | Restart (the tab menu, the exit banner's Enter, the board) | The dialog, before the interrupted-turn question |
 | A new session in a missing folder (Claude or Codex) | The dialog. Choose the folder opens the new session in the folder picked (nothing to move) |
 | A reopened window's focused tab | **Waits.** The Agent Manager page shows instead, and the restore wake's barrier stops watching that tab |

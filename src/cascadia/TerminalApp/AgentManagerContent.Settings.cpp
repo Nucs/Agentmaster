@@ -1080,15 +1080,15 @@ namespace winrt::TerminalApp::implementation
         _setModel.PlaceholderText(L"As Is \x2014 blank keeps Claude's default (e.g. opus / sonnet)");
         AgentSetTip(_setModel, L"Model new sessions launch with (like /model) \x2014 e.g. opus or sonnet. Blank keeps Claude's own default.");
         panel.Children().Append(_setModel);
-        // Launch-model picker: the models every "Open New Session Here" / "Fork session" submenu
-        // offers (the Manager board/tree + External row menus, the Sessions page, the WT tab menu).
+        // Launch-model picker: the models the MODEL row of the new-session card and of the fork dialog
+        // offers (AI_TITLES.md §14), and the hover menu of the Manager's Launch button.
         // Multi-line like the env editor — one "Display name | model-id" per line; ParseLaunchModels
         // is lenient (';' separates too, '#' comments, a bare model id is its own label) — and LIVE-
         // LEXED exactly like the env editors: the box's own border is suppressed so the wrapping
         // Border (recolored green/amber/red by LexLaunchModelsText) is the status indicator, with a
         // counts + first-issue status line beneath (_RefreshLaunchModelsLex).
         _setLaunchModels = TextBox{};
-        _setLaunchModels.Header(winrt::box_value(L"Launch models (the \x201COpen New Session Here\x201D / \x201C" L"Fork session\x201D picker)"));
+        _setLaunchModels.Header(winrt::box_value(L"Launch models (offered when you start or fork a session)"));
         _setLaunchModels.AcceptsReturn(true);
         _setLaunchModels.TextWrapping(TextWrapping::NoWrap);
         _setLaunchModels.FontFamily(FontFamily{ L"Consolas" });
@@ -1098,7 +1098,7 @@ namespace winrt::TerminalApp::implementation
         _setLaunchModels.BorderThickness(Thickness{ 0, 0, 0, 0 });
         ScrollViewer::SetVerticalScrollBarVisibility(_setLaunchModels, ScrollBarVisibility::Auto);
         _setLaunchModels.PlaceholderText(L"Display name | model-id \x2014 one per line (e.g. Opus | opus)");
-        AgentSetTip(_setLaunchModels, L"The models every \x201COpen New Session Here\x201D and \x201C" L"Fork session\x201D submenu offers \x2014 on the Manager's board/tree and External menus, the Sessions page, and a tab's right-click menu. One \x201C" L"Display name | model-id\x201D per line: the left side is the menu label, the right is launched as --model <id> (that session only \x2014 \x201C" L"Default\x201D keeps the Model box above). An ALIAS (opus / sonnet / fable) always launches the LATEST model of that family; a full id (claude-opus-4-8) pins that exact version. '#' comments a line; clear the box to offer just Default.");
+        AgentSetTip(_setLaunchModels, L"The models you can pick when you start or fork a session: the MODEL row of the new-session card and of the fork dialog, and the menu under the Agent Manager's Launch button. One \x201C" L"Display name | model-id\x201D per line: the left side is the label, the right is launched as --model <id> (that session only \x2014 \x201C" L"Default\x201D keeps the Model box above, and for a fork what its source runs on). An ALIAS (opus / sonnet / fable) always launches the LATEST model of that family; a full id (claude-opus-4-8) pins that exact version. '#' comments a line; clear the box to offer just Default.");
         _setLaunchModels.TextChanged([this](const IInspectable&, const TextChangedEventArgs&) { _RefreshLaunchModelsLex(); });
         _setLaunchModelsBorder = Border{};
         _setLaunchModelsBorder.BorderThickness(Thickness{ 1, 1, 1, 1 });
@@ -1130,7 +1130,7 @@ namespace winrt::TerminalApp::implementation
         // Read live by the fork seams + the fill pump (_appSettings), so a Save applies to the next fork.
         _setCarryDraftOnFork = ToggleSwitch{};
         _setCarryDraftOnFork.Header(winrt::box_value(L"Copy my unsent prompt into a forked session"));
-        AgentSetTip(_setCarryDraftOnFork, L"When you fork a session \x2014 a tab's \x201C" L"Fork session\x201D (or Ctrl+Shift+D), the Manager's Fork, or the Sessions page's Fork here \x2014 the message sitting UNSENT in the source's input box is typed into the new fork's box as well, WITHOUT pressing Enter, so the fork starts one Enter away from the same prompt. The source keeps its copy.\n\nPasted blocks come across as the real pasted text: each [Pasted text #N +M lines] is rebuilt from what you actually pasted (Agentmaster records every paste it passes to Claude), so the fork's box shows the same placeholder backed by the same content \x2014 never the bare label, which Claude would send as literal text. A draft whose pasted block can't be matched for certain (or that holds an image) is not copied at all.\n\nNever fights you: if you start typing into the fork before it lands, your text wins. Off: forks start with an empty input box.");
+        AgentSetTip(_setCarryDraftOnFork, L"When you fork a session \x2014 a tab's \x201C" L"Fork session\x201D (or Ctrl+Shift+D), the Manager's Fork, or the Sessions page's Fork here \x2014 the message sitting UNSENT in the source's input box is typed into the new fork's box as well, WITHOUT pressing Enter, so the fork starts one Enter away from the same prompt. The source keeps its copy.\n\nPasted blocks come across as the real pasted text: each [Pasted text #N +M lines] is rebuilt from what you actually pasted (Agentmaster records every paste it passes to Claude), so the fork's box shows the same placeholder backed by the same content \x2014 never the bare label, which Claude would send as literal text. A draft whose pasted block can't be matched for certain (or that holds an image) is not copied at all.\n\nNever fights you: if you start typing into the fork before it lands, your text wins. A fork you give a first message in its dialog sends that message and copies nothing. Off: forks start with an empty input box.");
         panel.Children().Append(_setCarryDraftOnFork);
         // HOOKS.md "API-error turns": the API-ERROR REWIND before a resume (AppSettings::resumeApiErrorTurns). Every
         // resume seam reads it fresh from settings.json, so Save applies it to the next resume with no live push.
@@ -2617,13 +2617,13 @@ namespace winrt::TerminalApp::implementation
         panel.Children().Append(_setAiTitleTelegram);
         _setAiTitleOther = ToggleSwitch{};
         _setAiTitleOther.Header(winrt::box_value(L"AI titles for every other new session"));
-        AgentSetTip(_setAiTitleOther, L"The same AI naming for sessions started at the PC (the launch bar, the + launcher, Open New Session Here, the Sessions page). Forks, resumes, handovers and any session you named are never renamed. Default off.");
+        AgentSetTip(_setAiTitleOther, L"The same AI naming for sessions started at the PC. The new-session card and the fork dialog then also suggest titles by themselves: from the first message once you pause typing, and for a fork from the conversation it starts from. A title you type or pick stays; one you leave alone gives way to the title written from the session's first message.\n\nWith this off, the dialogs suggest titles only when you press \x27F3 in them. Resumes, handovers and any session you named are never renamed. Default off.");
         panel.Children().Append(_setAiTitleOther);
         _setAiTitleModel = ComboBox{};
         _setAiTitleModel.Header(winrt::box_value(L"AI title model"));
         _setAiTitleModel.Items().Append(winrt::box_value(L"Sonnet 5.5 (default)")); // index 0 == claude-sonnet-5-5
         _setAiTitleModel.Items().Append(winrt::box_value(L"Haiku 5.5 (faster)")); // index 1 == claude-haiku-5-5
-        AgentSetTip(_setAiTitleModel, L"The model that names a new session, and that writes the title of Rename Automatically and of Telegram's /retitle. Each title is one hidden Claude Code call on this PC's login, a few seconds. A new session's title is written from its first prompt (the first 2,000 characters) and up to 20 titles of your other tabs: a few hundred tokens. A title you ask for is written from the conversation instead \x2014 your messages and Claude's final replies, 80,000 characters at the most (about 20,000 tokens).");
+        AgentSetTip(_setAiTitleModel, L"The model that names a new session, that suggests the titles in the new-session card and the fork dialog, and that writes the title of Rename Automatically and of Telegram's /retitle. Each title, or set of three, is one hidden Claude Code call on this PC's login, a few seconds. A new session's title is written from its first prompt (the first 2,000 characters) and up to 20 titles of your other tabs: a few hundred tokens. A title you ask for is written from the conversation instead \x2014 your messages and Claude's final replies, 80,000 characters at the most (about 20,000 tokens).");
         panel.Children().Append(_setAiTitleModel);
         // AI_TITLES.md §7a — THE INSTRUCTIONS (the user's request of 2026-12-02): each naming call's system prompt in a box of
         // its own, always shown and scrolling inside, starting on today's built-in prompt — the user's picks that day: "Two
@@ -3210,7 +3210,7 @@ namespace winrt::TerminalApp::implementation
         // Sessions panel into the scroller.
         addSettingsTab(L"Sessions", L"How new Claude sessions launch \x2014 permissions, model, environment variables, and the Launch box's directory history.", sessionsPanel);
         _presetsTabIndex = static_cast<int>(_settingsTabButtons.size());
-        addSettingsTab(L"Presets", L"Named ways to start a Claude session \x2014 another provider (OpenRouter, NanoGPT, Xiaomi MiMo, RunPod, your own), its models, limits and arguments. Listed at the bottom of every Open New Session Here / Fork session menu.", presetsPanel);
+        addSettingsTab(L"Presets", L"Named ways to start a Claude session \x2014 another provider (OpenRouter, NanoGPT, Xiaomi MiMo, RunPod, your own), its models, limits and arguments. Offered when you start or fork a session.", presetsPanel);
         // The Prompt Queue Runner defaults tab ("Tests Autorunner" until 2026-10-09) — in EVERY build now.
         // While the runner was a dev-or-debug feature the tab was added only under the AgentmasterDev
         // package or Debug Mode, which also hid the four send-safety toggles that live on it and that
@@ -7057,7 +7057,7 @@ namespace winrt::TerminalApp::implementation
 
         panel.Children().Append(SettingsSeparator(L"PRESETS"));
         {
-            auto intro = Text(L"A preset is a named way to start a Claude session: provider, models, limits and arguments. Visible presets are listed at the bottom of every \x201COpen New Session Here\x201D and \x201C" L"Fork session\x201D menu, and in the Launch button's hover menu. A session keeps the values it started with; editing a preset later never changes it.", 11, false, 0.7);
+            auto intro = Text(L"A preset is a named way to start a Claude session: provider, models, limits and arguments. Visible presets are offered when you start or fork a session: in the PRESET row of the new-session card and of the fork dialog, and in the menu under the Agent Manager's Launch button. A session keeps the values it started with; editing a preset later never changes it.", 11, false, 0.7);
             intro.TextWrapping(TextWrapping::Wrap);
             panel.Children().Append(intro);
         }
@@ -8675,23 +8675,6 @@ namespace winrt::TerminalApp::implementation
             if (auto self = weak.get())
             {
                 self->_PromptForModel(pick);
-            }
-        };
-    }
-
-    std::function<void()> AgentManagerContent::_AddPresetsOpener()
-    {
-        // The one shared question (the cached config): with any preset in the list — even hidden ones — the menus
-        // offer no "Add presets…" item.
-        if (!::Agentmaster::ShouldOfferAddPresets())
-        {
-            return {};
-        }
-        auto weak = get_weak();
-        return [weak]() {
-            if (auto self = weak.get())
-            {
-                self->_ShowAddPresetsHelp();
             }
         };
     }

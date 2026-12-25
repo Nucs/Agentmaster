@@ -326,7 +326,7 @@ namespace Agentmaster::Profiles
         // Agentmaster (perf): a process's package family name is immutable for its lifetime, so the
         // two GetCurrentPackageFamilyName syscalls run ONCE per module and every later call is a
         // string copy. IsDevPackage / IsDevOrDebugPackage sit on hot paths — once per Triage-Board
-        // card per rebuild (the ⚙ queue badge gate), per launch-model submenu, per settings seed —
+        // card per rebuild (the ⚙ queue badge gate), per list of launch models, per settings seed —
         // and used to pay the syscall pair each time.
         static const std::wstring cached = []() -> std::wstring {
             UINT32 len = 0;

@@ -1196,14 +1196,21 @@ would be resent, and says when `CLAUDE_CODE_RESUME_INTERRUPTED_TURN` is not simp
   a deleted line stays deleted), so a managed claude continues a cut-off turn by itself without the user's own settings.
 
 **The fork question.** Every INTERACTIVE fork goes through `_ForkAskingAboutRunningTurn` (the tab menu's "Fork
-session" and its model submenu, Ctrl+Shift+D, the board / tree / side-panel card menus, the Sessions page's row menu
+session…", Ctrl+Shift+D, the board / tree / side-panel card menus, the Sessions page's row menu
 — its background open preserved — and detail pane and Resume/Fork dialog, the launch bar's and the "+" card's
-Fork). It asks when `AssessForkContinuation` says so: a Claude source with a transcript, the switch ON where the
+Fork). Since 2026-12-25 (NOT BUILT) that opens the FORK DIALOG for every Claude fork (AI_TITLES.md §14: an optional first
+message, the title, the model, the preset), and the question is a part of it, right above the buttons; a source with nothing
+to ask about shows Fork and Cancel alone. Before, the question was a dialog of its own and a fork with none started at once.
+It asks when `AssessForkContinuation` says so: a Claude source with a transcript, the switch ON where the
 fork runs (with it off, a fork only prepares the continuation and waits), and either the source's tail is one a
 resume continues (`ClassifyResumeContinuation`) or the source is Running / NeedsApproval right now (a running
 session's tail changes every second). "Fork a session in the middle of a turn?" — **Fork interrupted** (the
 default: two sessions running one turn side by side is what a stray Enter must not cause) / **Fork uninterrupted** /
-**Cancel**. The text names a tool call the fork would run again. Telegram asks in its topic. The AI search's fork tool
+**Cancel**. The text names a tool call the fork would run again. The question is judged when the dialog opens and AGAIN when it
+is answered, if the source changed meanwhile (its state, or its transcript's size and time): the dialog may stand open for
+minutes while its source works. A turn that began in between is asked about then, with everything typed kept; when the one
+asked about has ended, there is nothing left to stop or to go on with, and the fork starts at rest whichever button was
+pressed. A fork from disk is asked about its missing folder BEFORE the dialog (FOLDER_GATE.md). Telegram asks in its topic. The AI search's fork tool
 (the Sessions page, the side panel and the Telegram Search topic) refuses until the model passes the user's answer (its
 `turn` argument, below). Since 2026-11-06 (NOT BUILT) it is also asked when the source's turn was STOPPED — by an API error
 (situation B) or by the user's own Esc (situation C), both below — with the same buttons.
@@ -1419,6 +1426,14 @@ the pure rule `DecideForkTurnStop` in `AgentMaster/InterruptedTurns.h`):
 - ⚠ A fork taken while its source RAN A TOOL re-runs that call (probe e3b): the Esc lands within one 100 ms tick of
   the heartbeat, which stops a long call, but a call that finishes in that window has run.
 - A tab torn out into another window ends the watch ("gone"); the intent stays for the next start.
+- **A fork's first message waits for all of this** (the fork dialog's MESSAGE box, 2026-12-25, NOT BUILT; AI_TITLES.md §14c).
+  When the fork goes on with its source's turn, the message never rides the command line, where Claude Code would take it INTO
+  the turn it is still continuing. `ForkMessageWaitsForTurn` decides: always with the stop watch, whose Esc would otherwise cut
+  the message's own turn off, and whenever the fork continues the turn by itself; never for a plain fork of an interrupted
+  source, nor with the switch off, where nothing starts by itself. The message stands at the front of the fork's queue, and the
+  paste pump holds it (`OpeningMessageMustWait`, `SessionOpening.h`) while the stop watch works, while the turn runs, and for up
+  to 45 s after the start for a turn that has not begun. The question's words say so ("…then sends your message", "…then gets
+  your message"). A turn that ends in a question of its own leaves the message in the queue for the user to send.
 
 **Logs** (hooks.log): `[interrupt-rewind] <sid8> restart: took back the interrupt during a reply (<id8>, <ts>) — 1
 interrupted-reply row(s), 0 cut tool result(s), … — to <target8> (prompt); line at byte N; the restarted claude sends
@@ -1426,7 +1441,9 @@ the prompt again (waited N ms for 1 claude process(es))`, `… not offered — <
 `[fork-question] <sid8> not asked: <why>`; `[fork-stop] <sid8> armed (fork) …`, `… started …`, `… its claude is pid N`,
 `… heartbeat: idle -> busy (N ms after start)`, `… Esc pressed (1/3) …`, `… stopped: …; the tab is unlocked; the stop
 intent is cleared`; `[nav] restart-question` / `restart-answer <sid8> -> uninterrupt | keep-interrupted | cancelled`,
-`[nav] fork-question` / `fork-answer`. The third question: `[restart-question] <sid8> not asked: <why>` (every restart of a
+`[nav] fork-question` (its question shown: `… (it came up while the dialog was open)` for one the answer brought up) or, since
+2026-12-25, `[nav] fork-dialog <src8> (<where>)` (nothing to ask), then `fork-answer` (`-> fork (<choice>)` with nothing to
+ask) and `fork-dialog close (<why>)`. The third question: `[restart-question] <sid8> not asked: <why>` (every restart of a
 Claude session that does not ask it), `[nav] restart-question <sid8> (the turn runs | stopped mid-turn: <tail>; re-forks its
 source; re-runs <tool>)`, `[nav] restart-answer <sid8> -> stop-continued-turn | let-turn-continue | cancelled`, `[fork-stop]
 <sid8> restart: the user chose "Restart interrupted" — the stop intent is recorded on the session` then `[fork-stop] <sid8>
@@ -1467,7 +1484,8 @@ three switch states (interrupted = take-back + Esc; with the switch off, no Esc)
 (`uninterrupted` → `TakeBackAndContinue`, `interrupted` → `TakeBackAndInterrupt`). Situation C: not asked without
 `considerUserInterrupt`; asked with it (onto the prompt, also with the switch off); `RewindInterruptTailForForkSource` beside a
 live holder appends one line and names it while a resume's rewind refuses; a second one writes nothing; the next fork reads
-situation A; `ForkInterruptQuestionBody`'s three switch states; the fork tool's C refusal and mapping (`uninterrupted` →
+situation A; `ForkInterruptQuestionBody`'s three switch states; every fork question's words with a first message, and
+`ForkMessageWaitsForTurn` over the answers (2026-12-25, not run); the fork tool's C refusal and mapping (`uninterrupted` →
 `TakeBackAndContinue`, `interrupted` → a plain fork). The rules `ForkTurnTakesBack`, `ForkTurnArmsStopWatch`,
 `ForkTurnChoiceForLaunch` and `ForkTurnNavSuffix`; the first question's words by its buttons' names. The shipped switch
 (ENV_VARS.md §8 v3): `ApplyEnvDefaults` at every version (`tests_spawn_sched.cpp`), and `ResolveClaudeAutoContinue` reading it

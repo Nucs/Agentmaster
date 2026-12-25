@@ -219,7 +219,7 @@ namespace Agentmaster
     //   wrapped in `cmd /c` (CreateProcessW cannot execute a batch file directly). Empty => the bare
     //   `claude` token (back-compat, and the not-found path that surfaces the error to the user).
     // modelOverride (Agentmaster, launch-model picker): non-empty => append ` --model <id>` — the
-    //   per-LAUNCH model picked from an "Open New Session Here" submenu. A CLI flag outranks the
+    //   per-LAUNCH model picked in a launch dialog's MODEL row. A CLI flag outranks the
     //   shared settings file, so this overrides the cog's global `model` for THIS session only;
     //   the Fleet Observer reads it back off the live commandline (ReadClaudeFacts), so the card /
     //   overlay `model·effort` adornment shows the pick with no extra plumbing. Quoted iff it
@@ -555,15 +555,15 @@ namespace Agentmaster
     std::vector<std::pair<std::wstring, std::wstring>> ParseEnvAssignments(std::wstring_view spec);
 
     // Agentmaster (launch-model picker): parse AppSettings.launchModels — the "Display name |
-    // model-id" list behind every "Open New Session Here" model submenu — into ordered
+    // model-id" list behind the launch dialogs' MODEL row and the Launch button's menu — into ordered
     // {displayName, modelId} pairs. Entries are separated by newline OR ';' (the same lenient
     // splitting as ParseEnvAssignments, so the multi-line cog editor and a hand-edited single
     // line both parse); the FIRST '|' splits name from id, both sides trimmed. A bare entry with
     // no '|' uses the token as BOTH name and id (a raw model id still lists); blank entries and
     // '#' comments are skipped, as is an entry whose name or id trims to empty. Order is
-    // preserved (the submenu lists top-to-bottom as typed; duplicates are kept verbatim — the
+    // preserved (the pills and the menu list them as typed; duplicates are kept verbatim — the
     // user's list, not ours to dedupe). Capped at kMaxLaunchModels so a runaway settings edit
-    // can't balloon every context menu. Pure + unit-tested.
+    // can't balloon every launch dialog. Pure + unit-tested.
     inline constexpr size_t kMaxLaunchModels = 32;
     std::vector<std::pair<std::wstring, std::wstring>> ParseLaunchModels(std::wstring_view spec);
 
@@ -656,7 +656,7 @@ namespace Agentmaster
     //             the NOT-listed case: any entry past the kMaxLaunchModels cap (parsed but DROPPED);
     //   Error   — a '|' entry whose display-name or model-id side trims to empty (SKIPPED).
     // Unlike LexEnvText, `ok` counts every entry that WILL be offered (Ok + the listed Warns, NOT
-    // the past-cap drops), so the status line's "N models" is the true submenu size. Entries are
+    // the past-cap drops), so the status line's "N models" is the number really offered. Entries are
     // split like the parser (';'/'\r' inside a '\n' line too — each lexes as its own entry carrying
     // that line's number), so lexer and parser can never disagree on what applies. PURE + unit-tested.
     EnvLexResult LexLaunchModelsText(std::wstring_view text);

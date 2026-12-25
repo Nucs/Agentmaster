@@ -532,12 +532,14 @@ namespace winrt::TerminalApp::implementation
         if (_sessionRegistry)
         {
             std::wstring sourceId;
+            winrt::weak_ref<winrt::TerminalApp::Tab> sourceTab{ nullptr };
             const auto* const self = &tab;
             for (const auto& [id, weakTab] : _claudeTabs)
             {
                 if (const auto t = weakTab.get(); t && winrt::get_self<winrt::TerminalApp::implementation::Tab>(t) == self)
                 {
                     sourceId = id;
+                    sourceTab = weakTab;
                     break;
                 }
             }
@@ -548,13 +550,19 @@ namespace winrt::TerminalApp::implementation
                 // seam, also used by the Triage Board / Explorer-tree "Fork session" so the two can't
                 // drift. ALWAYS return for a managed tab — it must never be naively duplicated (re-running
                 // a `--resume <id>` commandline = two writers on one transcript -> corruption).
-                // HOOKS.md "Interrupted turns": a source in the middle of a turn is asked about first ("Fork interrupted or
-                // uninterrupted?") — _ForkAskingAboutRunningTurn forks at once when there is nothing to ask.
+                // AI_TITLES.md §14: a Claude session opens the fork dialog (title, model, an optional first message, and the
+                // question about a turn the source is in the middle of — HOOKS.md "Interrupted turns"); a Codex one forks at once.
                 ForkLaunchRequest request;
                 request.sourceId = sourceId;
                 request.managed = true;
-                request.insertPosition = insertPosition;
-                request.origin = L"duplicate-tab";
+                if (insertPosition != static_cast<uint32_t>(-1))
+                {
+                    // The tab menu's line: right next to the clicked tab, wherever it stands once the dialog is answered — in
+                    // whichever window, should the tab move meanwhile.
+                    request.place.besideTab = sourceTab;
+                    request.place.besideSession = sourceId;
+                }
+                request.place.origin = L"duplicate-tab";
                 _ForkAskingAboutRunningTurn(std::move(request));
                 return;
             }

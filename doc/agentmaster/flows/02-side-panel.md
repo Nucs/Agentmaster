@@ -28,7 +28,9 @@ soft white (#DCDCDC) on every state, no longer its state color (SP-02). 2026-12-
 picture, and there are three more: a magnifier that hides the filter box and the rows under it, so only the cards remain, while
 the filters keep filtering (SP-23), and ‹ › by the terminal; Closed steps through a third view, only closed sessions (SP-24); a
 strip in the ⋯ menu shows or hides each button in every window, and ‹ › go back, or to the tab beside (SP-25). The same day (NOT
-BUILT): the funnel filters by the Prompt Queue, and a card shows how many prompts wait and whether they go (SP-26).
+BUILT): the funnel filters by the Prompt Queue, and a card shows how many prompts wait and whether they go (SP-26). And (NOT
+BUILT) the + card takes the session's first message and its title, with titles suggested by the AI, and is the dialog of every
+"Open New Session Here…"; "Fork session…" opens a dialog of its own (SP-05, SP-12, flows/23 TCM-14).
 
 ## Lifecycle model
 
@@ -119,7 +121,8 @@ click back into the terminal; double-click jumps to a card's tab.
 9. **The tab menu's order, and its three items** (2026-11-14, NOT BUILT; AGENT_MANAGER.md *The session menu*). *Do:*
    right-click B's card (B Waiting for you). *Expect:* Jump to Tab · Pin to Top · ─ · Rename (F2) · Copy › · Show
    Transcript · **Mark Unread** · **Open In Explorer** · Move to Idle/Done · **Favorite** · Tags · Filter › · ─ · Open
-   New Session Here › · Restart session · Fork session › · ─ · Deactivate › · Close ›. *Do:* **Mark Unread** (A
+   New Session Here… · Restart session · Fork session… · ─ · Deactivate › · Close › (the two launch lines were submenus until
+   2026-12-25). *Do:* **Mark Unread** (A
    selected). *Expect:* B's tab ring flashes until B's tab is visited. *Check:* [LOG] `[nav] mark-unread <B8>`. *Do:*
    **Open In Explorer**. *Expect:* File Explorer on B's folder (`[nav] open-path`). *Do:* **Favorite**. *Expect:* B's tab
    wears the crown; the card menu now reads **Unfavorite**. *Check:* [LOG] `[nav] favorite <B8> on`.
@@ -254,6 +257,12 @@ switch closes it; no keystroke leaks into the terminal.
 > pills and a footer sit under the row, and the folder list hangs under the whole card. E3 changed: Enter in the box
 > LAUNCHES.
 
+> **Since 2026-12-25 (NOT BUILT yet) a MESSAGE and a TITLE row stand right under the launch row** for a new Claude session
+> (AI_TITLES.md §14; flows/23 TCM-14 walks them): the first message, optional, whose Enter launches and turns the button into
+> **Launch & send**, and the title with its suggestions. The folder list hangs from the card's left edge, as wide as the card.
+> Every "Open New Session Here…" opens this same card at the pointer, the caret in the message. A card closed by a click
+> elsewhere, a tab switch or a collapse keeps both texts for ten minutes; Esc drops them.
+
 **Edge cases**
 - **E1 A session id typed** in the box (found on disk) → green underline, **Resume session** + **Fork**.
 - **E2 Launch's preset hover menu open** (pointer resting on Launch) → ONE click launches (not a
@@ -380,7 +389,7 @@ in Settings ▸ Sessions ▸ AI SEARCH (2 hours by default).
    below still follows the focused tab.
 4. **Gestures.** *Do:* click an open session's card. *Expect:* the summary peeks it; the Manager lens follows. *Do:*
    double-click it. *Expect:* its tab comes up. *Do:* double-click a closed one. *Expect:* it resumes as a new tab in this
-   window. *Do:* right-click a closed one. *Expect:* Resume here · Fork here ▸ · Open New Session Here ▸ · Show Transcript ·
+   window. *Do:* right-click a closed one. *Expect:* Resume here · Fork here… · Open New Session Here… · Show Transcript ·
    Copy ▸.
 5. **Shared conversation.** *Do:* open the Sessions page, turn its AI on. *Expect:* its list is the side panel's; a follow-up
    asked on the page replaces the side panel's list too.
@@ -516,22 +525,23 @@ Nothing else about the session changes: it is not Telegram's never-idle `/pin`.
 
 > **Since** 2026-11-07 (NOT BUILT) · **P1** · **Needs** F-S2 (+ F-W2 for E1) · **Spec** SIDE_PANEL.md §2k
 
-**Promise.** A card menu's **Open New Session Here ▸** and **Fork session ▸** open the new tab right AFTER the card's own tab,
-in the window that hosts that tab — the WT tab menu's "Here" placement — never at the end of the strip, and never in another
+**Promise.** A card menu's **Open New Session Here…** and **Fork session…** open the new tab right AFTER the card's own tab,
+in the window that hosts that tab when their dialog is answered — the WT tab menu's "Here" placement — never at the end of the strip, and never in another
 window. What opens is what the items always opened (the card's folder, the picked model, a Codex card's codex, a fork's
-question when its source is mid-turn).
+question when its source is mid-turn). (Each opened a submenu of models until 2026-12-25; the test does either.)
 
 **Phases**
-1. **Open New Session Here.** *Do:* with t1's tab left of t2's, right-click t1's card ▸ Open New Session Here ▸ Default.
+1. **Open New Session Here.** *Do:* with t1's tab left of t2's, right-click t1's card ▸ Open New Session Here…, Enter.
    *Expect:* a new session's tab right after t1's and before t2's, selected; t2 keeps its place.
-2. **Fork session.** *Do:* right-click t1's card ▸ Fork session ▸ Default (answer the question if one is asked). *Expect:*
+2. **Fork session.** *Do:* right-click t1's card ▸ Fork session…, Enter (Fork). *Expect:*
    `t1 (fork)` right after t1's tab — before the tab phase 1 opened.
-3. **On the Agent Manager page.** *Do:* Home, then a card's Fork session ▸ Default. *Expect:* the page stays; the fork is
+3. **On the Agent Manager page.** *Do:* Home, then a card's Fork session…, Enter. *Expect:* the page stays; the fork is
    selected on it; its tab sits right after the card's tab.
 
 **Edge cases**
-- **E1 Another window's session** (the card list on GLOBAL in window A, the card's tab in window B) → window B comes to the
-  front with the new tab right after the card's tab; window A's strip is unchanged.
+- **E1 Another window's session** (the card list on GLOBAL in window A, the card's tab in window B) → the dialog opens in
+  window A; once answered, window B comes to the front with the new tab right after the card's tab; window A's strip is
+  unchanged.
 - **E2 A Codex card** → Open New Codex Session Here and Fork session open next to its tab too.
 - **E3 The board card and the tree row** → their Open New Session Here / Fork session still open at the end of the strip of
   the window they were used in.

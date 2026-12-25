@@ -53,8 +53,6 @@
 #include "AgentCatchLog.h" // AgentLogCaughtException — full-detail swallowed-exception forensics (type/hr/msg + throw stacks)
 #include "AgentCopyActions.h" // kAutoRenameMenuLabel / kAutoRenameMenuTip — the row menu's Rename Automatically, worded once for every menu (AI_TITLES.md §13)
 #include "AgentTipHelpers.h" // AgentSetTip / AgentCloseTipsIn — the shared tooltip-dismissal recipe
-#include "AgentModelMenu.h" // AgentFillModelPickItems / AgentModelEditHint — the shared "Open New Session Here ▸ <model>" picker (launch-model picker)
-#include "AgentMaster/LaunchPresetsOs.h" // PRESETS (HARNESSES.md): LaunchMenuEntries — the model menus list the visible presets after the models
 #include "AgentStatusColors.h" // ResolveTagDisplayColor / TagColorFor — the Tags column's bookmark ribbons
 #include "AgentMaster/ClaudeSpawn.h" // ClaudeProjectsDir / AppendStateLog
 #include "AgentMaster/Engine.h" // EnsureClaudeAvailable (native-exe-only launch gate)
@@ -2623,50 +2621,39 @@ namespace winrt::TerminalApp::implementation
                     rowMenu.Items().Append(resume);
                 }
 
-                // Launch-model picker: a SUBMENU — Default (the plain behavior) + one item per
-                // configured model (the shared AgentModelMenu.h recipe), each forking into a NEW
-                // BACKGROUND tab whose forked session starts on `--model <id>`.
-                MenuFlyoutSubItem forkBtn;
-                forkBtn.Text(L"Fork here");
-                SessSetTip(forkBtn, winrt::hstring{ L"Fork into a NEW BACKGROUND tab (claude --resume --fork-session) \x2014 the original is untouched; the list stays open. Pick the model the fork starts on, or Default. " } + AgentModelEditHint());
-                AgentFillModelPickItems(forkBtn.Items(), ::Agentmaster::LaunchMenuEntries(_appSettings.launchModels), [this, rid, rdir, forkTitle](winrt::hstring model) {
-                    Dispatcher().RunAsync(CoreDispatcherPriority::Normal, [weak = get_weak(), rid, rdir, forkTitle, model]() {
+                // The fork dialog (AI_TITLES.md §14: title, model, an optional first message, and the
+                // question about a turn the session is in the middle of), its fork in a NEW BACKGROUND tab.
+                MenuFlyoutItem forkBtn;
+                forkBtn.Text(L"Fork here\x2026");
+                SessSetTip(forkBtn, L"Fork this conversation into a NEW BACKGROUND tab \x2014 the original is untouched, and the list stays open. Its dialog asks for the title, the model and an optional first message.");
+                forkBtn.Click([this, rid, rdir, forkTitle](const winrt::Windows::Foundation::IInspectable&, const RoutedEventArgs&) {
+                    Dispatcher().RunAsync(CoreDispatcherPriority::Normal, [weak = get_weak(), rid, rdir, forkTitle]() {
                         if (auto self = weak.get())
                         {
-                            // HOOKS.md "Interrupted turns": asked first when the session is in the middle of a turn; the
-                            // background open rides the request (the question is async, so the flag is set around the fork
-                            // itself, by _LaunchForkRequest).
+                            // The background open rides the request (the dialog is answered later, so the flag is set
+                            // around the fork itself, by _LaunchForkRequest).
                             ForkLaunchRequest request;
                             request.sourceId = rid;
                             request.dir = rdir;
                             request.title = forkTitle;
-                            request.model = std::wstring{ model };
-                            request.background = true;
-                            request.origin = L"sessions-row";
+                            request.place.background = true;
+                            request.place.origin = L"sessions-row";
                             self->_ForkAskingAboutRunningTurn(std::move(request));
                         }
                     });
-                },
-                                        _ModelSpecifyOpener(), _AddPresetsOpener());
+                });
                 rowMenu.Items().Append(forkBtn);
 
-                // Launch-model picker: a SUBMENU — "Default" (the plain behavior) + one item per
-                // configured model (the shared AgentModelMenu.h recipe), each spawning the fresh
-                // BACKGROUND session with `--model <id>`.
-                MenuFlyoutSubItem fresh;
-                fresh.Text(L"Open New Session Here");
-                SessSetTip(fresh, winrt::hstring{ L"Start a FRESH BACKGROUND session in this directory \x2014 the list stays open. Pick the model it starts on, or Default. " } + AgentModelEditHint());
-                AgentFillModelPickItems(fresh.Items(), ::Agentmaster::LaunchMenuEntries(_appSettings.launchModels), [this, rdir](winrt::hstring model) {
-                    Dispatcher().RunAsync(CoreDispatcherPriority::Normal, [weak = get_weak(), rdir, model]() {
-                        if (auto self = weak.get())
-                        {
-                            self->_openClaudeTabInBackground = true;
-                            auto reset = wil::scope_exit([self]() { self->_openClaudeTabInBackground = false; });
-                            self->_SpawnClaudeSession(winrt::hstring{ rdir }, winrt::hstring{ L"" }, static_cast<uint32_t>(-1), model);
-                        }
-                    });
-                },
-                                        _ModelSpecifyOpener(), _AddPresetsOpener());
+                // The new-session card on this row's folder (AI_TITLES.md §14), its session in the BACKGROUND too.
+                MenuFlyoutItem fresh;
+                fresh.Text(L"Open New Session Here\x2026");
+                SessSetTip(fresh, L"Start a FRESH BACKGROUND session in this folder \x2014 the list stays open. Its card asks for the title, the model and an optional first message.");
+                fresh.Click([this, rid, rdir](const winrt::Windows::Foundation::IInspectable&, const RoutedEventArgs&) {
+                    LaunchPlace place;
+                    place.background = true;
+                    place.origin = L"sessions-row";
+                    _LauncherOpenForMenu(rdir, rid, std::move(place)); // never throws; it opens a tick later, once this menu has closed
+                });
                 rowMenu.Items().Append(fresh);
 
                 // --- Filter \xBB : narrow the list to sessions LIKE this one. Each facet ANDs with the
@@ -3026,64 +3013,40 @@ namespace winrt::TerminalApp::implementation
         }
         // Fork here — ALWAYS offered (unlike Resume it is safe on a LIVE session too: the fork
         // writes its OWN new transcript, the parent's is untouched — no two-writers hazard).
-        // A SPLIT button (launch-model picker): the primary face keeps the one-click default fork;
-        // the chevron opens the shared "Default + models" picker (AgentModelMenu.h), the fork
-        // starting on the picked `--model <id>` — same shape as the Open-New split button below.
+        // It opens the fork dialog (AI_TITLES.md §14: title, model, an optional first message, and the
+        // question about a turn the session is in the middle of).
         {
-            winrt::Microsoft::UI::Xaml::Controls::SplitButton forkBtn;
-            forkBtn.Content(winrt::box_value(winrt::hstring{ L"Fork here" }));
-            SessSetTip(forkBtn, L"Fork here", winrt::hstring{ L"Branch a new conversation off this one \x2014 it starts with the same history but writes its own from there, so the original is left exactly as it is. Safe even while the session is running. The \x25BE picks which model the fork starts on. " } + AgentModelEditHint());
+            Button forkBtn;
+            forkBtn.Content(winrt::box_value(winrt::hstring{ L"Fork here\x2026" }));
+            SessSetTip(forkBtn, L"Fork here", L"Branch a new conversation off this one \x2014 it starts with the same history but writes its own from there, so the original is left exactly as it is. Safe even while the session is running. Its dialog asks for the title, the model and an optional first message.");
             // A never-prompted row's display title is the page's placeholder — pass empty so the
             // fork seam derives a smart name instead of "(no prompt yet) (fork)".
             const std::wstring forkTitle = row->msgs > 0 ? title : std::wstring{};
-            const auto forkHere = [this, id, dir, forkTitle](winrt::hstring model) {
-                Dispatcher().RunAsync(CoreDispatcherPriority::Normal, [weak = get_weak(), id, dir, forkTitle, model]() {
+            forkBtn.Click([this, id, dir, forkTitle](const winrt::Windows::Foundation::IInspectable&, const RoutedEventArgs&) {
+                Dispatcher().RunAsync(CoreDispatcherPriority::Normal, [weak = get_weak(), id, dir, forkTitle]() {
                     if (auto self = weak.get())
                     {
-                        // HOOKS.md "Interrupted turns": asked first when the session is in the middle of a turn.
                         ForkLaunchRequest request;
                         request.sourceId = id;
                         request.dir = dir;
                         request.title = forkTitle;
-                        request.model = std::wstring{ model };
-                        request.origin = L"sessions-detail";
+                        request.place.origin = L"sessions-detail";
                         self->_ForkAskingAboutRunningTurn(std::move(request));
                     }
                 });
-            };
-            forkBtn.Click([forkHere](const winrt::Microsoft::UI::Xaml::Controls::SplitButton&, const winrt::Microsoft::UI::Xaml::Controls::SplitButtonClickEventArgs&) {
-                forkHere(winrt::hstring{}); // the primary face = Default (exactly the old button)
             });
-            {
-                MenuFlyout modelMenu;
-                AgentFillModelPickItems(modelMenu.Items(), ::Agentmaster::LaunchMenuEntries(_appSettings.launchModels), forkHere, _ModelSpecifyOpener(), _AddPresetsOpener());
-                forkBtn.Flyout(modelMenu);
-            }
             actions.Children().Append(forkBtn);
         }
-        // Open New Session Here — a SPLIT button (launch-model picker): the primary face keeps the
-        // one-click default spawn this always was; the chevron opens the SAME "Default + models"
-        // picker every "Open New Session Here" menu grew (the shared AgentModelMenu.h recipe), so
-        // the detail pane and the row menu can never drift.
-        winrt::Microsoft::UI::Xaml::Controls::SplitButton fresh;
-        fresh.Content(winrt::box_value(winrt::hstring{ L"Open New Session Here" }));
-        SessSetTip(fresh, L"Open New Session Here", winrt::hstring{ L"Start a brand-new Claude session in this session's working directory \x2014 same folder, no shared history. The \x25BE picks which model it starts on. " } + AgentModelEditHint());
-        const auto spawnFreshHere = [this, dir](winrt::hstring model) {
-            Dispatcher().RunAsync(CoreDispatcherPriority::Normal, [weak = get_weak(), dir, model]() {
-                if (auto self = weak.get())
-                {
-                    self->_SpawnClaudeSession(winrt::hstring{ dir }, winrt::hstring{ L"" }, static_cast<uint32_t>(-1), model);
-                }
-            });
-        };
-        fresh.Click([spawnFreshHere](const winrt::Microsoft::UI::Xaml::Controls::SplitButton&, const winrt::Microsoft::UI::Xaml::Controls::SplitButtonClickEventArgs&) {
-            spawnFreshHere(winrt::hstring{}); // the primary face = Default (exactly the old button)
+        // Open New Session Here… — the new-session card on this session's folder, as the row menu's (which
+        // opens its session in the background, where this one comes to the front).
+        Button fresh;
+        fresh.Content(winrt::box_value(winrt::hstring{ L"Open New Session Here\x2026" }));
+        SessSetTip(fresh, L"Open New Session Here", L"Start a brand-new Claude session in this session's folder \x2014 same folder, no shared history. Its card asks for the title, the model and an optional first message.");
+        fresh.Click([this, id, dir](const winrt::Windows::Foundation::IInspectable&, const RoutedEventArgs&) {
+            LaunchPlace place;
+            place.origin = L"sessions-detail";
+            _LauncherOpenForMenu(dir, id, std::move(place)); // never throws; it opens a tick later
         });
-        {
-            MenuFlyout modelMenu;
-            AgentFillModelPickItems(modelMenu.Items(), ::Agentmaster::LaunchMenuEntries(_appSettings.launchModels), spawnFreshHere, _ModelSpecifyOpener(), _AddPresetsOpener());
-            fresh.Flyout(modelMenu);
-        }
         actions.Children().Append(fresh);
         _sessionsDetailHost.Children().Append(actions);
 

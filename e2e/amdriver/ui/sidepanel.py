@@ -21,7 +21,10 @@ of Claude, Codex and the Windows Terminal profiles; below the row, for a new Cla
 (`#am.launcher.presets`; `…preset.<preset id>` or `…preset.add`), the lit pill's ItemStatus "selected"; then the footer
 (`#am.launcher.sessions`, `#am.launcher.settings`, `#am.launcher.terminal`). The folder list hangs under the whole card. The
 box opens on the FOCUSED TAB's folder, and Enter in the box launches (no longer only commits the path). Launch has no hover
-menu in this card (the models are the pills).
+menu in this card (the models are the pills). A build of 2026-12-25 or later (NOT BUILT on that day) has two rows more, for a
+new Claude session only, right under the launch row: the first MESSAGE and the TITLE (launchdialogs.OpeningRows, `rows`; a
+typed message makes Launch read "Launch & send"), and the same card opens from every menu's "New Session Here…" /
+"Open New Session Here…", at the pointer, on that session's folder, the caret in the message box.
 
 Accessibility metadata (E2E_TESTING.md §6.3; a build of 2026-10-23 or later — NOT in 0.8.0): the header's controls
 have AutomationIds (am.side.launch / filter / sum / scope / sort / scrollToTab / dock / collapse, the strip's
@@ -1201,6 +1204,7 @@ class LauncherCard:
 
     Attributes:
         window: The MainWindow.
+        rows: Its MESSAGE and TITLE rows (a build of 2026-12-25 or later; rows.shown() says whether they are there).
     """
 
     def __init__(self, window) -> None:
@@ -1211,7 +1215,9 @@ class LauncherCard:
         Returns:
             None.
         """
+        from .launchdialogs import OpeningRows  # here: launchdialogs reads this module too
         self.window = window
+        self.rows = OpeningRows("am.launcher", self.element)
 
     def popups(self) -> list[uia.Element]:
         """The content's in-window popups.
@@ -1266,8 +1272,10 @@ class LauncherCard:
         if card is None:
             raise LookupError("the + card is closed")
         for el in card.find_all(role="button", max_depth=3):
-            # The launcher panel's shells read "Open <profile>" / "Create & Open <profile>" (LaunchButtonLabel).
-            if el.name in LAUNCH_NAMES or el.name.startswith("Open ") or el.name.startswith("Create & Open "):
+            # The launcher panel's shells read "Open <profile>" / "Create & Open <profile>", and a typed first message makes a
+            # Claude launch read "Launch & send" (LaunchButtonLabel).
+            if (el.name in LAUNCH_NAMES or el.name in ("Launch & send", "Create, launch & send")
+                    or el.name.startswith("Open ") or el.name.startswith("Create & Open ")):
                 return el
         raise LookupError("the + card has no Launch button")
 

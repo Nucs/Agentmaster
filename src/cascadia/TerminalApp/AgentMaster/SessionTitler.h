@@ -19,6 +19,12 @@
 // Both calls read the settings fresh per job: the model, and the INSTRUCTIONS — the system prompt the user may rewrite in the
 // cog's two boxes (AppSettings::aiTitleInstructions / aiRetitleInstructions, AI_TITLES.md §7a; "" = the built-in prompt) —
 // written to the profile's ai-title folder for the call to read.
+//
+// The titles SUGGESTED in the launch dialogs (AI_TITLES.md §14; the pure half is TitleSuggest.h) are asked for here too, each on
+// a thread of its own: a dialog waits on screen for them, so they never stand behind the naming queue. A request is a TICKET. The
+// dialog hears its answer (RequestTitleSuggestions), drops it when it closes or asks again (CancelTitleSuggestions), or — when the
+// user launches before the answer is there — hands the ticket to the new session (LandTitleSuggestionsOn), whose title it then
+// becomes. A fork whose title nobody chose is named again from its first prompt (NoteForkForAiSessionTitle).
 
 #pragma once
 
@@ -180,6 +186,82 @@ namespace Agentmaster
     /// <returns>What happened.</returns>
     /// <exception cref="std::bad_alloc">If a copy cannot be allocated; nothing was written then.</exception>
     AiRetitleWrite WriteAiRetitle(SessionRegistry& registry, const std::wstring& sessionId, const std::wstring& shown, const std::optional<std::wstring>& storedBefore, const std::wstring& title);
+
+    // ===== titles suggested in the launch dialogs (AI_TITLES.md §14) ======================================================
+
+    /// <summary>One request for suggested titles: what the dialog knows about the session that is about to start.</summary>
+    struct TitleSuggestRequest
+    {
+        bool fork{ false }; // the fork dialog asks (else the new-session card)
+        // The first message typed in the dialog (NormalizeOpeningMessage's text). Blank, or a command, = none: the titles are then a
+        // guess - a fork's from its source's conversation, a new session's from the folder and the tab the user was on.
+        std::wstring message;
+        std::wstring folder; // the folder the session will work in
+        std::wstring automaticTitle; // the name the launch gives by itself: never offered
+        std::wstring sourceId; // a fork: the session it is forked from (its transcript is read for a guess)
+        std::wstring sourceTitle; // a fork: that session's title now: never offered
+        std::wstring previousId; // a new session: the session of the tab the user was on a moment ago ("" = none)
+        std::vector<std::wstring> seen; // every title this dialog offered so far: a refresh must bring new ones
+    };
+
+    /// <summary>What came of one request.</summary>
+    struct TitleSuggestAnswer
+    {
+        std::vector<std::wstring> titles; // best first, at most three (a second line after a lone CR); empty = none came
+        std::wstring why; // why none came: a plain sentence for a tooltip, no trailing period ("" when titles came)
+        int64_t tookMs{ 0 }; // from the request to the answer
+    };
+
+    /// <summary>
+    /// Called ONCE with a request's answer, on a thread of the titler's; never after CancelTitleSuggestions returned for a request
+    /// that was still running, and never for one handed to LandTitleSuggestionsOn. Must not throw (caught and logged, Rule #18).
+    /// ⚠ Hold the dialog WEAKLY and hop to its UI thread: a call may already be on its way when the dialog closes.
+    /// </summary>
+    using TitleSuggestDone = std::function<void(uint64_t ticket, const TitleSuggestAnswer& answer)>;
+
+    /// <summary>
+    /// Asks for titles for a session that is about to start. Cheap and non-blocking: a lock and a thread start; the thread reads
+    /// what the request needs and runs one hidden claude (~1-3 s). Works whatever the cog's AI-title switches say: the caller
+    /// decides when to ask by itself, and the refresh button always may. Uses the AI titles' model setting, and the first-prompt
+    /// naming's instructions as the style rules.
+    /// </summary>
+    /// <param name="request">What to go on.</param>
+    /// <param name="done">Called once with the answer. May be empty when the ticket is handed to a session at once
+    /// (LandTitleSuggestionsOn): the answer then goes to that session, and nobody else waits for it.</param>
+    /// <returns>The request's ticket, or 0 when nothing was asked (the titler is not running, too many requests are, or a failure,
+    /// which is logged): `done` is never called then.</returns>
+    uint64_t RequestTitleSuggestions(TitleSuggestRequest request, TitleSuggestDone done) noexcept;
+
+    /// <summary>
+    /// Nobody waits for this request any more: its claude is ended within ~100 ms, and its answer is forgotten when it is there
+    /// already. Also how a dialog says that it took the answer. An unknown ticket, 0 and one that was handed to a session do
+    /// nothing.
+    /// </summary>
+    /// <param name="ticket">RequestTitleSuggestions' ticket.</param>
+    void CancelTitleSuggestions(uint64_t ticket) noexcept;
+
+    /// <summary>
+    /// The user launched before the titles were there: hands the request to the session that just started. Its best title becomes
+    /// the session's the moment it comes — at once when it is there already — but only while the session still carries the title it
+    /// opened with (a rename always wins). Until then the session's title pulses, as while a title asked for by a menu is written
+    /// (AiRetitleInProgress).
+    /// </summary>
+    /// <param name="ticket">The ticket. 0 and an unknown one do nothing.</param>
+    /// <param name="sessionId">The new session.</param>
+    /// <param name="from">The title it opened with.</param>
+    /// <param name="staysOpen">The titles are a guess made without a message: the one that lands stays open, so the session's
+    /// first real prompt names it again (its mark moves along). False: the title that lands is the session's.</param>
+    void LandTitleSuggestionsOn(uint64_t ticket, const std::wstring& sessionId, const std::wstring& from, bool staysOpen) noexcept;
+
+    /// <summary>
+    /// A fork started with a title nobody chose, and its first prompt may name it: remembers which session it was forked from, so
+    /// that naming can say what the FORK does (the record forgets its source with the fork's first hook). In memory only: after a
+    /// restart such a fork is named like a new session.
+    /// </summary>
+    /// <param name="forkId">The fork.</param>
+    /// <param name="sourceId">Its source.</param>
+    /// <param name="sourceTitle">The source's title at the fork.</param>
+    void NoteForkForAiSessionTitle(const std::wstring& forkId, const std::wstring& sourceId, const std::wstring& sourceTitle) noexcept;
 
     /// <summary>
     /// Starts the AI titles for this process: the titler keeps the registry WEAKLY (a job that outlives the engine's teardown

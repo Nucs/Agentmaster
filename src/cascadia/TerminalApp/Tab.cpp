@@ -9,7 +9,6 @@
 #include "Tab.g.cpp"
 #include "TabHeaderControl.h" // Agentmaster (bookmark tags): get_self — the badge-hover til::events aren't projected
 #include "AgentCopyActions.h" // Agentmaster: kTranscriptCopyMenu — the shared Copy ▸ Transcript submenu (its levels, tooltips and codes)
-#include "AgentModelMenu.h" // Agentmaster (launch-model picker): AgentFillModelPickItems — the shared "New Session Here ▸ <model>" submenu recipe
 #include "AgentPanelFocus.h" // Agentmaster (TCM-K2): AgentFocusInOpenPopup — the context menu's Closed hand-back stands aside for a panel a menu item opened
 #include "AgentMenuHeaderClick.h" // Agentmaster (2026-11-14): AgentWireSubmenuHeaderClick — a click on the "Deactivate" line itself parks this tab, one on the "Close" line closes it (2026-12-24)
 #include "AgentAutomation.h" // Agentmaster (accessibility, E2E_TESTING.md §6.3): the tab item's AutomationId + ItemStatus (SetAgentAutomationSession)
@@ -2774,24 +2773,8 @@ namespace winrt::TerminalApp::implementation
             WUX::Controls::ToolTipService::SetToolTip(_duplicateTabMenuItem, box_value(duplicateTabToolTip));
             Automation::AutomationProperties::SetHelpText(_duplicateTabMenuItem, duplicateTabToolTip);
 
-            // The SUBMENU twin (Agentmaster, launch-model picker): "Fork session" expanded into
-            // Default + one item per configured model — a fork is a launch (`--resume <src>
-            // --fork-session …`), so `--model <id>` picks what the FORKED session starts on. The
-            // page repopulates it at flyout-open (SetForkSessionModels) and shows it ONLY for a
-            // managed CLAUDE tab (a Codex fork takes no --model; a plain shell tab's "Fork
-            // session" is really WT's duplicate-tab); the plain item above shows otherwise.
-            // Starts collapsed — the first flyout-open decides which of the pair shows.
-            Controls::FontIcon forkSubSymbol;
-            forkSubSymbol.FontFamily(Media::FontFamily{ L"Segoe Fluent Icons, Segoe MDL2 Assets" });
-            forkSubSymbol.Glyph(L"\xF5ED"); // Duplicate (same as the plain item)
-
-            _forkSessionSubMenu.Text(RS_(L"DuplicateTabText"));
-            _forkSessionSubMenu.Icon(forkSubSymbol);
-            _forkSessionSubMenu.Visibility(WUX::Visibility::Collapsed);
-
-            const auto forkSubToolTip = winrt::hstring{ L"Fork this session \x2014 branch its conversation into a new, independent session; the original is untouched. Pick the model the fork starts on, or Default. Edit the list in the Manager's Settings (\x2699) \x2192 Sessions \x2192 Launch models." };
-            WUX::Controls::ToolTipService::SetToolTip(_forkSessionSubMenu, box_value(forkSubToolTip));
-            Automation::AutomationProperties::SetHelpText(_forkSessionSubMenu, forkSubToolTip);
+            // Agentmaster (AI_TITLES.md §14): a managed Claude tab's line reads "Fork session…" and opens the fork dialog;
+            // SetAgentLaunchLines sets its words and its tooltip at every open.
         }
 
         {
@@ -2854,9 +2837,10 @@ namespace winrt::TerminalApp::implementation
         }
 
         {
-            // "New Session Here" (Agentmaster) — spawn a managed agent session in this tab's working
-            // dir (a new, independent conversation). The page computes the dir + agent kind (Codex vs
-            // Claude) and does the spawn, so this only raises the request (modelId "" = Default).
+            // "New Session Here" (Agentmaster) — a managed agent session in this tab's working dir (a new,
+            // independent conversation). The page computes the dir + agent kind and opens the new-session card
+            // (a Codex tab's line starts a Codex session at once), so this only raises the request.
+            // SetAgentLaunchLines sets its words and its tooltip at every open (AI_TITLES.md §14).
             Controls::FontIcon newSessionSymbol;
             newSessionSymbol.FontFamily(Media::FontFamily{ L"Segoe Fluent Icons, Segoe MDL2 Assets" });
             newSessionSymbol.Glyph(L"\xE710"); // Add
@@ -2864,7 +2848,7 @@ namespace winrt::TerminalApp::implementation
             _newSessionHereMenuItem.Click([weakThis](auto&&, auto&&) {
                 if (auto tab{ weakThis.get() })
                 {
-                    tab->NewSessionHereRequested.raise(winrt::hstring{});
+                    tab->NewSessionHereRequested.raise();
                 }
             });
             _newSessionHereMenuItem.Text(RS_(L"NewSessionHereText"));
@@ -2874,26 +2858,6 @@ namespace winrt::TerminalApp::implementation
 
             WUX::Controls::ToolTipService::SetToolTip(_newSessionHereMenuItem, box_value(newSessionHereToolTip));
             Automation::AutomationProperties::SetHelpText(_newSessionHereMenuItem, newSessionHereToolTip);
-
-            // The SUBMENU twin (Agentmaster, launch-model picker): the same "New Session Here",
-            // expanded into Default + one item per configured model. The page repopulates it at
-            // flyout-open (SetNewSessionModels — the models live in AppSettings.launchModels and
-            // are editable without a restart) and shows exactly ONE of the pair: the submenu for
-            // a Claude/shell tab, the plain item above for a Codex tab (Claude models don't apply)
-            // or an empty list. Starts collapsed — the first flyout-open decides which shows.
-            Controls::FontIcon newSessionSubSymbol;
-            newSessionSubSymbol.FontFamily(Media::FontFamily{ L"Segoe Fluent Icons, Segoe MDL2 Assets" });
-            newSessionSubSymbol.Glyph(L"\xE710"); // Add (matches the plain item)
-
-            _newSessionHereSubMenu.Text(RS_(L"NewSessionHereText"));
-            _newSessionHereSubMenu.Icon(newSessionSubSymbol);
-            _newSessionHereSubMenu.Visibility(WUX::Visibility::Collapsed);
-
-            // The tooltip carries the picker + where the model list is edited (the user asked the
-            // tooltip to say so); the base sentence is the plain item's resource.
-            const auto newSessionSubToolTip = newSessionHereToolTip + winrt::hstring{ L" \x2014 pick the model it starts on, or Default. Edit the list in the Manager's Settings (\x2699) \x2192 Sessions \x2192 Launch models." };
-            WUX::Controls::ToolTipService::SetToolTip(_newSessionHereSubMenu, box_value(newSessionSubToolTip));
-            Automation::AutomationProperties::SetHelpText(_newSessionHereSubMenu, newSessionSubToolTip);
         }
 
         {
@@ -2943,11 +2907,9 @@ namespace winrt::TerminalApp::implementation
         contextMenuFlyout.Items().Append(_findMenuItem);
         contextMenuFlyout.Items().Append(Controls::MenuFlyoutSeparator{}); // Agentmaster: separator above "New Session Here" — sets export/find apart from the session ops (new/restart/fork)
         contextMenuFlyout.Items().Append(_newSessionHereMenuItem); // Agentmaster: "New Session Here" directly above "Restart session"
-        contextMenuFlyout.Items().Append(_newSessionHereSubMenu); // Agentmaster (launch-model picker): its submenu twin — SetNewSessionModels shows exactly one of the pair, so they occupy one visual slot
         contextMenuFlyout.Items().Append(_restartConnectionMenuItem);
         // Agentmaster: place "Fork session" directly below "Restart session"
         contextMenuFlyout.Items().Append(_duplicateTabMenuItem);
-        contextMenuFlyout.Items().Append(_forkSessionSubMenu); // Agentmaster (launch-model picker): its submenu twin — SetForkSessionModels shows exactly one of the pair, so they occupy one visual slot
         contextMenuFlyout.Items().Append(menuSeparator);
 
         _AppendDeactivateMenuItems(contextMenuFlyout); // Agentmaster (deactivate): "Deactivate ▸" directly ABOVE "Close ▸" — park it vs end it
@@ -3044,8 +3006,8 @@ namespace winrt::TerminalApp::implementation
         _findMenuItem = Controls::MenuFlyoutItem{};
         _restartConnectionMenuItem = Controls::MenuFlyoutItem{};
         _newSessionHereMenuItem = Controls::MenuFlyoutItem{};
-        _newSessionHereSubMenu = Controls::MenuFlyoutSubItem{};
-        _forkSessionSubMenu = Controls::MenuFlyoutSubItem{};
+        _newSessionLineAsks.reset(); // fresh lines wear the builder's words: SetAgentLaunchLines writes them again
+        _forkLineAsks.reset();
         _markUnreadMenuItem = Controls::MenuFlyoutItem{};
         _openInExplorerMenuItem = Controls::MenuFlyoutItem{};
         _triageMoveMenuItem = Controls::MenuFlyoutItem{};
@@ -3496,18 +3458,8 @@ namespace winrt::TerminalApp::implementation
         _deactivateWaitingTabsMenuItem.IsEnabled(enabled);
     }
 
-    // Agentmaster (launch-model picker): choose which "New Session Here" form this tab's context menu
-    // shows and (re)populate the submenu form. Page-driven at flyout-open — the page parses the LIVE
-    // AppSettings.launchModels (editable in the cog without a restart) and resolves the tab's agent
-    // kind. A Codex tab (the models are Claude models — a codex spawn takes no --model) or an EMPTY
-    // list keeps the PLAIN item; otherwise the submenu shows: Default + one item per model, every
-    // click raising NewSessionHereRequested with its model id ("" for Default) — the page spawns.
-    // The rebuild is change-gated on the joined list (_newSessionModelsKey) so the usual flyout-open
-    // with an unchanged settings list touches nothing. PRESETS: `addPresets` is the page's "Add
-    // presets…" opener, passed only while the user has no preset at all; the submenu then ends with
-    // that item. An EMPTY list keeps the plain item even then (a user who cleared the launch models
-    // asked for the one-click Default; the other surfaces still offer "Add presets…").
-    void Tab::SetNewSessionModels(const std::vector<std::pair<std::wstring, std::wstring>>& models, bool isCodex, std::function<void(std::function<void(winrt::hstring)>)> specify, std::function<void()> addPresets)
+    // Agentmaster (AI_TITLES.md §14): see Tab.h.
+    void Tab::SetAgentLaunchLines(bool newSessionAsks, bool forkAsks)
     {
         ASSERT_UI_THREAD();
 
@@ -3517,96 +3469,28 @@ namespace winrt::TerminalApp::implementation
         {
             return;
         }
-
-        const bool plain = isCodex || models.empty();
-        _newSessionHereMenuItem.Visibility(plain ? WUX::Visibility::Visible : WUX::Visibility::Collapsed);
-        _newSessionHereSubMenu.Visibility(plain ? WUX::Visibility::Collapsed : WUX::Visibility::Visible);
-        if (plain)
+        // A tooltip is an element of its own (upstream's ToolTipService here), so a line is dressed only when its answer changed.
+        const auto dress = [](const Controls::MenuFlyoutItem& item, const winrt::hstring& text, const winrt::hstring& tip) {
+            item.Text(text);
+            WUX::Controls::ToolTipService::SetToolTip(item, box_value(tip));
+            Automation::AutomationProperties::SetHelpText(item, tip);
+        };
+        if (_newSessionLineAsks != newSessionAsks)
         {
-            return; // keep the last-built submenu items around — the key gate makes a flip back free
+            _newSessionLineAsks = newSessionAsks;
+            const auto text = RS_(L"NewSessionHereText");
+            dress(_newSessionHereMenuItem,
+                  newSessionAsks ? text + L"\x2026" : text,
+                  newSessionAsks ? winrt::hstring{ L"Start a new, independent session in this tab's folder. Its card asks for the title, the model and an optional first message." } : RS_(L"NewSessionHereToolTip"));
         }
-        std::wstring key;
-        for (const auto& [name, id] : models)
+        if (_forkLineAsks != forkAsks)
         {
-            key += name;
-            key += L'\x1F'; // unit separator — can't appear in a settings-typed name/id line
-            key += id;
-            key += L'\x1E';
+            _forkLineAsks = forkAsks;
+            const auto text = RS_(L"DuplicateTabText");
+            dress(_duplicateTabMenuItem,
+                  forkAsks ? text + L"\x2026" : text,
+                  forkAsks ? winrt::hstring{ L"Fork this session \x2014 branch its conversation into a new, independent session; the original is untouched. Its dialog asks for the title, the model and an optional first message." } : RS_(L"DuplicateTabToolTip"));
         }
-        // The "Add presets…" item comes and goes with the opener (the user adds or deletes the last preset), and a
-        // HIDDEN preset leaves `models` unchanged while taking the item away — so its presence is part of the key.
-        key += addPresets ? L"\x1D+add-presets" : L"\x1D";
-        if (key == _newSessionModelsKey && _newSessionHereSubMenu.Items().Size() > 0)
-        {
-            return; // unchanged list — skip the item churn
-        }
-        _newSessionModelsKey = key;
-        _newSessionHereSubMenu.Items().Clear();
-        auto weakThis{ get_weak() };
-        AgentFillModelPickItems(
-            _newSessionHereSubMenu.Items(), models, [weakThis](winrt::hstring model) {
-                if (auto tab{ weakThis.get() })
-                {
-                    tab->NewSessionHereRequested.raise(model);
-                }
-            },
-            specify,
-            addPresets);
-    }
-
-    // Agentmaster (launch-model picker): the "Fork session" twin of SetNewSessionModels — swap the
-    // plain item (WT's repurposed duplicate-tab, whose click dispatches the DuplicateTab action) for
-    // the submenu form and (re)populate it. Shown ONLY for a managed CLAUDE tab with a non-empty
-    // list: a fork is a launch, so the pick rides `--model <id>` onto the forked session's
-    // commandline; a Codex fork takes no --model, and a shell tab's "Fork session" is really a
-    // duplicate — both keep the plain item. Submenu picks raise ForkSessionRequested (the page
-    // routes to _ForkManagedSessionById with the clicked tab's placement); the plain item keeps its
-    // action dispatch, which reaches the same fork seam with model = Default. Change-gated like
-    // SetNewSessionModels so an unchanged settings list costs nothing at flyout-open; `addPresets`
-    // works as there (the "Add presets…" item while the user has no preset; part of the key).
-    void Tab::SetForkSessionModels(const std::vector<std::pair<std::wstring, std::wstring>>& models, bool isManagedClaude, std::function<void(std::function<void(winrt::hstring)>)> specify, std::function<void()> addPresets)
-    {
-        ASSERT_UI_THREAD();
-
-        // Agentmaster (PRESSURE_POINTS.md item 4, stage 3): nothing to set before the menu's first open; the page sets
-        // this again at every open (TerminalPage::_PrepareTabContextMenu), right after building the menu.
-        if (!_contextMenuBuilt)
-        {
-            return;
-        }
-
-        const bool plain = !isManagedClaude || models.empty();
-        _duplicateTabMenuItem.Visibility(plain ? WUX::Visibility::Visible : WUX::Visibility::Collapsed);
-        _forkSessionSubMenu.Visibility(plain ? WUX::Visibility::Collapsed : WUX::Visibility::Visible);
-        if (plain)
-        {
-            return; // keep the last-built submenu items around — the key gate makes a flip back free
-        }
-        std::wstring key;
-        for (const auto& [name, id] : models)
-        {
-            key += name;
-            key += L'\x1F'; // unit separator — can't appear in a settings-typed name/id line
-            key += id;
-            key += L'\x1E';
-        }
-        key += addPresets ? L"\x1D+add-presets" : L"\x1D"; // the "Add presets…" item's presence (see SetNewSessionModels)
-        if (key == _forkModelsKey && _forkSessionSubMenu.Items().Size() > 0)
-        {
-            return; // unchanged list — skip the item churn
-        }
-        _forkModelsKey = key;
-        _forkSessionSubMenu.Items().Clear();
-        auto weakThis{ get_weak() };
-        AgentFillModelPickItems(
-            _forkSessionSubMenu.Items(), models, [weakThis](winrt::hstring model) {
-                if (auto tab{ weakThis.get() })
-                {
-                    tab->ForkSessionRequested.raise(model);
-                }
-            },
-            specify,
-            addPresets);
     }
 
     // Agentmaster (FAVORITES.md): show/hide the "★ Favorite & close all tabs" close-submenu item. Unlike

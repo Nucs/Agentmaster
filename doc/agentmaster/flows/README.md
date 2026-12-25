@@ -271,7 +271,10 @@ to open and closed, then to only closed ones (SP-24); a strip in the ⋯ menu sh
 stand by the terminal, going to the tab you were at or, by a setting they share with the tab row's pair, to the tab on the left or
 right (SP-25; SIDE_PANEL.md §2w, TAB_TRAIL.md *What a click on ‹ › does*) · a side-panel card says how many prompts wait in its
 session's queue and whether they go by themselves or stand still, and that the last one failed; the funnel's By Queue section, a ⏳
-circle on the counts line and the right-click menus filter by it (SP-26; SIDE_PANEL.md §2l *By Queue*; no test written yet).
+circle on the counts line and the right-click menus filter by it (SP-26; SIDE_PANEL.md §2l *By Queue*; no test written yet) ·
+every New Session Here… and Fork session… opens a dialog, with no submenu of models: the title — the user's own, or one of
+three the AI suggests, ⟳ for new ones —, an optional first message that the session starts with, the model and the preset; the
+fork dialog also holds the question about an unfinished turn (TCM-14, INT-06 phase 5; AI_TITLES.md §14).
 
 **The regression base** — older behaviors the recent releases build on, covered because every new feature leans on
 them: the /handover family (HND-01, HND-03, HND-04, HND-05, HND-07, HND-08), the Sessions browser (SES-01, SES-02,
@@ -460,6 +463,7 @@ stalled the app's UI thread) — reruns `pqr6`–`pqr8`.
 | TCM-09 | phases 1–5 | `…::test_close_tab_asks_and_keeps_the_session`, `…::test_close_other_tabs_asks_once`, `…::test_triage_item_follows_the_state` |
 | TCM-11 | phases 1, 2, 4 (`needs_fix` TCM-F1: a build since 2026-11-14; written 2026-12-24, never run) | `…::test_click_on_deactivate_parks_this_tab` |
 | TCM-13 | phases 1–3, E1; SP-02 phase 11 (`needs_fix` TCM-F2: a build with Close's own click; written 2026-12-24, never run) | `…::test_click_on_close_closes_this_tab`, `test_side_panel.py::test_card_menu_close_line_closes_the_cards_tab` |
+| TCM-14 | phases 1–7 (`needs_fix` TCM-F3: a build with the launch dialogs; written 2026-12-25, never run; phase 7 is INT-06's phase 5 with "Fork uninterrupted") | `test_launch_dialogs.py::test_fork_dialog_of_a_session_at_rest`, `…::test_fork_with_a_title_and_a_first_message`, `…::test_new_session_card_from_a_menu`, `…::test_a_message_the_command_line_cannot_carry`, `…::test_refresh_brings_three_titles`, `…::test_typed_text_survives_a_click_outside`, `…::test_a_forks_message_waits_for_the_turn` |
 | TAB-01 | phases 1–4, E4, E7, E8 (E8 in the scopes test; phase 4's Shift+Click on the tab: `needs_fix`, a build with TAB-K4's fix) | `test_tab_lifecycle.py::test_deactivate_parks_the_session_and_a_click_wakes_it`, `…::test_a_parked_tab_starts_in_place_and_survives_a_restart`, `…::test_shift_click_on_a_parked_tab_starts_it_in_place` |
 | TAB-02 | phases 1–6, E1, E3; phases 7–8 and E1's idle gate (`needs_fix` TAB-F1: 0.8.1 holds it); phases 9–10 and E1's Waiting-for-you gate (`needs_fix` TAB-F2, NOT BUILT: no build has run them) | `test_tab_lifecycle.py::test_deactivate_scopes`, `…::test_deactivate_all_idle_tabs`, `…::test_deactivate_idle_tabs_asks_which_windows`, `…::test_deactivate_all_waiting_tabs`, `…::test_deactivate_waiting_tabs_asks_which_windows` |
 | TAB-03 | phases 3–5, E1, E5 (phases 1–2: TCM-09's tests) | `test_tab_lifecycle.py::test_unfavorite_and_close`, `…::test_close_of_same_folder_across_windows` |

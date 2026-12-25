@@ -1576,7 +1576,7 @@ namespace Agentmaster
         std::wstring keyEnv; // the key's variable name, looked up in Agentmaster's env, then in Windows
     };
 
-    // The snapshot a PLAIN model pick takes ("Open New Session Here ▸ Fable"): just the model, so a resume
+    // The snapshot a PLAIN model pick takes (a launch dialog's MODEL pill "Fable"): just the model, so a resume
     // keeps the model the session started on.
     //   model - the picked model id.
     // Returns the snapshot.
@@ -2222,10 +2222,10 @@ namespace Agentmaster
         return std::wstring(1, kPresetTokenPrefix) + std::wstring{ id };
     }
 
-    // The model menus' entries: the launch models first, then every VISIBLE preset as {name, "@id"} in list
-    // order. AgentFillModelPickItems puts a separator before the first preset entry. With NO preset at all
-    // (ShouldOfferAddPresets) the entries are just the models, and the menu shows "Add presets…" in the presets'
-    // place instead (the host passes its opener).
+    // What a launch can be put on: the launch models first, then every VISIBLE preset as {name, "@id"} in list
+    // order. AgentFillModelPickItems puts a separator before the first preset entry, AgentFillTargetPills a row of
+    // its own. With NO preset at all (ShouldOfferAddPresets) the entries are just the models, and "Add presets…"
+    // shows in the presets' place instead (the host passes its opener).
     //   models - ParseLaunchModels(AppSettings::launchModels).
     //   cfg    - the presets config.
     // Returns {display name, launch target} pairs.
@@ -2307,7 +2307,7 @@ namespace Agentmaster
         {
             out += std::to_wstring(i + 1) + L". " + steps[i] + L"\n";
         }
-        out += L"\nYour presets are then listed at the bottom of this menu. An OpenRouter preset also needs your OpenRouter API key: type it in the OpenRouter block under PROVIDERS on the same tab, or set OPENROUTER_API_KEY.";
+        out += L"\nYour presets are then offered wherever you start or fork a session. An OpenRouter preset also needs your OpenRouter API key: type it in the OpenRouter block under PROVIDERS on the same tab, or set OPENROUTER_API_KEY.";
         return out;
     }
 

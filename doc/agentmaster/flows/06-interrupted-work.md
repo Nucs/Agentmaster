@@ -267,17 +267,23 @@ the fork's copy of the turn by itself, without the user racing to press Esc.
 
 **Phases**
 1. **Source running.** *Do:* `long [[mock bash "echo 1"; hold g1; reply "done"]]` (Running).
-2. **Fork.** *Do:* tab menu → Fork session. *Expect:* a dialog **Fork a session in the middle of a turn?** —
+2. **Fork.** *Do:* tab menu → Fork session…. *Expect:* the question **Fork a session in the middle of a turn?** —
    **Fork interrupted** (default) / **Fork uninterrupted** / **Cancel**; the text names a tool call the
-   fork would run again when there is one.
+   fork would run again when there is one. (Since 2026-12-25 it stands in the fork dialog, right above its
+   explanation and the buttons, under the title and message rows: flows/23 TCM-14; a dialog of its own before.)
 3. **Fork interrupted.** *Expect:* the fork's tab opens locked read-only (keyboard blocked); when its claude
    continues the turn (heartbeat `busy`) one Esc is written; if still running 1.5 s later, another (≤ 3).
    Then the lock is released. *Check:* [ENG] `stopForkedTurn` persisted; [MOCK] the fork's continuation
    request starts and is aborted; [TR] the fork's interrupt row.
 4. **Fork uninterrupted** (repeat). *Expect:* the fork runs the turn alongside the source.
+5. **With a first message** (2026-12-25, NOT BUILT; repeat phase 2 with a message typed in the dialog). *Expect:* the
+   explanation says when it goes; after **Fork interrupted** the stop watch's Esc comes first, then the message; after **Fork
+   uninterrupted** the turn ends first. The message is a prompt of its own, never sent into the turn, and the watch's Esc never
+   lands on it. A turn that ends in a question leaves it in the Prompt Queue. *Check:* [LOG] `[first-message] <fork8> queued …
+   after the turn it goes on with`, then `… handed to its input box (N characters, after the turn …)`.
 
 **Edge cases**
-- **E1 Every fork entry point asks:** tab menu Fork (+ its model submenu), Ctrl+Shift+D, board / tree /
+- **E1 Every fork entry point asks:** tab menu Fork, Ctrl+Shift+D, board / tree /
   side-panel card menus, Sessions row menu / detail pane / Resume-Fork dialog, the launch bar's and the "+"
   card's Fork.
 - **E2 The AI search's fork tool** → no dialog: since 2026-11-06 (NOT BUILT) the tool REFUSES while the fork
@@ -289,7 +295,7 @@ the fork's copy of the turn by itself, without the user racing to press Esc.
 - **E5 A dormant fork** (background) → the watch waits (1 s timer) until it starts.
 - **E6 Restart / restore / Deactivate of a "Fork interrupted" fork** → the watch re-arms while the next start
   would still continue a turn; a "Restart uninterrupted" answer (either restart question) clears the intent.
-- **E7 A fork-carry draft** (DRF-07) → held during the watch, then filled.
+- **E7 A fork-carry draft** (DRF-07) → held during the watch, then filled. With a first message nothing is carried.
 - **E8 The tab torn out to another window** → the watch ends; the intent stays for the next start.
 - **E9 The switch off where the fork runs** → no dialog (a fork only prepares the continuation).
 

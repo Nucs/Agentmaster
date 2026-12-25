@@ -622,9 +622,11 @@ namespace Agentmaster
     //   asides      — situation D: what the user ran over the cut-off turn (DescribeAsidesForQuestion; "" = nothing). Both
     //                 answers take it back for the fork, so it is said once, before them. Defaulted: a plain unfinished turn
     //                 has nothing over it.
+    //   message     — the fork dialog holds a first message (AI_TITLES.md §14): each answer then says when it is sent instead of
+    //                 "waits for you". Defaulted: without one the text is what it always was.
     // Returns the text (paragraphs separated by a blank line).
     // Throws std::bad_alloc only.
-    inline std::wstring ForkTurnQuestionBody(std::wstring_view title, bool resendsPrompt, std::wstring_view rerunTool, bool sourceRunning, std::wstring_view asides = {})
+    inline std::wstring ForkTurnQuestionBody(std::wstring_view title, bool resendsPrompt, std::wstring_view rerunTool, bool sourceRunning, std::wstring_view asides = {}, bool message = false)
     {
         std::wstring s = title.empty() ? std::wstring{ L"This session" } : (L"\x201C" + std::wstring{ title } + L"\x201D");
         s += sourceRunning ? L" is in the middle of a turn." : L" stopped in the middle of a turn.";
@@ -642,9 +644,11 @@ namespace Agentmaster
         {
             s += L" What you ran after it stopped (" + std::wstring{ asides } + L") stays out of the fork either way; the source keeps it.";
         }
-        s += L"\n\nFork interrupted: Agentmaster locks the fork's tab and presses Esc the moment the fork starts running, so the fork waits for you.";
+        s += message ? L"\n\nFork interrupted: Agentmaster locks the fork's tab and presses Esc the moment the fork starts running, then sends your message." :
+                       L"\n\nFork interrupted: Agentmaster locks the fork's tab and presses Esc the moment the fork starts running, so the fork waits for you.";
         s += L"\n\nFork uninterrupted: the fork runs the turn on its own";
-        s += sourceRunning ? L", beside the original." : L".";
+        s += sourceRunning ? L", beside the original" : L"";
+        s += message ? L", then gets your message." : L".";
         return s;
     }
 
@@ -704,10 +708,13 @@ namespace Agentmaster
     //   asides        — what the user ran after the error (DescribeAsidesForQuestion; "" = nothing — say a /login after
     //                   "Please run /login"): BOTH answers take the error back, so both move it onto the dead branch, and the
     //                   first paragraph says so (a fork's source keeps it). Defaulted so an older caller reads as before.
+    //   message       — the fork dialog holds a first message (AI_TITLES.md §14): each answer then says when it is sent. A fork's
+    //                   only; ignored for a restart, whose question has no message box. Defaulted: the text is what it was.
     // Returns the text (paragraphs separated by a blank line); the answers are named as the dialogs' buttons are.
     // Throws std::bad_alloc only.
-    inline std::wstring ApiErrorTurnQuestionBody(bool fork, std::wstring_view title, std::wstring_view errorText, bool resendsPrompt, AutoContinueAtRestart autoContinue, std::wstring_view offSource, std::wstring_view asides = {})
+    inline std::wstring ApiErrorTurnQuestionBody(bool fork, std::wstring_view title, std::wstring_view errorText, bool resendsPrompt, AutoContinueAtRestart autoContinue, std::wstring_view offSource, std::wstring_view asides = {}, bool message = false)
     {
+        const bool sends = fork && message;
         std::wstring s = L"The last turn of ";
         s += title.empty() ? std::wstring{ L"this session" } : (L"\x201C" + std::wstring{ title } + L"\x201D");
         s += L" stopped on an API error";
@@ -733,7 +740,9 @@ namespace Agentmaster
             {
                 s += L" (in " + std::wstring{ offSource } + L")";
             }
-            s += fork ? L", so the fork waits with the turn unfinished, and your next message there continues it." : L", so the restarted Claude waits with the turn unfinished, and your next message continues it.";
+            s += sends ? L", so nothing continues by itself: your message continues the turn." :
+                 fork  ? L", so the fork waits with the turn unfinished, and your next message there continues it." :
+                         L", so the restarted Claude waits with the turn unfinished, and your next message continues it.";
         }
         else
         {
@@ -744,6 +753,7 @@ namespace Agentmaster
                 s += fork ? L" (Claude Code's CLAUDE_CODE_RESUME_INTERRUPTED_TURN is not set here; this one fork sets it.)" :
                             L" (Claude Code's CLAUDE_CODE_RESUME_INTERRUPTED_TURN is not set here; this one restart sets it.)";
             }
+            s += sends ? L" It gets your message when that turn is done." : L"";
         }
         // "Interrupted" takes the error back too (the user's rule of 2026-11-06: "interrupted keeps but replaces error with
         // regular interrupt"): the continuation the take-back lets start is stopped by ONE Esc, so the turn waits with Claude
@@ -751,13 +761,15 @@ namespace Agentmaster
         // is gone and the turn simply waits.
         if (autoContinue == AutoContinueAtRestart::OffInSettings)
         {
-            s += fork ? L"\n\nFork interrupted: Agentmaster takes the error back for the fork too, and the fork waits for you." :
-                        L"\n\nRestart interrupted: Agentmaster takes the error back too, and the restarted Claude waits for you.";
+            s += sends ? L"\n\nFork interrupted: Agentmaster takes the error back for the fork too, then sends your message." :
+                 fork  ? L"\n\nFork interrupted: Agentmaster takes the error back for the fork too, and the fork waits for you." :
+                         L"\n\nRestart interrupted: Agentmaster takes the error back too, and the restarted Claude waits for you.";
         }
         else
         {
-            s += fork ? L"\n\nFork interrupted: Agentmaster takes the error back for the fork too, then locks the fork's tab and presses Esc the moment the fork starts the turn, so it waits for you with a regular interrupt in place of the error." :
-                        L"\n\nRestart interrupted: Agentmaster takes the error back too, then presses Esc the moment the restarted Claude starts the turn, so it waits for you with a regular interrupt in place of the error.";
+            s += sends ? L"\n\nFork interrupted: Agentmaster takes the error back for the fork too, then locks the fork's tab and presses Esc the moment the fork starts the turn, which leaves a regular interrupt in place of the error, then sends your message." :
+                 fork  ? L"\n\nFork interrupted: Agentmaster takes the error back for the fork too, then locks the fork's tab and presses Esc the moment the fork starts the turn, so it waits for you with a regular interrupt in place of the error." :
+                         L"\n\nRestart interrupted: Agentmaster takes the error back too, then presses Esc the moment the restarted Claude starts the turn, so it waits for you with a regular interrupt in place of the error.";
         }
         return s;
     }
@@ -776,9 +788,11 @@ namespace Agentmaster
     //   asides        — what the user ran after the interrupt (DescribeAsidesForQuestion; "" = nothing): "Fork uninterrupted"
     //                   leaves it out of the fork (the take-back moves it onto the dead branch of the fork's reading; the source
     //                   keeps it), and that answer says so. Defaulted so an older caller reads as before.
+    //   message       — the fork dialog holds a first message (AI_TITLES.md §14): each answer then says when it is sent.
+    //                   Defaulted: without one the text is what it always was.
     // Returns the text (paragraphs separated by a blank line); the answers are named as the dialog's buttons are.
     // Throws std::bad_alloc only.
-    inline std::wstring ForkInterruptQuestionBody(std::wstring_view title, bool duringToolUse, bool resendsPrompt, std::wstring_view promptText, AutoContinueAtRestart autoContinue, std::wstring_view offSource, std::wstring_view asides = {})
+    inline std::wstring ForkInterruptQuestionBody(std::wstring_view title, bool duringToolUse, bool resendsPrompt, std::wstring_view promptText, AutoContinueAtRestart autoContinue, std::wstring_view offSource, std::wstring_view asides = {}, bool message = false)
     {
         std::wstring s = L"You interrupted ";
         s += title.empty() ? std::wstring{ L"this session" } : (L"\x201C" + std::wstring{ title } + L"\x201D");
@@ -792,7 +806,7 @@ namespace Agentmaster
             {
                 s += L" (in " + std::wstring{ offSource } + L")";
             }
-            s += L", so the fork waits with the turn unfinished, and your next message there continues it.";
+            s += message ? L", so nothing continues by itself: your message continues the turn." : L", so the fork waits with the turn unfinished, and your next message there continues it.";
         }
         else
         {
@@ -809,6 +823,7 @@ namespace Agentmaster
             {
                 s += L" (Claude Code's CLAUDE_CODE_RESUME_INTERRUPTED_TURN is not set here; this one fork sets it.)";
             }
+            s += message ? L" It gets your message when that turn is done." : L"";
         }
         if (!asides.empty())
         {
@@ -816,7 +831,31 @@ namespace Agentmaster
             // names what stays out (the pick of 2026-12-15: "Drop it, named").
             s += L" What you ran after the interrupt (" + std::wstring{ asides } + L") stays out of the fork; the source keeps it.";
         }
-        s += L"\n\nFork interrupted: the fork waits for you, interrupted like its source.";
+        s += message ? L"\n\nFork interrupted: the fork starts interrupted like its source, and gets your message at once." :
+                       L"\n\nFork interrupted: the fork waits for you, interrupted like its source.";
         return s;
+    }
+
+    // Does a fork's first message (the fork dialog's, AI_TITLES.md §14) wait for a turn of the source that the fork goes on
+    // with? Pure; never throws.
+    //   asked        — there was a question about the source's turn (without one nothing goes on).
+    //   userInterrupt — situation C: the source stopped at the user's own Esc.
+    //   autoContinue — how CLAUDE_CODE_RESUME_INTERRUPTED_TURN stands where the fork runs.
+    //   choice       — the answer.
+    // Returns true when the message must wait: always with the fork stop watch (its Esc would cut the message's own turn off
+    // otherwise), and when the fork continues the turn by itself. False for a fork that starts at rest: no question, situation C's
+    // "Fork interrupted" (a plain fork of an interrupted source), or the switch turned off in a settings file, where nothing
+    // starts by itself.
+    inline bool ForkMessageWaitsForTurn(bool asked, bool userInterrupt, AutoContinueAtRestart autoContinue, ForkTurnChoice choice) noexcept
+    {
+        if (ForkTurnArmsStopWatch(choice))
+        {
+            return true;
+        }
+        if (!asked || autoContinue == AutoContinueAtRestart::OffInSettings)
+        {
+            return false;
+        }
+        return ForkTurnTakesBack(choice) || !userInterrupt;
     }
 }

@@ -384,7 +384,7 @@ void TestSpawnBuilders()
     }
 
     // ParseLaunchModels (Agentmaster, launch-model picker): "Display name | model-id" lines ->
-    // ordered {name, id} pairs feeding every "Open New Session Here" submenu.
+    // ordered {name, id} pairs feeding the launch dialogs' MODEL pills and the Launch button's hover menu.
     {
         // The SHIPPED defaults (AppSettings.launchModels seed) parse to the three advertised models.
         // Version-LESS by design: the ids are Claude Code's "latest of this family" aliases, so the
@@ -413,7 +413,7 @@ void TestSpawnBuilders()
         CHECK(b.size() == 2, "launch models: bare token kept; comment/blank/empty-side skipped");
         CHECK(b[0].first == L"claude-sonnet-5" && b[0].second == L"claude-sonnet-5", "launch models: bare token is its own label");
         CHECK(b[1].first == L"OK" && b[1].second == L"ok-id", "launch models: entry after skips parses");
-        CHECK(ParseLaunchModels(L"").empty(), "launch models: empty spec -> none (submenus offer just Default)");
+        CHECK(ParseLaunchModels(L"").empty(), "launch models: empty spec -> none (the pickers offer just Default)");
         // The kMaxLaunchModels cap bounds a runaway settings edit.
         std::wstring big;
         for (int i = 0; i < 50; ++i)
@@ -557,7 +557,7 @@ void TestSpawnBuilders()
 
     // LexLaunchModelsText (launch-model picker): per-entry verdicts + worst level + first-issue,
     // driving the "Launch models" editor's live border + status line — the LexEnvText twin. `ok`
-    // is the OFFERED model count (Ok + listed Warns), i.e. exactly the pickers' submenu size.
+    // is the OFFERED model count (Ok + listed Warns), i.e. exactly how many models the pickers list.
     {
         // The shipped defaults lex clean: 3 offered, all-Ok, green.
         const auto d = LexLaunchModelsText(kDefaultLaunchModels);
@@ -587,7 +587,7 @@ void TestSpawnBuilders()
         CHECK(semi.lines.size() == 2 && semi.lines[0].line == 1 && semi.lines[1].line == 1, "models lex: both ';' entries report line 1");
 
         // The kMaxLaunchModels cap: entry #33+ is Warn "not offered"; ok stays exactly the cap —
-        // and the parser drops the same tail, so status count == submenu size.
+        // and the parser drops the same tail, so status count == the models the pickers list.
         std::wstring big;
         for (int i = 0; i < 40; ++i)
         {

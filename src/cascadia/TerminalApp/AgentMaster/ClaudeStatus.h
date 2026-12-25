@@ -25,11 +25,13 @@
 
 #pragma once
 
+#include <atomic> // ClaudeStreamRun::cancel
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cwctype>
 #include <functional> // ClaudeStreamRun::onLine (MESSAGING.md §21.56)
+#include <memory> // ClaudeStreamRun::cancel, shared with whoever may cancel the run
 #include <mutex>
 #include <optional>
 #include <set>
@@ -943,6 +945,10 @@ namespace Agentmaster
         std::function<bool(std::string_view line)> onLine;
         uint32_t timeoutMs{ 60000 }; // how long the conversation may take before the child is ended
         uint32_t exitGraceMs{ 8000 }; // after `onLine` said done: how long the child gets to end by itself once its input closes
+        // Set to true by the caller when nobody waits for the answer any more (a dialog that closed, a newer request): the child is
+        // then ended with everything it started within ~100 ms (ClaudeStreamResult::cancelled). Empty = the run cannot be cancelled,
+        // and it waits in one sleep. Shared, because the run may outlive whoever asked for it.
+        std::shared_ptr<std::atomic<bool>> cancel;
     };
 
     /// <summary>What RunClaudeStreamJson saw.</summary>
@@ -951,6 +957,7 @@ namespace Agentmaster
         bool started{ false }; // CreateProcessW succeeded
         bool done{ false }; // `onLine` said the conversation was over
         bool timedOut{ false }; // it ran past timeoutMs and was ended (with everything it started)
+        bool cancelled{ false }; // ClaudeStreamRun::cancel was set before it was over: ended the same way
         bool exitedByItself{ false }; // the child ended on its own (before or within the grace after done)
         uint32_t exitCode{ 0 }; // its exit code when it ended on its own
         std::wstring errTail; // the last ~4 KB of its standard error (for a log line that names a cause)

@@ -5129,6 +5129,11 @@ void TestLauncherRules()
     CHECK(LaunchButtonLabel(LaunchKind::Shell, L"PowerShell", false) == L"Open PowerShell", "launcher label: a shell OPENS");
     CHECK(LaunchButtonLabel(LaunchKind::Shell, L"Command Prompt", true) == L"Create & Open Command Prompt", "launcher label: a shell in a folder to create");
     CHECK(LaunchButtonLabel(LaunchKind::Shell, L"", false) == L"Open shell", "launcher label: a nameless profile reads \"shell\"");
+    // With a first message on the card (AI_TITLES.md §14) the button says that the launch sends it.
+    CHECK(LaunchButtonLabel(LaunchKind::Claude, L"", false, true) == L"Launch & send" && LaunchButtonLabel(LaunchKind::Claude, L"", true, true) == L"Create, launch & send",
+          "launcher label: a typed message is sent with the launch");
+    CHECK(LaunchButtonLabel(LaunchKind::Codex, L"", false, true) == L"Launch Codex" && LaunchButtonLabel(LaunchKind::Shell, L"PowerShell", false, true) == L"Open PowerShell",
+          "launcher label: a message left from Claude never changes another kind's words");
 }
 
 // TestSessionTitleEdit pins what the side panel's floating RENAME CARD hands the one rename seam (AgentMaster/SessionTitleEdit.h,

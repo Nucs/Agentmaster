@@ -18,7 +18,7 @@
 #include "AgentAutomation.h" // AgentSetAccessibleName — the kind chip's name says what it launches (E2E_TESTING.md §6.3)
 #include "AgentCatchLog.h" // AgentLogCaughtException — every guarded step (Rule #18: never a bare catch)
 #include "AgentStatusColors.h" // AgentAnimationsEnabled — required BY AgentManagerContent.Internal.h's BuildPendingDots (every Internal.h TU includes it first)
-#include "AgentModelMenu.h" // AgentFillModelPickItems — the hover menu IS the "Open New Session Here" picker
+#include "AgentModelMenu.h" // AgentFillModelPickItems — the Launch button's hover menu
 #include "AgentMaster/ClaudeSpawn.h" // ClaudeConversationExists / ResolveClaudeTranscriptPath — a typed session id's transcript
 #include "AgentMaster/Engine.h" // EnsureClaudeAvailable — the native-exe-only launch gate
 #include "AgentMaster/LaunchPresetsOs.h" // PRESETS (HARNESSES.md): LaunchMenuEntries — the Launch button's hover menu
@@ -445,6 +445,14 @@ namespace winrt::TerminalApp::implementation
                     {
                         return; // regained focus (e.g. after clicking a row) — leave it alone
                     }
+                    if (self->_KeepsPickerOpen())
+                    {
+                        // The keyboard only went to another box of the host's card (the launcher's message or title): its folder
+                        // list hangs under the whole card and stays, so a folder can still be picked there. The text is committed
+                        // as on any blur; its TextChanged finds the box without the keyboard and re-lists nothing.
+                        self->_NormalizeCwdBox();
+                        return;
+                    }
                     // Focus truly left the box: close the picker (if open) and normalize
                     // what's there. Mark it dismissed so the normalize's TextChanged won't
                     // reopen the (now-closed) picker; refocusing/tapping the box clears it.
@@ -519,8 +527,8 @@ namespace winrt::TerminalApp::implementation
                 self->ClickLaunch();
             }
         });
-        // PRESETS (HARNESSES.md §8.2): hovering the button opens the "Open New Session Here" picker
-        // (Default · Specify… · models · presets).
+        // PRESETS (HARNESSES.md §8.2): hovering the button opens the launch-model picker
+        // (Default · Specify… · models · presets; AgentModelMenu.h).
         //   - A HOVER opens it AT ONCE (2026-10-10, the user's request: the 450 ms wait read as lag) — a mouse with no
         //     button held, or a pen hovering over the screen. The menu takes no focus and closes again once the
         //     pointer is 80 DIP away from it (TransientWithDismissOnPointerMoveAway, in _ShowLaunchMenu; the distance
@@ -746,6 +754,16 @@ namespace winrt::TerminalApp::implementation
     void AgentLaunchBar::SetLaunchTarget(const std::wstring& target)
     {
         _launchTarget = target;
+    }
+
+    void AgentLaunchBar::SetLaunchSends(bool sends)
+    {
+        if (_launchSends == sends)
+        {
+            return;
+        }
+        _launchSends = sends;
+        _ValidateLaunchBox(); // the one place that writes Launch's words
     }
 
     bool AgentLaunchBar::BoxHoldsSessionId() const noexcept
@@ -1044,6 +1062,19 @@ namespace winrt::TerminalApp::implementation
         catch (...)
         {
             ::Agentmaster::AgentLogCaughtException(L"AgentLaunchBar claudeMissing"); // the launch was refused either way
+        }
+    }
+
+    bool AgentLaunchBar::_KeepsPickerOpen() const noexcept
+    {
+        try
+        {
+            return _host.keepPickerOpen && _host.keepPickerOpen();
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"AgentLaunchBar keepPickerOpen"); // Rule #18. Recovery: the drop-down closes, as without the callback
+            return false;
         }
     }
 
@@ -1480,7 +1511,7 @@ namespace winrt::TerminalApp::implementation
             MenuFlyout menu;
             const auto weak = weak_from_this();
             // PRESETS: the "Add presets…" item takes the presets' place while the user has none — the same shared
-            // question every other model menu's host asks (ShouldOfferAddPresets), asked again at each open because a
+            // question the launch dialogs' pills ask (ShouldOfferAddPresets), asked again at each open because a
             // Settings Save between two hovers can change the answer.
             AgentAddPresetsOpener addPresets;
             if (_host.addPresets && ::Agentmaster::ShouldOfferAddPresets())
@@ -2120,7 +2151,7 @@ namespace winrt::TerminalApp::implementation
         {
             paint(0);
             _launchBtn.IsEnabled(true);
-            _launchBtn.Content(winrt::box_value(L"Launch Claude"));
+            _launchBtn.Content(winrt::box_value(winrt::hstring{ ::Agentmaster::LaunchButtonLabel(::Agentmaster::LaunchKind::Claude, {}, false, _launchSends) }));
             showFork(false);
             return;
         }
@@ -2141,7 +2172,7 @@ namespace winrt::TerminalApp::implementation
         const bool creatable = !exists && LooksLikeCreatableDir(norm);
         paint(exists ? 0 : (creatable ? 3 : 2));
         _launchBtn.IsEnabled(exists || creatable);
-        _launchBtn.Content(winrt::box_value(creatable ? L"Create & Launch Claude" : L"Launch Claude"));
+        _launchBtn.Content(winrt::box_value(winrt::hstring{ ::Agentmaster::LaunchButtonLabel(::Agentmaster::LaunchKind::Claude, {}, creatable, _launchSends) }));
         showFork(false);
     }
 
@@ -2958,6 +2989,7 @@ namespace winrt::TerminalApp::implementation
 
         // 1. Anchor the popup just under the cwd box (left-aligned with it). Capture its left edge in
         // host coordinates so the width below can be measured against the window's right edge.
+        const auto below = _host.pickerAnchorBelow;
         double leftInRoot = 0.0;
         try
         {
@@ -2965,11 +2997,13 @@ namespace winrt::TerminalApp::implementation
             const auto pt = xform.TransformPoint(Point{ 0.0f, static_cast<float>(_cwdBox.ActualHeight()) });
             leftInRoot = static_cast<double>(pt.X);
             double top = static_cast<double>(pt.Y) + kAnchorGapDips;
-            // The launcher card's anchor (host.pickerAnchorBelow): the list hangs under the WHOLE card, so the pills and the
-            // footer below the box stay visible and clickable while it is open; still left-aligned with the box.
-            if (const auto below = _host.pickerAnchorBelow)
+            // The launcher card's anchor (host.pickerAnchorBelow): the list hangs under the WHOLE card, so the rows and the
+            // footer below the box stay visible and clickable while it is open, and it starts on the card's left edge, not on
+            // the box's (the user's note of 2026-12-25; the contract on the host's member).
+            if (below)
             {
                 const auto belowPt = below.TransformToVisual(layoutRoot).TransformPoint(Point{ 0.0f, static_cast<float>(below.ActualHeight()) });
+                leftInRoot = static_cast<double>(belowPt.X);
                 top = static_cast<double>(belowPt.Y) + kAnchorGapDips;
             }
             // Written only on a real move: an offset write invalidates the popup root's arrange even when the value is
@@ -3015,7 +3049,11 @@ namespace winrt::TerminalApp::implementation
                 const double minWidth = std::max<double>(560.0, _cwdBox.ActualWidth());
                 const double rootWidth = layoutRoot ? layoutRoot.ActualWidth() : 0.0;
                 const double rightLimit = rootWidth * 0.9; // leave a 10% gap on the window's right edge
-                const double width = std::max<double>(minWidth, rightLimit - leftInRoot);
+                double width = std::max<double>(minWidth, rightLimit - leftInRoot);
+                if (below && below.ActualWidth() > 0.0)
+                {
+                    width = below.ActualWidth(); // under a card: one block with it, edge to edge
+                }
                 _pathPanelBorder.Width(width);
             }
             catch (...)

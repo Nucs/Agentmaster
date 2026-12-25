@@ -543,6 +543,12 @@ differs from the plan above, and why:
   `am.launcher.kind` (the kind chip, named "What to launch: <kind>"), `am.launcher.{models,presets}` (the pill rows),
   `am.launcher.model.{default,specify,custom,<model id>}`, `am.launcher.preset.{add,<preset id>}` (the lit pill's ItemStatus
   "selected"), `am.launcher.{sessions,settings,terminal}` (the footer);
+  the launch dialogs' shared rows (AI_TITLES.md §14, 2026-12-25, NOT BUILT): `am.launcher.{message,title}` (the two boxes; the
+  title's ItemStatus reads `suggested: <title>`, `automatic: <title>` or `your own`), `am.launcher.title.refresh` (⟳; ItemStatus
+  "writing" while titles are on their way), `am.launcher.title.pick.<1-3>` (the pills under the title box);
+  the fork dialog (the same day): `am.fork.{heading,question}` (its texts), `am.fork.{go,uninterrupted,cancel}` (the buttons:
+  `go` is Fork, or Fork interrupted), and the card's rows again under its own stem: `am.fork.{message,title}`,
+  `am.fork.title.{refresh,pick.<1-3>}`, `am.fork.model.*`, `am.fork.preset.*`;
   the auto-hiding tab row (TAB_STRIP.md *Auto-hiding the tab row*, 2026-11-15, NOT BUILT): `am.strip.menu` (the `▾` menu
   button right of `+`, named "Tab row menu"), its menu's `am.strip.menu.{autoHide,sessions,settings,terminal}` (the
   auto-hide item is a check item: its toggle state is the setting) and `am.strip.menu.terminal.{settings,palette,about}`

@@ -53,6 +53,7 @@ namespace winrt::Microsoft::Terminal::Settings
 #include "AgentMaster/RemoteLaunch.h" // Agentmaster (MESSAGING.md §8.2): RemoteLaunchRequest — what the Telegram bot's launch sink asks this window to open
 #include "AgentMaster/RestoreWake.h" // Agentmaster (PERSISTENCE.md §14): RestoreWakeWindowJob — the restore wake's per-window job (by-value member)
 #include "AgentMaster/SessionModels.h"
+#include "AgentMaster/SessionOpening.h" // Agentmaster (AI_TITLES.md §14): SessionOpening — the title and the first message a launch dialog gave, by value in the launch seams and the fork request
 #include "AgentMaster/SessionStore.h" // Agentmaster (bookmark tags): GlobalTagInfo (by-value member — the Tag panel's cached universe)
 #include "AgentMaster/SummaryPacing.h" // Agentmaster (UI_THREAD.md §20i item 6): SummaryView — the summary panels' view, in the page's summary-view members' signatures (pure, std-only)
 #include "AgentMaster/TabTrail.h" // Agentmaster (TAB_TRAIL.md): TabTrailStop / TabTrailStopFacts — the tab trail's stops, in the page's trail members' signatures
@@ -116,6 +117,7 @@ namespace winrt::TerminalApp::implementation
     class AgentManagerContent; // Agentmaster: the Agent Manager PAGE's content (an IPaneContent, hosted directly in _tabContent — never in a tab); complete only in the TUs that include AgentManagerContent.h, which are the only ones that dereference _managerPage
     class AgentTabOverlay; // Agentmaster: the per-tab "link badge" overlay (TAB_OVERLAY.md)
     class AgentTranscriptOverlay; // Agentmaster: the window-level transcript reading view ("Show Transcript"); complete in the TUs that include AgentTranscriptOverlay.h (the ctor / dtor TUs + TerminalPage.AgentTranscript.cpp)
+    class AgentOpeningFields; // Agentmaster (AI_TITLES.md §14): the MESSAGE and TITLE rows of the new-session card and the fork dialog; complete in the TUs that include AgentLaunchRows.h (the side panel's, the launch dialogs' and the engine's, whose destructor shuts them down)
     class AgentLaunchBar; // Agentmaster: the shared LAUNCH BAR (the Agent Manager's launch row) the side panel's "+" launcher card hosts; complete in the TUs that include AgentLaunchBar.h (TerminalPage.AgentSidePanel.cpp builds it, TerminalPage.AgentEngine.cpp's destructor shuts it down)
     struct AgentLaunchFolderChoice; // Agentmaster (SIDE_PANEL.md §2l): AgentLaunchBar.h — one row of the folder card's "folders of the sessions" section (the return type of _SidePanelFolderChoices; complete in TerminalPage.AgentSidePanel.cpp)
     class AgentStatusGlyph; // Agentmaster (SIDE_PANEL.md §2g): the tab strip's status icon built in code — every side-panel card's dot with the tab's 3 dots, flash ring and spark crown; complete only in TerminalPage.AgentSidePanel.cpp (the one TU that builds and drives it), held by AgentSidePanelCardView through a shared_ptr, which a TU may destroy without the complete type
@@ -1339,6 +1341,20 @@ namespace winrt::TerminalApp::implementation
         // (AgentSidePanelIcons.h, SIDE_PANEL.md §2w), one size with every other tool's; its accessible name is "Launch a
         // session", never a "+".
         winrt::Windows::UI::Xaml::Controls::Button _sidePanelLaunchBtn{ nullptr };
+        // Agentmaster (AI_TITLES.md §14, SIDE_PANEL.md §2k): WHERE the session a launch dialog starts opens its tab. Named by the
+        // menu line that opened the dialog, and turned into a strip slot only when the user launches (_LaunchSlotFor): the dialog
+        // can stand open while tabs move, close, or leave for another window. A default one is the end of this window's strip.
+        struct LaunchPlace
+        {
+            winrt::weak_ref<TerminalApp::Tab> besideTab{ nullptr }; // right after this tab of THIS window (a tab's own menu). Gone by the launch: besideSession decides
+            std::wstring besideSession; // right after this session's tab, in the window that hosts it (a card's menu); "" = nowhere in particular
+            bool background{ false }; // behind what is on screen (_openClaudeTabInBackground): the Sessions page's row menu, whose list stays open for more
+            // Started on the Agent Manager page, or on a surface that can stand over it (the side panel's cards, the "+" card):
+            // the launch then runs through _LaunchFromManagerPage, which decides when it RUNS — after a dialog — whether the page is on
+            // screen: behind it and selected there, else in front, as from a tab (MGR-K1, 2026-10-23).
+            bool fromManagerPage{ false };
+            std::wstring origin; // the call site, for the log ("tab-menu", "board", "sessions-row", …)
+        };
         // The card's Popup, parented into Root() across its three rows (the tag editor's recipe), so its offsets are
         // Root-relative and it can sit anywhere in the window; null until the first click.
         winrt::Windows::UI::Xaml::Controls::Primitives::Popup _sidePanelLaunchPopup{ nullptr };
@@ -1370,7 +1386,7 @@ namespace winrt::TerminalApp::implementation
         {
             None, // nothing armed
             Close, // Escape with the drop-down closed: close the card
-            Launch, // Enter on the focused Launch button: what its click does
+            Launch, // Enter on the focused Launch button, or in one of the card's boxes: what Launch's click does
             Fork, // Enter on the focused Fork button: what its click does
         };
         SidePanelLaunchKeyAction _sidePanelLaunchArmedAction{ SidePanelLaunchKeyAction::None };
@@ -1399,6 +1415,29 @@ namespace winrt::TerminalApp::implementation
         // The pills' inputs at their last build (_LauncherRebuildPills): the launch models, the preset entries, the custom pick
         // and the lit target, joined. An open whose inputs are unchanged rebuilds nothing.
         std::wstring _launcherPillsSignature;
+        // --- The card's MESSAGE and TITLE rows, and where its launch goes (AI_TITLES.md §14; the user's request of 2026-12-25: "I
+        // want the fork session and new session dialogs to have the title user can input + a new automated title suggested in them
+        // + refresh title button", and their picks on mockups the same day) ---
+        // The two rows between the launch row and the MODEL pills: the optional first message, and the title with its suggestions
+        // (AgentLaunchRows.h). Built with the card, kept for the window's life; shut down in ~TerminalPage (its timer and pulses are
+        // UI-affine). Shown for a new Claude session only, like the pills (_LauncherUpdateRows).
+        std::shared_ptr<AgentOpeningFields> _launcherFields;
+        // Where the OPEN card's launch opens its tab: the place the menu line named, or the "+" buttons' (the end of the strip,
+        // behind the Agent Manager page while it shows). Set by every open.
+        LaunchPlace _launcherPlace;
+        // The session the user was on when the card opened (the focused tab's, or the one whose menu it was): a guess at titles
+        // may go on its last exchange. "" = none.
+        std::wstring _launcherPreviousId;
+        // True while the OPEN card came from a menu's "Open New Session Here…": neither "+" owns it, so a press on either closes it
+        // and reopens it there, and a dock flip or a collapse leaves it alone.
+        bool _launcherFromMenu{ false };
+        // The caret waits in the MESSAGE box, not in the folder box: the menu line chose the folder already, or a message typed a
+        // moment ago came back and an Enter would send it. Decided at every open.
+        bool _launcherCaretInMessage{ false };
+        // Agentmaster (HOOKS.md "Interrupted turns"; AI_TITLES.md §14; TerminalPage.AgentLaunchDialogs.cpp): the FORK DIALOG — its
+        // elements and the fork it was opened for. Built on the first fork, kept for the window's life; complete in that file.
+        struct ForkDialog;
+        std::shared_ptr<ForkDialog> _forkDialog;
         // --- The tab strip's scroll arrows (TAB_STRIP.md "The scroll arrows") ---
         // True once the `<` / `>` buttons' containers were found in the strip's ScrollViewer template and centred on the row
         // (_EnsureTabStripScrollArrowsCentered): later calls then cost one bool test.
@@ -2432,8 +2471,12 @@ namespace winrt::TerminalApp::implementation
         // _OnTabSelectionChanged, which leaves the page itself. Returns true when it switched. UI thread.
         bool _LeaveManagerPageOntoSelectedTab(const TerminalApp::Tab& tab);
         void _InitAgentmasterEngine(); // Agentmaster: start the SessionRegistry + hooks bridge
-        std::wstring _SpawnClaudeSession(winrt::hstring workingDir, winrt::hstring title, uint32_t insertPosition = -1, winrt::hstring model = {}, const std::wstring& presetSessionId = {}); // Agentmaster (insertPosition: -1 == end/NewTabPosition default; a tab-context-menu spawn passes clickedIndex+1 so the new tab lands next to the clicked tab. model: the launch-model picker's per-LAUNCH `--model <id>` pick from an "Open New Session Here" submenu; "" = Default, the settings model. presetSessionId: MESSAGING.md §21.17 — the id the new session takes, minted by the caller (the Telegram bot's new-thread picker binds the user's thread to it before the tab exists); "" = mint one. Returns the new session's id, or "" when no tab opened — the claude.exe gate, a refused preset, a failed pane — which _RemoteLaunch turns into its answer, MESSAGING.md §21.23; every other caller ignores it)
-        TerminalApp::Tab _LaunchClaudeSession(winrt::hstring workingDir, winrt::hstring title, std::optional<::Agentmaster::SessionInfo> restored, const std::wstring& forkFromId = {}, uint32_t insertPosition = -1, const std::wstring& modelOverride = {}, const std::wstring& initialPrompt = {}, const std::wstring& inheritLaunchFromId = {}, const std::wstring& presetSessionId = {}, const std::vector<std::pair<std::wstring, std::wstring>>& extraEnv = {}); // Agentmaster (MESSAGING.md §21.17): presetSessionId = the id a FRESH launch takes (no `restored`, no fork) instead of a minted one — ignored by a resume, a restore and a fork. // Agentmaster (HOOKS.md "Interrupted turns", situation B): extraEnv = variables added to THIS launch's claude environment after the spec's own (the last value of a name wins) — a fork whose source's API error was taken back gets CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1 so it continues by itself; {} for every other launch. // Agentmaster (PRESETS): modelOverride is now a LAUNCH TARGET — "" (inherit / Default), a model id, or "@<presetId>" — resolved by _ResolveLaunchForSpawn; an empty target reuses the snapshot of the resumed session, else the fork source, else inheritLaunchFromId (the /handover origin), and the result is stored under the new session id (launchArgs) so every later relaunch keeps it // Agentmaster (returns the created tab; forkFromId set => fork that conversation into a new id; insertPosition threads tab placement, default -1 == end; modelOverride: launch-model picker — non-empty adds ` --model <id>` to THIS launch's commandline; initialPrompt: COMMANDS.md — non-empty rides the commandline as the positional prompt claude submits as the session's FIRST turn, the /handover successor's kickoff)
+        // Agentmaster (AI_TITLES.md §14): `opening` = what the new-session card gave: its title wins over `title`, its first
+        // message goes with the launch or through the session's queue (_FinishSessionOpening). A default one changes nothing.
+        std::wstring _SpawnClaudeSession(winrt::hstring workingDir, winrt::hstring title, uint32_t insertPosition = -1, winrt::hstring model = {}, const std::wstring& presetSessionId = {}, const ::Agentmaster::SessionOpening& opening = {}); // Agentmaster (insertPosition: -1 == end/NewTabPosition default; a tab-context-menu spawn passes clickedIndex+1 so the new tab lands next to the clicked tab. model: the launch-model picker's per-LAUNCH `--model <id>` pick (the new-session card's lit pill, the Launch button's menu); "" = Default, the settings model. presetSessionId: MESSAGING.md §21.17 — the id the new session takes, minted by the caller (the Telegram bot's new-thread picker binds the user's thread to it before the tab exists); "" = mint one. Returns the new session's id, or "" when no tab opened — the claude.exe gate, a refused preset, a failed pane — which _RemoteLaunch turns into its answer, MESSAGING.md §21.23; every other caller ignores it)
+        // Agentmaster (AI_TITLES.md §14): `titleMark` = whether the session's first prompt may still name it. ByRule (every caller
+        // without a dialog): the rule of AiTitleWantedAtLaunch; Open: yes, a fork too, whatever title it opens with; Settled: no.
+        TerminalApp::Tab _LaunchClaudeSession(winrt::hstring workingDir, winrt::hstring title, std::optional<::Agentmaster::SessionInfo> restored, const std::wstring& forkFromId = {}, uint32_t insertPosition = -1, const std::wstring& modelOverride = {}, const std::wstring& initialPrompt = {}, const std::wstring& inheritLaunchFromId = {}, const std::wstring& presetSessionId = {}, const std::vector<std::pair<std::wstring, std::wstring>>& extraEnv = {}, ::Agentmaster::LaunchTitleMark titleMark = ::Agentmaster::LaunchTitleMark::ByRule); // Agentmaster (MESSAGING.md §21.17): presetSessionId = the id a FRESH launch takes (no `restored`, no fork) instead of a minted one — ignored by a resume, a restore and a fork. // Agentmaster (HOOKS.md "Interrupted turns", situation B): extraEnv = variables added to THIS launch's claude environment after the spec's own (the last value of a name wins) — a fork whose source's API error was taken back gets CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1 so it continues by itself; {} for every other launch. // Agentmaster (PRESETS): modelOverride is now a LAUNCH TARGET — "" (inherit / Default), a model id, or "@<presetId>" — resolved by _ResolveLaunchForSpawn; an empty target reuses the snapshot of the resumed session, else the fork source, else inheritLaunchFromId (the /handover origin), and the result is stored under the new session id (launchArgs) so every later relaunch keeps it // Agentmaster (returns the created tab; forkFromId set => fork that conversation into a new id; insertPosition threads tab placement, default -1 == end; modelOverride: launch-model picker — non-empty adds ` --model <id>` to THIS launch's commandline; initialPrompt: COMMANDS.md — non-empty rides the commandline as the positional prompt claude submits as the session's FIRST turn, the /handover successor's kickoff)
         void _HandleCommandHandover(const std::wstring& sessionId, const std::wstring& mdPayload, const std::wstring& commandArgs = {}, bool inPlace = false, bool standby = false); // Agentmaster (COMMANDS.md): a /handover-family await resolved — if THIS window hosts the origin session's tab, FAN OUT one successor PER collected markdown (mdPayload = the '|'-joined path set, SplitWatchPaths): each HANDOVER-*.md starts its OWN "<title> (handover N)" successor whose first user message is THAT file's content, via the per-file delivery tiers (commandline under the escaped budget; full-document bracketed-paste injection above it; NEVER truncated), tabs in write order right of the origin. commandArgs = the typed command's <command-args> verbatim — its LEADING words may name a §6b per-message successor-model hint ("/handover [fable] do x…", PickModelFromArgsHint), overriding the per-command Successor-model combo for THIS handover only. inPlace=false (/handover) spawns every successor as a new tab; inPlace=true (/handover-here) puts the FIRST file's successor INTO the origin tab via _RestartTabIntoFreshSession (additional files beside it), degrading to the new-tab spawn if the in-place swap is unavailable. standby=true (/handover-standby, §5b — mutually exclusive with inPlace) spawns new tabs like /handover but delivers NOTHING at launch: every file (content AND pointer alike) rides the pump's STANDBY lane, which TYPES it into the successor's input box without submitting (BuildPromptFill — one Enter away; the commandline tier is structurally excluded because a positional prompt auto-submits)
         std::wstring _RestartTabIntoFreshSession(const TerminalApp::Tab& originTab, const ::Agentmaster::SessionInfo& origin, const std::wstring& dir, const std::wstring& title, const std::wstring& initialPrompt, const std::wstring& modelOverride = {}); // Agentmaster (COMMANDS.md — /handover-here): REPLACE the origin session's live pane in place with a brand-new FRESH conversation — "Open New Session Here -> Default" spawn semantics (new minted id, the settings model unless the §6b per-command successor modelOverride is set, same dir) delivered through the Restart-session swap (_RestartManagedSession's recipe: HardResetWithoutErase + Connection swap + Start, scrollback kept); _BindClaudeSessionToTab's re-home block then archives the origin (live=false, injector cleared, resumable from Sessions) and re-keys the tab onto the successor. Returns the successor's session id ("" == refused/failed — the caller falls back to the new-tab spawn so the handover is never lost). UI thread only
         // Agentmaster (COMMANDS.md §5 — the over-budget /handover delivery): a successor spawned with a
@@ -2477,6 +2520,13 @@ namespace winrt::TerminalApp::implementation
             std::wstring standbyMdPath; // STANDBY: the briefing file — the §6b delete arms on a VERIFIED fill ("" == never, the pointer text names it)
             int64_t injectedAtMs{ 0 }; // STANDBY: when the last fill was injected (0 == not yet; drives the verify window)
             int32_t fillAttempts{ 0 }; // STANDBY: fills injected so far (capped at kStandbyMaxAttempts)
+            // AI_TITLES.md §14: a launch dialog's first message (no /handover document: the log says so). `afterTurn` = the fork
+            // goes on with its source's turn, so the message waits for that turn (SessionOpening.h OpeningMessageMustWait);
+            // `watchSeen` / `turnSeen` = what the pump saw of it: the stop watch at work, a turn running or stopped.
+            bool firstMessage{ false };
+            bool afterTurn{ false };
+            bool watchSeen{ false };
+            bool turnSeen{ false };
         };
         std::unordered_map<std::wstring, PendingHandoverInjection> _pendingHandoverInjections;
         winrt::Windows::Foundation::IAsyncAction _PumpHandoverInjectionsImpl(); // Agentmaster (terminate-net): the body, awaited inside its try/catch (see _RunAgentLanesTick)
@@ -3154,9 +3204,8 @@ namespace winrt::TerminalApp::implementation
         // Agentmaster (launch-model picker -> "Specify..."): the type-any-model-id prompt, hosted in a
         // Root()-parented Popup (a ContentDialog text box gets no keypresses under XAML Islands). The
         // CARD comes from the shared AgentBuildSpecifyModelCard, so this and the Manager's prompt are
-        // the same control. Serves the Sessions page's row menu + detail SplitButtons AND the WT tab
-        // menu's "New Session Here"/"Fork session" submenus (Tab raises nothing — the page hands Tab
-        // the opener at flyout-open). `onPicked` fires ONLY on commit; cancel launches nothing.
+        // the same control. Serves the "Specify…" button of the MODEL row in the new-session card and in
+        // the fork dialog (AI_TITLES.md §14). `onPicked` fires ONLY on commit; cancel picks nothing.
         //   onPicked - receives the committed, trimmed model id (never ""), on the UI thread.
         //   seed     - the id the box opens with; "" (every caller today) = the model last committed in
         //              this prompt in ANY window (model-list.json's "last" key), or an empty box if none.
@@ -3185,15 +3234,9 @@ namespace winrt::TerminalApp::implementation
         // keyboard after this, a tab switch moves it to the new tab after this). UI thread only.
         // Exceptions: none (a failure is logged, and the keyboard stays where the focus manager put it).
         void _ReturnKeyboardAfterPanel(const winrt::weak_ref<winrt::Windows::UI::Xaml::Controls::Control>& target, std::wstring_view panelName) noexcept;
-        std::function<void(std::function<void(winrt::hstring)>)> _ModelSpecifyOpener(); // ONE opener, shared by every model submenu this page builds or feeds
-        // Agentmaster (PRESETS, HARNESSES.md §8.2): the "Add presets…" opener every model submenu this page builds or
-        // feeds passes to AgentFillModelPickItems (the Sessions page's row menu + detail split buttons, the WT tab
-        // menu's submenus). Asked when the menu is built: it returns the opener ONLY while the user has no preset at all
-        // (::Agentmaster::ShouldOfferAddPresets — the one shared question), else an empty function, so the item is left
-        // out. The side panel's Launch hover menu asks the same question itself (AgentLaunchBar) and calls
-        // _PromptAddPresets through its host.
-        // Returns the opener (it reaches this page weakly), or an empty function. Throws std::bad_alloc only.
-        std::function<void()> _AddPresetsOpener();
+        std::function<void(std::function<void(winrt::hstring)>)> _ModelSpecifyOpener(); // ONE opener, shared by the launch dialogs' "Specify…" pills (AgentLaunchRows.h) and the "+" card's Launch hover menu
+        // Agentmaster (PRESETS, HARNESSES.md §8.2) — the "Add presets…" pill and menu item, shown only while the user has no
+        // preset at all (::Agentmaster::ShouldOfferAddPresets, the one shared question).
         // Show where presets are added: a buttons-only dialog through the window's dialog presenter, tagged
         // agentmaster-dark, with one OK button (the user's request) and the text AddPresetsHelpText(false) — which
         // starts with "open the Agent Manager (Home)", because every surface this page serves is outside it. Deduped by
@@ -3800,9 +3843,9 @@ namespace winrt::TerminalApp::implementation
         // pressed, at once otherwise). Also two non-bot words from other windows: the session
         // menu's (kSessionMenuDeactivateAction / kSessionMenuCloseAction, -> _RunSessionMenuScopeHere) and the two state
         // scopes' (kDeactivateIdleSessionAction / kDeactivateWaitingSessionAction: "Deactivate All Idle Tabs" / "Deactivate
-        // All Waiting-for-you" answered "All windows", -> _DeactivateStateSessionLocal); and the side panel card menu's
-        // "Open New Session Here" / "Fork session" next to the card's tab (kSidePanelNewSessionNextAction /
-        // kSidePanelForkNextAction, the model as the argument, -> _SidePanelLaunchNextToTabHere; SIDE_PANEL.md §2k).
+        // All Waiting-for-you" answered "All windows", -> _DeactivateStateSessionLocal); and a launch dialog answered in another
+        // window whose new tab belongs next to a tab of this one (kSidePanelNewSessionNextAction / kSidePanelForkNextAction, the
+        // whole answer as the argument, -> _SidePanelLaunchNextToTabHere; SIDE_PANEL.md §2k).
         // Returns false, calling nothing, when this window does not host the session (the fan-out's other windows). UI
         // thread; never throws (Rule #18 inside).
         bool _RemoteSessionAction(const std::wstring& sessionId, const std::wstring& action, const std::wstring& arg, const std::function<void(std::wstring)>& reply);
@@ -4046,7 +4089,9 @@ namespace winrt::TerminalApp::implementation
         //       setting or not, where CLAUDE_CODE_RESUME_INTERRUPTED_TURN is on: the reopened tab then goes on with it, as it
         //       does with any turn that was cut off.
         void _RewindApiErrorBeforeRestore(const ::Agentmaster::SessionInfo& restored, const ::Agentmaster::AppSettings& settings);
-        bool _ForkManagedSessionById(const std::wstring& sourceId, uint32_t insertPosition = -1, const std::wstring& modelOverride = {}, std::wstring* forkedIdOut = nullptr, ::Agentmaster::ForkTurnChoice forkTurn = ::Agentmaster::ForkTurnChoice::Uninterrupted); // Agentmaster (Triage Board / Explorer-tree "Fork session"): fork a managed session by id — the kind-aware fork shared with _DuplicateTab (Claude: `--resume <id> --fork-session`; Codex: `codex fork <rolloutUuid>`; both transcript/rollout-gated -> fresh). Opens the fork in THIS window (window-agnostic: reads the shared registry, no live tab needed). Returns false if the id isn't a known managed session. modelOverride: the launch-model picker's per-LAUNCH `--model <id>` pick from a "Fork session" submenu ("" = Default; Claude only — a codex fork takes no --model). forkedIdOut (optional): receives the NEW session's id ("" when no tab opened: the native-exe gate, a failed launch) — the AI search's fork tool reports it to the model (SESSIONS.md §9.14). forkTurn (HOOKS.md "Interrupted turns"): Interrupted arms the fork stop watch on the new session (a Claude fork only); interactive callers go through _ForkAskingAboutRunningTurn, which asks first
+        // Agentmaster (AI_TITLES.md §14): `opening` = what the fork dialog gave (a Claude fork only): the title in place of
+        // "<source> (fork)", and the first message. A default one changes nothing.
+        bool _ForkManagedSessionById(const std::wstring& sourceId, uint32_t insertPosition = -1, const std::wstring& modelOverride = {}, std::wstring* forkedIdOut = nullptr, ::Agentmaster::ForkTurnChoice forkTurn = ::Agentmaster::ForkTurnChoice::Uninterrupted, const ::Agentmaster::SessionOpening& opening = {}); // Agentmaster (Triage Board / Explorer-tree "Fork session"): fork a managed session by id — the kind-aware fork shared with _DuplicateTab (Claude: `--resume <id> --fork-session`; Codex: `codex fork <rolloutUuid>`; both transcript/rollout-gated -> fresh). Opens the fork in THIS window (window-agnostic: reads the shared registry, no live tab needed). Returns false if the id isn't a known managed session. modelOverride: the launch-model picker's per-LAUNCH `--model <id>` pick (the fork dialog's lit pill) ("" = Default; Claude only — a codex fork takes no --model). forkedIdOut (optional): receives the NEW session's id ("" when no tab opened: the native-exe gate, a failed launch) — the AI search's fork tool reports it to the model (SESSIONS.md §9.14). forkTurn (HOOKS.md "Interrupted turns"): Interrupted arms the fork stop watch on the new session (a Claude fork only); interactive callers go through _ForkAskingAboutRunningTurn, which asks first
 
         // ===== INTERRUPTED TURNS (HOOKS.md "Interrupted turns"; AgentMaster/InterruptedTurns.h) — TerminalPage.AgentTurns.cpp =====
         // The user's request of 2026-10-22: a Restart of a turn the user interrupted asks whether to continue that turn (the
@@ -4183,15 +4228,9 @@ namespace winrt::TerminalApp::implementation
             bool managed{ false }; // true: _ForkManagedSessionById (a session the registry knows); false: _ForkSessionFromDisk
             std::wstring dir; // _ForkSessionFromDisk: the working dir
             std::wstring title; // _ForkSessionFromDisk: the fork's base title ("" = derive one)
-            std::wstring model; // the launch-model pick ("" = Default)
-            uint32_t insertPosition{ static_cast<uint32_t>(-1) }; // the strip slot (-1 = the end)
-            bool background{ false }; // _openClaudeTabInBackground for the open (the Sessions page's row menu)
-            // Started on the Agent Manager page — its launch row's Fork, a board / tree / side-panel card menu's Fork session,
-            // the side panel's "+" card (MGR-K1, 2026-10-23). The fork then runs through _LaunchFromManagerPage, which decides
-            // when the fork RUNS (after the fork question, when one was asked): with the page still on screen the fork opens in
-            // the background, starts in place and is selected on the page; with a tab on screen it opens in front, as before.
-            bool fromManagerPage{ false };
-            std::wstring origin; // the call site, for the [nav] line ("tab-menu", "board", "sessions-row", …)
+            std::wstring model; // the launch-model pick ("" = Default): the dialog's lit pill
+            LaunchPlace place; // where the fork's tab opens, and which call site asked (the log)
+            ::Agentmaster::SessionOpening opening; // what the fork dialog gave (AI_TITLES.md §14): the title, the first message
         };
         // What the fork question shows (built by _ForkTurnQuestionFor).
         struct ForkTurnQuestion
@@ -4230,21 +4269,114 @@ namespace winrt::TerminalApp::implementation
         // Returns the question, or nullopt. Never throws (a failure is logged and means "no").
         std::optional<ForkTurnQuestion> _ForkTurnQuestionFor(const std::wstring& sourceId, const std::wstring& dir, const std::wstring& title);
         // EVERY interactive fork goes through here (the tab menu, Ctrl+Shift+D, the board / tree / side-panel menus, the
-        // Sessions page, the launch bar): no question => the fork runs at once, Uninterrupted (today's behavior); a question
-        // => _AskForkTurnThenFork. Programmatic forks (the AI search's tool, Telegram — which asks with its own buttons) call
-        // the fork seams directly with their answer.
+        // Sessions page, the launch bar). A Claude session: the FORK DIALOG opens (_OpenForkDialog), which holds the question about
+        // the source's turn when there is one (_ForkTurnQuestionFor) and forks with its answer. A Codex session forks at once (it
+        // has no turn to ask about, no model to pick and no title of ours to suggest). Programmatic forks (the AI search's tool,
+        // Telegram — which asks with its own buttons) call the fork seams directly with their answer.
         //   request — the fork as the call site would run it.
         // Never throws past a logged catch.
         void _ForkAskingAboutRunningTurn(ForkLaunchRequest request);
-        // The fork question's dialog: Primary = "Fork interrupted" (the DEFAULT — two sessions running one turn side by side
-        // is what a stray Enter must not cause), Secondary = "Fork uninterrupted", Close = Cancel (no fork). Then the fork
-        // with the answer. fire_and_forget with a terminate-net.
-        winrt::fire_and_forget _AskForkTurnThenFork(ForkLaunchRequest request, ForkTurnQuestion question);
-        // Run `request` with `forkTurn` (Uninterrupted / Interrupted / TakeBackAndContinue / TakeBackAndInterrupt):
-        // _openClaudeTabInBackground set around the ONE open the way the call site set it, then the matching fork seam.
+        // Run `request` with `forkTurn` (Uninterrupted / Interrupted / TakeBackAndContinue / TakeBackAndInterrupt): in this window,
+        // at the slot its place names now, or handed to the window that hosts the tab it belongs beside
+        // (_HandLaunchToHostingWindow). _openClaudeTabInBackground is set around the ONE open the way the place says, then the
+        // matching fork seam runs.
         //   request — the fork; forkTurn — the answer.
-        // Returns the NEW session's id ("" when no tab opened). Throws what the fork seams throw (callers are inside a try).
+        // Returns the NEW session's id ("" when no tab opened here). Throws what the fork seams throw (callers are inside a try).
         std::wstring _LaunchForkRequest(const ForkLaunchRequest& request, ::Agentmaster::ForkTurnChoice forkTurn);
+
+        // ===== Agentmaster: the LAUNCH DIALOGS' page half (AI_TITLES.md §14; TerminalPage.AgentLaunchDialogs.cpp) =====
+        // The user's request of 2026-12-25 gave "new session" and "fork session" a dialog each, always: the new-session card (the
+        // "+" launcher, SIDE_PANEL.md §2e) and the fork dialog, both with a title box, three suggested titles, an optional first
+        // message and the model / preset pills. What follows is where such a launch goes, what is left to do once its session
+        // exists, and the fork dialog itself.
+
+        // The strip slot a launch from `place` takes in THIS window, read now: right after the named tab, or right after the named
+        // session's tab when this window hosts it, else the end.
+        //   place   — where the launch goes.
+        // Returns the slot (static_cast<uint32_t>(-1) = the end), or nullopt when ANOTHER window hosts the named session's tab: the
+        // launch belongs there. Throws what the strip's IndexOf throws on a torn-down tree (callers are inside a try).
+        std::optional<uint32_t> _LaunchSlotFor(const LaunchPlace& place);
+        // Hand a dialog's launch to the window that hosts the tab it belongs beside (Engine.h RequestSessionActionInWindows; that
+        // window runs _SidePanelLaunchNextToTabHere). Fire-and-forget, like the session menu's cross-window Deactivate / Close.
+        //   place  — its besideSession names the tab.
+        //   fork   — a fork of that session, else a new session.
+        //   launch — the dialog's whole answer.
+        // Throws std::bad_alloc.
+        void _HandLaunchToHostingWindow(const LaunchPlace& place, bool fork, const ::Agentmaster::DialogLaunch& launch);
+        // Start what the new-session card was launched with: a Claude session (with its title and first message), a Codex one, or a
+        // shell, at `place` — in this window, or handed to the one that hosts the named tab.
+        //   place  — where its tab opens.
+        //   launch — kind, folder, model and opening.
+        // Returns the new Claude session's id ("" for the other kinds, for a hand-over, and when no tab opened). Throws what the
+        // launch seams throw.
+        std::wstring _LaunchNewSessionAt(const LaunchPlace& place, const ::Agentmaster::DialogLaunch& launch);
+        // The part of a dialog's first message that goes with the launch as Claude Code's own prompt: the whole message, or ""
+        // when it must go through the session's queue instead — it waits for a turn the fork goes on with, or the command line cannot
+        // carry it safely (SessionOpening.h OpeningMessageRidesCommandLine).
+        //   opening — what the dialog gave.
+        // Returns the prompt. Throws std::bad_alloc.
+        static std::wstring _OpeningLaunchPrompt(const ::Agentmaster::SessionOpening& opening);
+        // What is left of a dialog's launch once its session exists: the first message, when the command line could not carry it,
+        // goes to the front of the session's queue and the paste pump types it in (after the turn a fork goes on with, when it
+        // does); titles still being written are pointed at the session; a tab opened behind what is on screen is started when it has
+        // a message to answer. No session (the launch was refused) = the titles are dropped and the typed text is put back, so the
+        // dialog shows it again at its next open.
+        //   sessionId — the new session ("" = no tab opened).
+        //   opening   — what the dialog gave; a default one is a no-op.
+        //   sent      — the message went on the launch's command line.
+        //   forkOf    — a fork's source ("" = a new session): which dialog gets the text back.
+        // Never throws (logged, Rule #18).
+        void _FinishSessionOpening(const std::wstring& sessionId, const ::Agentmaster::SessionOpening& opening, bool sent, const std::wstring& forkOf) noexcept;
+        // A menu's "Open New Session Here…" of a session: the new-session card at the pointer, on the folder the line's "Here" names
+        // (the session's effective working folder, read now). A Codex session's line starts a Codex session at once instead, as it
+        // always did: there is nothing to ask.
+        //   sessionId — the session whose menu it was.
+        //   place     — where the new tab opens.
+        // Never throws (logged).
+        void _OpenNewSessionHere(const std::wstring& sessionId, LaunchPlace place) noexcept;
+
+        // Open the FORK DIALOG for `request` — the user's pick of 2026-12-25, "Today's dialog + title": centered over the dimmed
+        // window, the rows (MESSAGE, TITLE, MODEL, PRESET) first, then the question about the source's turn with its explanation
+        // (_ForkTurnQuestionFor; without one the short form: Fork and Cancel), then its answers. One dispatcher tick later, so the
+        // menu that asked has given the keyboard back. A second open while it is up replaces it.
+        //   request — the fork.
+        // Throws std::bad_alloc; everything later is contained and logged.
+        void _OpenForkDialog(ForkLaunchRequest request);
+        // The open's second half, on its own dispatcher tick: build the dialog when needed, judge the source's turn, fill the dialog
+        // for `request`, show it, and put the caret into the message box a tick later (a box that was never laid out can refuse it).
+        //   request — _OpenForkDialog's.
+        // Never throws: a failure is logged and the dialog closed again.
+        void _ShowForkDialog(ForkLaunchRequest request) noexcept;
+        // Build the dialog's elements once. Throws what XAML element creation throws (the open contains it).
+        void _EnsureForkDialog();
+        // Show what the dialog asks now: its title, the question's heading and explanation (whose words follow a typed first
+        // message), and the answers. Throws what XAML property writes throw.
+        void _RenderForkDialog();
+        // Fill the MODEL and PRESET rows, the picked one lit. Throws as _RenderForkDialog.
+        void _RenderForkDialogPills();
+        // Stretch the dialog over the whole window and give its card the width the window leaves. Never throws (logged).
+        void _PlaceForkDialog() noexcept;
+        // One of the dialog's answers.
+        enum class ForkDialogAnswer : uint8_t
+        {
+            None, // nothing (a key not armed)
+            Interrupted, // "Fork interrupted", or the short form's "Fork"
+            Uninterrupted, // "Fork uninterrupted"
+            Cancel, // no fork
+        };
+        // Act on an answer: Cancel closes; a fork is judged once more first — the source may have finished its turn, or started one,
+        // while the dialog stood open — and then runs (_LaunchForkRequest). A question that came up only now is shown instead of
+        // forking. Never throws (logged; the dialog then stays open).
+        //   answer — the answer.
+        void _AnswerForkDialog(ForkDialogAnswer answer) noexcept;
+        // Close the dialog and give the keyboard back. Idempotent.
+        //   reason — why, for the [nav] line.
+        // Never throws (logged).
+        void _CloseForkDialog(std::wstring_view reason) noexcept;
+        // Is the dialog up? Never throws (a failed read answers false).
+        bool _ForkDialogIsOpen() const noexcept;
+        // ~TerminalPage's step: stop everything of the dialog that could still run. Never throws.
+        void _ShutdownForkDialog() noexcept;
         // The take-back of a fork (ForkTurnChoice::TakeBackAndContinue / TakeBackAndInterrupt), the half BEFORE the launch: take
         // back what stopped the fork SOURCE's turn — its API error (ApiErrorRewind.h RewindApiErrorTailForForkSource), else the
         // user's interrupt (RewindInterruptTailForForkSource), else the rows that hide its cut-off turn
@@ -4855,7 +4987,8 @@ namespace winrt::TerminalApp::implementation
         void _ApplySessionsRange(); // the hover popup's Apply: parse From/To (YYYY-MM-DD) into a custom range
         int64_t _SessionsCutoffFromMs() const; // the active window's from-cutoff (custom range or preset)
         std::wstring _ResumeSessionFromDisk(const std::wstring& sessionId, const std::wstring& dir, const std::wstring& title, uint32_t insertPosition = static_cast<uint32_t>(-1)); // resume ANY on-disk session into a managed tab: live here -> Jump; archived -> Restore; unknown -> minimal record + the transcript-gated resume seam. insertPosition: the 0-based strip slot (-1 = the end / Terminal's newTabPosition). Returns the session whose tab is open now — the target, or the FRESH id a resume without a transcript degraded to (Rule #6) — or "" when nothing opened (a gate, a failed launch, missing arguments); callers that do not need it ignore it (SESSIONS.md §9.14's resume tool reports it)
-        std::wstring _ForkSessionFromDisk(const std::wstring& parentId, const std::wstring& dir, const std::wstring& title, const std::wstring& modelOverride = {}, uint32_t insertPosition = static_cast<uint32_t>(-1), ::Agentmaster::ForkTurnChoice forkTurn = ::Agentmaster::ForkTurnChoice::Uninterrupted); // fork ANY on-disk session into a NEW managed conversation (`--resume <parent> --fork-session --session-id <new>`) — the parent transcript is untouched, so it is safe even while the parent is LIVE; transcript-gated (no transcript -> fresh), the duplicate-tab fork's convention ("<title> (fork)"). modelOverride: the launch-model picker's per-LAUNCH `--model <id>` pick from a "Fork here" submenu ("" = Default). insertPosition: the 0-based strip slot (-1 = the end / Terminal's newTabPosition). forkTurn (HOOKS.md "Interrupted turns"): Interrupted arms the fork stop watch on the new session; interactive callers go through _ForkAskingAboutRunningTurn. Returns the NEW session's id, or "" when no tab opened
+        // Agentmaster (AI_TITLES.md §14): `opening` = _ForkManagedSessionById's.
+        std::wstring _ForkSessionFromDisk(const std::wstring& parentId, const std::wstring& dir, const std::wstring& title, const std::wstring& modelOverride = {}, uint32_t insertPosition = static_cast<uint32_t>(-1), ::Agentmaster::ForkTurnChoice forkTurn = ::Agentmaster::ForkTurnChoice::Uninterrupted, const ::Agentmaster::SessionOpening& opening = {}); // fork ANY on-disk session into a NEW managed conversation (`--resume <parent> --fork-session --session-id <new>`) — the parent transcript is untouched, so it is safe even while the parent is LIVE; transcript-gated (no transcript -> fresh), the duplicate-tab fork's convention ("<title> (fork)"). modelOverride: the launch-model picker's per-LAUNCH `--model <id>` pick (the fork dialog's lit pill) ("" = Default). insertPosition: the 0-based strip slot (-1 = the end / Terminal's newTabPosition). forkTurn (HOOKS.md "Interrupted turns"): Interrupted arms the fork stop watch on the new session; interactive callers go through _ForkAskingAboutRunningTurn. Returns the NEW session's id, or "" when no tab opened
         winrt::fire_and_forget _PromptResumeOrForkSession(std::wstring sessionId, std::wstring dir, std::wstring title, std::wstring forkTitle); // Sessions-page double-click on a NOT-live row: a Resume / Fork / Cancel ContentDialog (the adopt dialog's idiom) instead of resuming silently. Primary=Resume (claude --resume), Secondary=Fork (--fork-session, parent untouched), Close=Cancel; forkTitle is empty for a never-prompted row so the fork seam derives a smart name
         void _UpdateSessionsSelectionHighlight(); // recolor row highlights for _sessionsSelectedId WITHOUT a rebuild (row-tap + keyboard nav)
         void _MoveSessionsSelection(int delta); // Up/Down keyboard nav over _sessionsVisibleOrder: none selected => Down=first / Up=last; wraps (rotates) at the ends
@@ -5362,7 +5495,7 @@ namespace winrt::TerminalApp::implementation
         // one whose folder is not known opens its transcript instead. Never throws.
         void _SidePanelHistoryOpen(const std::wstring& id) noexcept;
         // The right-click menu of a CLOSED session — shared by the "Sess" history's cards and the AI view's closed results:
-        // Resume here (Jump to Tab once it opened) · Fork here ▸ · Open New Session Here ▸ · Show Transcript · Copy ▸ (Session Id,
+        // Resume here (Jump to Tab once it opened) · Fork here… · Open New Session Here… · Show Transcript · Copy ▸ (Session Id,
         // Folder Path). Lazily filled on Opening from the facts AT OPEN TIME. Throws what XAML throws (callers contain it).
         //   id         - the session.
         //   factsAt    - reads the session's facts when the menu opens (the surface's own record of it); its answer is used
@@ -5627,15 +5760,31 @@ namespace winrt::TerminalApp::implementation
         bool _SidePanelLaunchCardOpen() const noexcept;
         // --- THE LAUNCHER PANEL (TAB_STRIP.md "The + button: the launcher", SIDE_PANEL.md §2e) ---
         // The shared second half of every open of the launcher card, after the caller set the anchor
-        // (_sidePanelLaunchAnchor) and _launcherFromTabStrip: drop an armed key; put the folder in the box (`folder`, else the
-        // focused tab's — _LauncherFolderForFocusedTab, the user's pick "Focused tab's folder"); apply the remembered kind
-        // (AppSettings::launcherKind); light Default and rebuild the pills; show or hide the MODEL / PRESET rows; fit the box;
-        // open the Popup; place it at its real size now; log `[nav] <navLine>`; and queue _SidePanelFinishLaunchCardOpen (the
-        // layout pass, the caret in the box, the folder list open under it). Never throws: a failure is logged and the card is
-        // closed again.
+        // (_sidePanelLaunchAnchor), _launcherFromTabStrip / _launcherFromMenu, _launcherPlace and _launcherPreviousId: drop an armed
+        // key; put the folder in the box (`folder`, else the focused tab's — _LauncherFolderForFocusedTab, the user's pick "Focused
+        // tab's folder"); apply the remembered kind (AppSettings::launcherKind; Claude for a menu's "Open New Session Here…");
+        // light Default and rebuild the pills; open the MESSAGE and TITLE rows (what was typed a moment ago comes back); show or
+        // hide the rows; fit the box; open the Popup; place it at its real size now; log `[nav] <navLine>`; and queue
+        // _SidePanelFinishLaunchCardOpen (the layout pass, the caret, the folder list open under the card). Never throws: a failure
+        // is logged and the card is closed again.
         //   navLine - the [nav] words ("sidepanel launcher open (at the click)", "tab strip launcher open (+ click)", ...).
         //   folder  - the folder the box opens on; "" = the focused tab's.
         void _LauncherShowCard(std::wstring_view navLine, const std::wstring& folder);
+        // Open the card for a menu's "Open New Session Here…" (AI_TITLES.md §14): its corner at the pointer, `folder` in the box,
+        // the caret in the message (the folder is chosen already), the new tab opening at `place`. One dispatcher tick later, so the
+        // menu has closed and given the keyboard back first. A card that is up already is closed and reopened here.
+        //   folder     - the folder the menu line's "Here" names.
+        //   previousId - the session whose menu it was ("" = none): a guess at titles may go on it.
+        //   place      - where the new tab opens.
+        // Never throws (logged).
+        void _LauncherOpenForMenu(const std::wstring& folder, const std::wstring& previousId, LaunchPlace place) noexcept;
+        // An open by one of the two "+" buttons: who owns the card, where its launch goes (the end of the strip; behind the Agent
+        // Manager page while it shows), and the session the user is on. Never throws (logged; no previous session then).
+        //   fromTabStrip - the tab strip's "+", else the side panel's.
+        void _LauncherNotePlusOpen(bool fromTabStrip) noexcept;
+        // The name a Claude launch from the card gives by itself: the box's folder under the cog's naming rule, as
+        // _LaunchClaudeSession derives it ("claude" for a folder that yields none). Never throws (logged; "" then).
+        std::wstring _LauncherAutomaticTitle() const noexcept;
         // Open the launcher card from the TAB STRIP: under the strip's "+" (its bottom center — the window's top center when the
         // strip is hidden, focus mode), toggled closed when it is open from the strip already and `toggle` is set (a second
         // click on "+"), otherwise re-opened here. Called by the "+" click (no Alt / Shift / Ctrl: those keep Windows
@@ -5666,11 +5815,12 @@ namespace winrt::TerminalApp::implementation
         // profile's GUID and `dir` as the starting directory ("" = the profile's own), through _MakePane + _CreateNewTabFromPane,
         // so the tab is exactly the one Windows Terminal's new-tab menu opened. Over the Agent Manager page the new tab shows
         // (a shell has no card on the page to select). Logs `[nav] launcher shell …`. Never throws (logged).
-        //   dir         - the folder ("" = the profile's starting directory).
-        //   profileGuid - the profile's braced GUID.
-        //   profileName - its name (the log only).
-        //   origin      - which launcher ("launcher card", "agent manager row").
-        void _LauncherSpawnShell(const std::wstring& dir, const std::wstring& profileGuid, const std::wstring& profileName, std::wstring_view origin) noexcept;
+        //   dir            - the folder ("" = the profile's starting directory).
+        //   profileGuid    - the profile's braced GUID.
+        //   profileName    - its name (the log only).
+        //   origin         - which launcher ("launcher card", "agent manager row").
+        //   insertPosition - the strip slot (-1 = the end / Terminal's newTabPosition): a card opened from a tab's menu names one.
+        void _LauncherSpawnShell(const std::wstring& dir, const std::wstring& profileGuid, const std::wstring& profileName, std::wstring_view origin, uint32_t insertPosition = static_cast<uint32_t>(-1)) noexcept;
         // Rebuild the MODEL / PRESET pills when their inputs changed (the launch models, the visible presets, the custom pick,
         // the lit target): Default · each launch model · Specify… (· the custom pick) and each visible preset, or one "Add
         // presets…" while there is none. The lit pill is the bar's LaunchTarget. Pills never take focus (the caret stays in the
@@ -5680,8 +5830,8 @@ namespace winrt::TerminalApp::implementation
         // Never throws (logged).
         //   target - the pick.
         void _LauncherSelectTarget(const std::wstring& target) noexcept;
-        // Show the MODEL / PRESET rows only while Launch starts a NEW Claude session (LauncherShowsModelRows: not for Codex, a
-        // shell, or a session id in the box); a PRESET row with no pill stays collapsed. Called at every open and on every
+        // Show the MESSAGE, TITLE, MODEL and PRESET rows only while Launch starts a NEW Claude session (LauncherShowsModelRows: not
+        // for Codex, a shell, or a session id in the box); a PRESET row with no pill stays collapsed. Called at every open and on every
         // change of the bar (its layoutChanged). Writes Visibility only on a change. Never throws (logged).
         void _LauncherUpdateRows() noexcept;
         // Remember the bar's kind as the GLOBAL launcherKind (a freshest-disk read-modify-write of settings.json, the
@@ -6434,46 +6584,30 @@ namespace winrt::TerminalApp::implementation
         void _SidePanelSetPinned(const std::wstring& id, bool pin, bool revealAfter) noexcept;
         // Agentmaster (SIDE_PANEL.md §2k — "next to the card's tab", the user's rule of 2026-11-07: "When user right-click a
         // sidemenu card and fork or open new, then the new tab must be created next to the card's tab we right-clicked (and that
-        // tab's window obviously)"): a side panel card menu's "Open New Session Here ▸ <model>" / "Open New Codex Session Here"
-        // (fork = false) or "Fork session ▸ <model>" (fork = true), carried to the window that hosts the card's session tab and
-        // opened RIGHT AFTER that tab — the WT tab menu's own "Here" placement (its index + 1). Local first
-        // (_SidePanelLaunchNextToTabHere); a tab another window hosts gets the request through the session-action fan-out (Engine.h
-        // RequestSessionActionInWindows, kSidePanelNewSessionNextAction / kSidePanelForkNextAction, the model as the argument), and
-        // that window comes to the front and runs the same Here half. A session NO window hosts a tab for — a live adopted session
-        // no window has bound (no injector), or one closed since the menu opened — keeps the menu's old behavior: this window, at
-        // the end of the strip. Everything else is the content's own path, unchanged: the new session opens in the card session's
-        // effective working directory, a Codex card spawns codex, a fork asks the interrupted-turn question first when it must, and
-        // a launch made while the Agent Manager page is on screen stays behind the page (_SidePanelOpenNewOrFork).
+        // tab's window obviously)"): a side panel card menu's "Open New Session Here…" / "Open New Codex Session Here" (fork =
+        // false) or "Fork session…" (fork = true). The dialog opens HERE, where the user clicked (since 2026-12-25; a Codex card
+        // starts at once), and its launch goes RIGHT AFTER the card's tab — the WT tab menu's own "Here" placement (its index +
+        // 1) — in whichever window hosts that tab when the user launches (_LaunchSlotFor; a hand-over through the session-action
+        // fan-out, whose window comes to the front). A session NO window hosts a tab for — a live adopted session no window has
+        // bound (no injector), or one closed since the menu opened — keeps the menu's old behavior: this window, at the end of the
+        // strip. A launch made while the Agent Manager page is on screen stays behind the page.
         //   sessionId - the card's session; empty is a no-op.
         //   fork      - false: a new session in the card's folder; true: a fork of the card's session.
-        //   model     - the launch-model pick ("" = Default; a preset's `@<id>`; ignored for Codex).
-        //   returns   - nothing: the outcome is in hooks.log ([nav] sidepanel …, then the spawn / fork seams' own lines).
+        //   returns   - nothing: the outcome is in hooks.log ([nav] sidepanel …, then the dialogs' and the seams' own lines).
         //   throws    - nothing: a failure is logged (Rule #18) and nothing opens.
-        void _SidePanelLaunchNextToTab(const std::wstring& sessionId, bool fork, const std::wstring& model) noexcept;
-        // Agentmaster (SIDE_PANEL.md §2k): the hosting window's half of _SidePanelLaunchNextToTab — open the new session or the fork
-        // right after `sessionId`'s tab IN THIS WINDOW. A request from another window brings this window to the front first: the
-        // new tab, and a fork's question when one is asked, show here, and this window can sit behind the one the user clicked in.
-        //   sessionId       - the card's session.
-        //   fork, model     - see _SidePanelLaunchNextToTab.
-        //   fromOtherWindow - true when the session-action sink delivered it: logged as such, and the foreground rule.
-        //   returns         - false, touching nothing, when this window does not host the session's tab; true otherwise (also
-        //                     when the tab is mapped but not in the strip this very moment — torn out or moving: nothing opens).
-        //   throws          - what the spawn / fork seams throw on a torn-down tree (winrt::hresult_error) and std::bad_alloc; both
-        //                     callers contain it. UI thread only.
-        bool _SidePanelLaunchNextToTabHere(const std::wstring& sessionId, bool fork, const std::wstring& model, bool fromOtherWindow);
-        // Agentmaster (SIDE_PANEL.md §2k): the one launch both halves end in — "Open New Session Here" or "Fork session" of
-        // `sessionId` at `insertPosition`, each through the path the session menu's content handler takes for it: a new session
-        // opens in the session's EFFECTIVE working directory (the folder the menu's "Here" names) through _SpawnClaudeSession, or
-        // _SpawnCodexSession for a Codex card, inside _LaunchFromManagerPage (MGR-K1: behind the Agent Manager page while it is on
-        // screen); a fork is a ForkLaunchRequest through _ForkAskingAboutRunningTurn (HOOKS.md "Interrupted turns").
-        //   sessionId      - the session whose folder the new session opens in, or which is forked.
-        //   fork, model    - see _SidePanelLaunchNextToTab.
-        //   insertPosition - the strip slot: the card's tab index + 1, or -1 for the end.
-        //   returns        - nothing.
-        //   throws         - what the seams throw (see _SidePanelLaunchNextToTabHere). UI thread only.
-        void _SidePanelOpenNewOrFork(const std::wstring& sessionId, bool fork, const std::wstring& model, uint32_t insertPosition);
-        // Agentmaster (SIDE_PANEL.md §2k): the session-action words that carry a side panel card's "Open New Session Here" / "Fork
-        // session" to the window hosting the card's tab (_RemoteSessionAction reads them); the argument is the model pick. Distinct
+        void _SidePanelLaunchNextToTab(const std::wstring& sessionId, bool fork) noexcept;
+        // Agentmaster (SIDE_PANEL.md §2k): the hosting window's half of a launch another window's dialog was answered with
+        // (_HandLaunchToHostingWindow) — this window comes to the front, since the new tab shows here and it can sit behind the one
+        // the user clicked in, and the launch runs right after `sessionId`'s tab.
+        //   sessionId - the session whose tab the new one belongs beside; the fork's source.
+        //   fork      - a fork of it, else a new session.
+        //   answer    - EncodeDialogLaunch's string; one that does not read back opens nothing (logged).
+        //   returns   - false, touching nothing, when this window does not host the session's tab; true otherwise.
+        //   throws    - what the spawn / fork seams throw on a torn-down tree (winrt::hresult_error) and std::bad_alloc; the caller
+        //               contains it. UI thread only.
+        bool _SidePanelLaunchNextToTabHere(const std::wstring& sessionId, bool fork, const std::wstring& answer);
+        // Agentmaster (SIDE_PANEL.md §2k): the session-action words that carry a launch dialog's answer to the window hosting the
+        // tab the new one belongs beside (_RemoteSessionAction reads them); the argument is EncodeDialogLaunch's string. Distinct
         // from every Telegram action word and the session menu's own, so nothing else can send one by accident.
         static constexpr const wchar_t* kSidePanelNewSessionNextAction{ L"sidepanel-new-session-next" };
         static constexpr const wchar_t* kSidePanelForkNextAction{ L"sidepanel-fork-next" };
@@ -6706,7 +6840,7 @@ namespace winrt::TerminalApp::implementation
         // resumed as a new tab in this window (_ResumeSessionFromDisk: transcript-gated, the "Claude not detected" gate
         // included). A session whose folder is not known yet opens its transcript instead. Never throws.
         void _SidePanelAiOpenResult(const std::wstring& id);
-        // The right-click menu of a CLOSED result: Resume here · Fork here ▸ (the launch models) · Open New Session Here ▸ ·
+        // The right-click menu of a CLOSED result: Resume here · Fork here… · Open New Session Here… (each opens its dialog) ·
         // Show Transcript · Copy ▸ (Session Id, Folder Path). Lazily filled on Opening, so it reflects the session at open
         // time (a resume elsewhere since the list was drawn jumps instead). Throws what XAML throws (the caller contains it).
         winrt::Windows::UI::Xaml::Controls::MenuFlyout _SidePanelAiMakeClosedResultMenu(const std::wstring& id);
@@ -6774,8 +6908,8 @@ namespace winrt::TerminalApp::implementation
         void _InitializeTab(winrt::com_ptr<Tab> newTabImpl, uint32_t insertPosition = -1);
         void _RegisterTerminalEvents(Microsoft::Terminal::Control::TermControl term);
         void _RegisterTabEvents(Tab& hostingTab);
-        // Agentmaster: make a tab's context menu ready to show (its session lines, labels, model submenus, Filter lines and
-        // grays, read as they are now). Run by the menu's own Opening and by the notification card's right click, which shows
+        // Agentmaster: make a tab's context menu ready to show (its session lines, labels, which lines ask first, Filter lines
+        // and grays, read as they are now). Run by the menu's own Opening and by the notification card's right click, which shows
         // a copy of it (NOTIFICATIONS.md §11.5), so both show the same lines. UI thread. Throws what its XAML writes throw
         // (winrt::hresult_error) and std::bad_alloc.
         void _PrepareTabContextMenu(Tab& tab);

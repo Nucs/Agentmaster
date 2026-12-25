@@ -63,7 +63,14 @@ namespace winrt::TerminalApp::implementation
 
         // Wiring from the page (called right after construction).
         void SetRegistry(std::shared_ptr<::Agentmaster::SessionRegistry> registry);
-        void SetSpawnHandler(std::function<void(winrt::hstring, winrt::hstring, winrt::hstring)> handler); // (workingDir, title, model) — model is the launch-model picker's per-LAUNCH `--model <id>` pick from an "Open New Session Here" submenu ("" = Default, the settings model)
+        void SetSpawnHandler(std::function<void(winrt::hstring, winrt::hstring, winrt::hstring)> handler); // (workingDir, title, model) — the launch row's Launch, which starts the session at once; model is its hover menu's per-LAUNCH `--model <id>` pick ("" = Default, the settings model)
+        // Agentmaster (AI_TITLES.md §14; the user's pick of 2026-12-25: "no >, new and fork become a dialog"): what a menu's "Open
+        // New Session Here…" does — a board card's, a tree row's, an External row's. The page opens the new-session card at the
+        // pointer, with the folder filled in; the session starts when the user launches it there.
+        //   handler - (sessionId, dir), on the UI thread, after the claude.exe gate passed. sessionId = the session whose menu it
+        //             was ("" for an External row without a conversation yet): a guess at titles may go on it. dir = the folder;
+        //             "" = that session's effective working folder, which the page reads itself.
+        void SetOpenNewSessionHandler(std::function<void(winrt::hstring, winrt::hstring)> handler);
         void SetActivateHandler(std::function<void(winrt::hstring)> handler); // (sessionId) -> jump to tab
         // Agentmaster (eager-init / "Activate Tab"): (sessionId) -> start a DORMANT session's claude IN
         // PLACE (no focus change) — distinct from SetActivateHandler ("Jump to Tab", which switches to it).
@@ -175,7 +182,7 @@ namespace winrt::TerminalApp::implementation
         // kind-aware fork the WT tab menu uses (Claude --fork-session / Codex `codex fork`), opening the
         // fork tab in the acting window. Both are kind-agnostic at this seam — the page branches.
         void SetRestartSessionHandler(std::function<void(winrt::hstring)> handler); // (sessionId) -> restart a managed session's connection in place
-        void SetForkManagedSessionHandler(std::function<void(winrt::hstring, winrt::hstring)> handler); // (sessionId, model) -> fork a managed session (kind-aware), like the WT tab's "Fork session"; model = the launch-model picker's per-LAUNCH `--model <id>` pick ("" = Default; always "" for Codex — its item is plain)
+        void SetForkManagedSessionHandler(std::function<void(winrt::hstring)> handler); // (sessionId) -> fork a managed session (kind-aware), like the WT tab's "Fork session…": the fork dialog for a Claude session, at once for a Codex one
         void SetRenameHandler(std::function<void(winrt::hstring, winrt::hstring)> handler); // (sessionId, newTitle) -> rename in the registry + retitle the WT tab (the one title)
         void SetTagsHandler(std::function<void(winrt::hstring, winrt::Windows::UI::Xaml::FrameworkElement)> handler); // Agentmaster (bookmark tags): (sessionId, anchor) -> the page opens its tag editor panel under the clicked board card / tree row (the WT tab menu's "Tags" twin)
         // Agentmaster (SESSION_NOTES.md §3a): install the page's action behind the session menu's "Set Note… (F3)" /
@@ -476,18 +483,15 @@ namespace winrt::TerminalApp::implementation
             // is Tags. Only the side panel's SESSION cards pass it: its AI search result cards do not (the card list their
             // filter would narrow is covered by the AI view), nor does any Agent Manager surface.
             SessionMenuHostItems afterTags;
-            // §2k: "Open New Session Here ▸ <model>" (a Claude session) and "Open New Codex Session Here" (a Codex one, which
-            // passes ""). When set, the item calls THIS instead of the content's spawn handlers (_spawnHandler /
-            // _codexLaunchHandler), so the host decides where the new tab opens: the side panel opens it right next to the
-            // card's own tab, in the window that hosts that tab (the user's rule of 2026-11-07). Called on the UI thread one
-            // dispatcher tick after the pick — the menu's own defer — and, for Claude, only after the claude.exe gate passed.
-            //   model - the pick ("" = Default; a model id; a preset's `@<id>` target, which the spawn seams resolve).
-            std::function<void(winrt::hstring model)> openNewSessionHere;
-            // §2k: "Fork session ▸ <model>" (Claude) / "Fork session" (Codex, ""). When set, called instead of
-            // _forkManagedSessionHandler, on the same terms as openNewSessionHere: the side panel opens the fork next to the
-            // card's tab, in that tab's window.
-            //   model - the pick ("" = Default).
-            std::function<void(winrt::hstring model)> forkSession;
+            // §2k: "Open New Session Here…" (a Claude session) and "Open New Codex Session Here" (a Codex one). When set, the
+            // item calls THIS instead of the content's handlers (_openNewSessionHandler / _codexLaunchHandler), so the host
+            // decides where the new tab opens: the side panel opens it right next to the card's own tab, in the window that hosts
+            // that tab (the user's rule of 2026-11-07). Called on the UI thread one dispatcher tick after the click — the menu's
+            // own defer — and, for Claude, only after the claude.exe gate passed.
+            std::function<void()> openNewSessionHere;
+            // §2k: "Fork session…" (Claude) / "Fork session" (Codex). When set, called instead of _forkManagedSessionHandler, on
+            // the same terms as openNewSessionHere: the side panel opens the fork next to the card's tab, in that tab's window.
+            std::function<void()> forkSession;
             // §2o "Rename on the card": the menu's "Rename". When set, the item calls THIS instead of the content's own editor
             // (_OnRenameSession: the Explorer tree's in-place box on the Agent Manager page — which shows nothing while that
             // page is hidden behind a terminal tab, the side panel's usual place; the user's report of 2026-11-18, "the rename
@@ -506,7 +510,7 @@ namespace winrt::TerminalApp::implementation
         };
         // Agentmaster (SIDE PANEL): build the full session context menu — the SAME lazily-populated
         // MenuFlyout the Triage-Board card / Explorer-tree row shows (_MakeLazySessionMenu: Jump to
-        // Tab / Rename / Restart / Close ▸ / Open New Session Here ▸ model picker / Tags / Copy ▸ /
+        // Tab / Rename / Restart / Close ▸ / Open New Session Here… / Fork session… / Tags / Copy ▸ /
         // ...), filled at Opening from the live registry so a stale snapshot can never mis-target.
         // Exposed so a side-panel card offers the identical action set with zero drift — every item
         // routes through this content's already-wired callbacks (activate / rename / close / spawn),
@@ -1306,8 +1310,7 @@ namespace winrt::TerminalApp::implementation
         // keypresses under XAML Islands). The CARD is built by the shared AgentBuildSpecifyModelCard
         // so this prompt, the Sessions page's, and the WT tab menu's are literally the same control.
         // `onPicked` fires ONLY on commit, with the trimmed id; cancel/backdrop/Escape launch nothing.
-        // Opened by every "Open New Session Here"/"Fork session" submenu here and by the Settings
-        // tab's successor-model combos.
+        // Opened by the launch row's hover menu and by the Settings tab's successor-model combos.
         //   onPicked - receives the committed, trimmed model id (never ""), on the UI thread.
         //   seed     - the id the box opens with; "" (every caller today) = the model last committed in
         //              this prompt in ANY window (model-list.json's "last" key), or an empty box if none.
@@ -1317,20 +1320,13 @@ namespace winrt::TerminalApp::implementation
         // Throws std::bad_alloc only (TryEnqueue reports a refusal by its result, not by throwing).
         void _PromptForModel(std::function<void(winrt::hstring)> onPicked, const std::wstring& seed = {});
         void _HideSpecifyModel();
-        // The opener every model submenu on this surface passes to AgentFillModelPickItems — ONE
-        // definition, so the board/tree/External menus can't wire it three different ways. Spelled
-        // out rather than using AgentModelMenu.h's AgentSpecifyModelOpener alias because that header
-        // (and the prompt's) must not fan out through this one — see the UpdateInfo note above.
+        // The opener of that prompt for the model menu on this surface (the Launch button's hover menu,
+        // which hands it to AgentFillModelPickItems). Spelled out rather than using AgentModelMenu.h's
+        // AgentSpecifyModelOpener alias because that header (and the prompt's) must not fan out through
+        // this one — see the UpdateInfo note above.
         std::function<void(std::function<void(winrt::hstring)>)> _ModelSpecifyOpener();
-        // Agentmaster (PRESETS, HARNESSES.md §8.2): the "Add presets…" opener every model menu on this surface passes
-        // to AgentFillModelPickItems (the board / tree / External menus). Asked when the menu is built: it returns the
-        // opener ONLY while the user has no preset at all (::Agentmaster::ShouldOfferAddPresets — the one shared
-        // question), and an empty function otherwise, so the item is left out. Spelled out for the same reason as
-        // _ModelSpecifyOpener. The Launch button's hover menu asks the same question itself (AgentLaunchBar) and calls
-        // _ShowAddPresetsHelp through its host.
-        // Returns the opener (it reaches this content weakly: a click after teardown does nothing), or an empty
-        // function. Reads the cached presets config; throws std::bad_alloc only.
-        std::function<void()> _AddPresetsOpener();
+        // Agentmaster (PRESETS, HARNESSES.md §8.2) — the hover menu's "Add presets…" item (AgentLaunchBar asks
+        // ::Agentmaster::ShouldOfferAddPresets and calls this through its host).
         // Show where presets are added: a buttons-only ContentDialog over the Agent Manager with one OK button (the
         // user's request), its text AddPresetsHelpText(true) — without the "open the Agent Manager" step, because the
         // Settings button is on screen. Deferred one dispatcher tick past the invoking menu's close. Never throws: a
@@ -1523,6 +1519,7 @@ namespace winrt::TerminalApp::implementation
         winrt::Windows::UI::Xaml::DispatcherTimer _progressTimer{ nullptr };
 
         std::function<void(winrt::hstring, winrt::hstring, winrt::hstring)> _spawnHandler; // (workingDir, title, model) — model "" = Default (the launch-model picker)
+        std::function<void(winrt::hstring, winrt::hstring)> _openNewSessionHandler; // Agentmaster (AI_TITLES.md §14): a menu's "Open New Session Here…" -> the page opens the new-session card (SetOpenNewSessionHandler); null until wired — the item then does nothing
         std::function<void(winrt::hstring)> _activateHandler;
         std::function<void(winrt::hstring)> _activateDormantHandler; // Agentmaster (eager-init): "Activate Tab" -> start a dormant session's claude in place (no focus change)
         std::function<void(bool)> _activateAllHandler; // Agentmaster (eager-init): "Activate All Tabs" -> wake every dormant tab (allWindows=false this window only / true + fan out)
@@ -1537,7 +1534,7 @@ namespace winrt::TerminalApp::implementation
         std::function<void(winrt::hstring, winrt::hstring, winrt::hstring)> _resumeSessionHandler; // Agentmaster: launch box holds a FOUND session id -> resume it (id, dir, title)
         std::function<void(winrt::hstring, winrt::hstring, winrt::hstring)> _forkSessionHandler; // Agentmaster: launch box Fork -> fork the session id (id, dir, title)
         std::function<void(winrt::hstring)> _restartSessionHandler; // Agentmaster: Triage Board / Explorer-tree "Restart session" -> rebuild a managed session's connection in place (page does it cross-window)
-        std::function<void(winrt::hstring, winrt::hstring)> _forkManagedSessionHandler; // Agentmaster: Triage Board / Explorer-tree "Fork session" -> kind-aware fork of a managed session (the WT tab menu's fork), opening the fork in the acting window. (sessionId, model) — model "" = Default (the launch-model picker)
+        std::function<void(winrt::hstring)> _forkManagedSessionHandler; // Agentmaster: Triage Board / Explorer-tree "Fork session…" -> kind-aware fork of a managed session (the WT tab menu's fork), opening the fork in the acting window. (sessionId)
         std::function<void(winrt::hstring, winrt::hstring)> _renameHandler; // Agentmaster: Explorer-tree rename -> page (registry title + tab title in lockstep)
         std::function<void(winrt::hstring, winrt::Windows::UI::Xaml::FrameworkElement)> _tagsHandler; // Agentmaster (bookmark tags): board-card / tree-row "Tags" -> page opens the tag editor panel (sessionId, the clicked element as the anchor)
         std::function<void(winrt::hstring)> _autoRenameHandler; // Agentmaster (AI_TITLES.md §13): the session menu's "Rename Automatically" -> the page asks the AI titles for a new title (SetAutoRenameHandler); empty = the menu has no such item
@@ -1967,7 +1964,7 @@ namespace winrt::TerminalApp::implementation
         std::function<void()> _powerShell7InstallHandler;
         winrt::Windows::UI::Xaml::Controls::ToggleSwitch _setTrustWorkspace{ nullptr };
         winrt::Windows::UI::Xaml::Controls::TextBox _setModel{ nullptr };
-        winrt::Windows::UI::Xaml::Controls::TextBox _setLaunchModels{ nullptr }; // launch-model picker: multi-line "Display name | model-id" list (one per line) feeding every "Open New Session Here" / "Fork session" submenu
+        winrt::Windows::UI::Xaml::Controls::TextBox _setLaunchModels{ nullptr }; // launch-model picker: multi-line "Display name | model-id" list (one per line) behind the launch dialogs' MODEL pills and the Launch button's hover menu
         winrt::Windows::UI::Xaml::Controls::Border _setLaunchModelsBorder{ nullptr }; // wraps _setLaunchModels; recolored by the lexer (the _setEnvBorder idiom)
         winrt::Windows::UI::Xaml::Controls::TextBlock _setLaunchModelsStatus{ nullptr }; // the counts + first-issue line under the editor (the _setEnvStatus idiom)
         winrt::Windows::UI::Xaml::Controls::TextBox _setModelFamilies{ nullptr }; // current-model adornment: the comma-separated Anthropic FAMILY words ShortModelName recognizes for a bare --model alias (AppSettings::modelFamilies; blank => built-ins)

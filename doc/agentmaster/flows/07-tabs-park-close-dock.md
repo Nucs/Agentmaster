@@ -371,7 +371,8 @@ start answers by itself, as remembered. A lone window always comes back without 
 
 **Promise.** The tab strip's `+` (alone: the ▾ beside it is gone) opens Agentmaster's launcher card under itself — the
 side panel's `+` card: the kind chip (Claude, Codex, every Windows Terminal profile), the box on the FOCUSED TAB's folder,
-the MODEL / PRESET pills for a new Claude session (Default lit), Launch, a footer. "+, Enter" starts a Claude session in
+the MODEL / PRESET pills for a new Claude session (Default lit; since 2026-12-25 a MESSAGE and a TITLE row above them,
+flows/23 TCM-14), Launch, a footer. "+, Enter" starts a Claude session in
 the focused tab's folder; Ctrl+Shift+T opens the card too; a shell picked on the chip opens as a new tab; the pick is
 remembered. Alt / Shift / Ctrl + click keep Windows Terminal's `+`. The `<` / `>` scroll arrows sit level with `+`.
 

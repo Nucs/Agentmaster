@@ -392,12 +392,11 @@ namespace winrt::TerminalApp::implementation
             }
             else if (action == kSidePanelNewSessionNextAction || action == kSidePanelForkNextAction)
             {
-                // Agentmaster (SIDE_PANEL.md §2k — not the bot): another window's side panel card asked for "Open New Session Here"
-                // or "Fork session" of a session whose tab lives HERE, and the new tab belongs right after that tab, in this window
-                // (TerminalPage::_SidePanelLaunchNextToTab). The argument is the launch-model pick ("" = Default), passed through
-                // untouched: the spawn and fork seams validate it as they do for every other caller. This window comes to the
-                // front first (the Here half).
-                _SidePanelLaunchNextToTabHere(sessionId, action == kSidePanelForkNextAction, arg, /*fromOtherWindow*/ true);
+                // Agentmaster (SIDE_PANEL.md §2k, AI_TITLES.md §14 — not the bot): a launch dialog was answered in another window,
+                // and the new session or the fork belongs right after a tab that lives HERE (TerminalPage::_HandLaunchToHostingWindow).
+                // The argument is the dialog's whole answer (SessionOpening.h EncodeDialogLaunch): model, title, first message, and a
+                // fork's answer about its source's turn. This window comes to the front first (the Here half).
+                _SidePanelLaunchNextToTabHere(sessionId, action == kSidePanelForkNextAction, arg);
             }
             else
             {

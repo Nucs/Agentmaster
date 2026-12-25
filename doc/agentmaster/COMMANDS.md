@@ -276,6 +276,11 @@ them).
      **Enter-retry watchdog** re-presses a swallowed submit CR — the full backstop set of any
      flight prompt, for free. Give-up deadline 10 min (a dormant never-focused tab): the entry
      drops but the prompt STAYS Pending in the queue — visible, Send-now-able, never lost.
+     Since 2026-12-25 (NOT BUILT) it carries a second kind of prompt: the FIRST MESSAGE typed in the
+     new-session card or the fork dialog, when that message cannot go on the command line
+     (AI_TITLES.md §14c; `PendingHandoverInjection::firstMessage`, logged `[first-message]`). A fork
+     that goes on with its source's unfinished turn gets it after that turn (`afterTurn`:
+     HOOKS.md *Interrupted turns*, the fork stop watch), and the 10 minutes start over while it waits.
 5. The spawn is a normal fresh `_LaunchClaudeSession` — Default model, hooks wired, registry
    card, per-dir color — plus the **initial prompt on the commandline**:
    `BuildClaudeCommandline(..., initialPrompt)` appends it LAST as a positional arg claude

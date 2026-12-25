@@ -304,9 +304,9 @@ namespace Agentmaster
 
     // ===== menus =============================================================================
 
-    // Every model menu's entries: the launch models (ParseLaunchModels), then the visible presets as
-    // "@<id>" picks. The one function the "Open New Session Here" / "Fork session" builders, the tab menu
-    // and the Launch button's hover menu call, so they all list the same presets in the same order.
+    // What every launch offers: the launch models (ParseLaunchModels), then the visible presets as
+    // "@<id>" picks. The one function the new-session card's and the fork dialog's pills, the Launch
+    // button's hover menu and Telegram's new-thread wizard call, so they all list the same in the same order.
     //   launchModelsSpec - AppSettings::launchModels.
     // Returns {display name, launch target} pairs.
     inline std::vector<std::pair<std::wstring, std::wstring>> LaunchMenuEntries(std::wstring_view launchModelsSpec)
@@ -324,8 +324,8 @@ namespace Agentmaster
     }
 
     // True while the user has no preset at all (ShouldOfferAddPresets over the cached config): the ONE question every
-    // host asks before it hands a menu its "Add presets…" opener (AgentManagerContent / TerminalPage
-    // _AddPresetsOpener, the Launch button's hover menu), so the menus can never disagree about it.
+    // surface asks before it offers "Add presets…" (the launch dialogs' PRESET row, the Launch button's hover menu,
+    // Telegram's wizard), so they can never disagree about it.
     inline bool ShouldOfferAddPresets()
     {
         return ShouldOfferAddPresets(LoadLaunchPresetsConfig());

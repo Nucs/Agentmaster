@@ -89,7 +89,7 @@ every step is answered; an aborted creation leaves no stray thread.
    *Expect:* the message is HELD (👀) and one picker message: 🕘 Recent and 🏆 Most used folders (ten a page, pager
    row `[1 / 4] [Recent ▶]`), "Then a model (optional) and a window. ✖ Cancel deletes this thread."
 2. **Folder.** *Do:* tap a recent folder. *Expect:* the MODEL step: "Default is the settings model, `opus`";
-   [✅ Default] [✏ Specify…], then the launch models and presets (as the PC's Fork/Open New Session menus), the last
+   [✅ Default] [✏ Specify…], then the launch models and presets (as the PC's launch dialogs), the last
    specified model (↺) when missing from the menu.
 3. **Model.** *Do:* ✏ Specify… → type `claude-sonnet-5-5[1m]`. *Expect:* accepted (letters, digits, `- _ . : / [ ]`,
    one word); it joins the PC's "Specify a model" droplist and pre-fill.

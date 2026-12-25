@@ -748,8 +748,8 @@ winrt::hresult_error hr=0x8000FFFF msg="Cannot change XamlRoot when it is alread
 **How it works** (`_ShowTabMenuOnNotificationCard`, `AgentMenuMirror.h`):
 
 1. The tab's own menu is made ready exactly as a right click on the tab makes it: `TerminalPage::_PrepareTabContextMenu`, the
-   body of the tab menu's `Opening`, moved into a method both call (which session lines show, the labels, the model
-   submenus, the Filter lines, the grays).
+   body of the tab menu's `Opening`, moved into a method both call (which session lines show, the labels, which lines
+   end in "…" because they open a dialog, the Filter lines, the grays).
 2. `AgentMirrorMenu` copies it into NEW elements, line by line: the words, icons (FontIcon / SymbolIcon / BitmapIcon, their
    own color where set), the enabled state, check marks, separators, submenus, the accelerator column (a Filter line's
    folder), the tooltips (through the islands-safe `AgentSetTip`: the copy is rebuilt at every right click), the
@@ -830,7 +830,7 @@ a pick `…: "<line>" picked (the window to the front, the tab revealed)` and `�
   line 3 and the prompt with the summary off, the sound switch, removed once read, a click jumping to the tab); the card
   window on a real desktop (placement at the new width, the live icon, the 25 s and the hover
   pause, three at once, the line, ✕, the click); the right click's copy (every line of the tab's menu with its icons, the
-  Filter and model submenus, a Deactivate ▸ click, a Close ▸ click ("Close session?" for that tab, never its left
+  Filter submenu, New Session Here… and Fork session… opening their dialogs in the tab's window, a Deactivate ▸ click, a Close ▸ click ("Close session?" for that tab, never its left
   neighbors), a pick bringing the window forward with the tab revealed, Rename / Set
   Note / Tags opening at the tab, a Restart question in the window, the tab's own right click unchanged afterwards); the
   silent notification in the notification center and its click bringing the card back, the route under Do not disturb and a

@@ -6,7 +6,7 @@
 > each preset launch really used.
 
 **What shipped (0.7.9).** Named presets appear after a separator in every Open New Session Here / Fork session menu
-and the Launch button's hover menu. The list starts EMPTY: until a preset exists every launch menu offers **Add
+(since 2026-12-25, NOT BUILT: as the PRESET pills of the dialogs those two lines open) and the Launch button's hover menu. The list starts EMPTY: until a preset exists every launch menu offers **Add
 presets…** (a help dialog pointing at Settings → Presets → TEMPLATES). Each field resolves box > Agentmaster env >
 Windows env > template default (shown as gray placeholders); keys live in Windows Credential Manager and reach only
 that one `claude`, as `ANTHROPIC_AUTH_TOKEN`; a session keeps its preset through resume, restart, fork and /handover
@@ -16,7 +16,7 @@ that one `claude`, as `ANTHROPIC_AUTH_TOKEN`; a session keeps its preset through
 
 ```text
  Settings → Presets → TEMPLATES ─Add─► a preset (linked to its template) ─fields + key (Credential Manager)─► visible in menus
- a pick in a menu ─► resolve (box > Agentmaster env > Windows env > template) ─► refuse?  ── yes ─► "This preset can't start" (nothing starts)
+ a pick (a pill, a menu) ─► resolve (box > Agentmaster env > Windows env > template) ─► refuse?  ── yes ─► "This preset can't start" (nothing starts)
                                                                              └─ no ─► content-addressed --settings file (hooks + env) ─► claude
  the session's launchArgs snapshot ─► reused by resume · window restore · Deactivate wake · Restart · Default fork · /handover · /clear successor
 ```
@@ -28,15 +28,15 @@ that one `claude`, as `ANTHROPIC_AUTH_TOKEN`; a session keeps its preset through
 > **Since** 0.7.9 · **P1** · **Spec** HARNESSES.md §8.2
 
 **Phases**
-1. **Menus.** *Do:* a fresh profile; open the tab menu's Fork session ▸, a board card's Open New Session Here ▸, the
+1. **Everywhere.** *Do:* a fresh profile; open the tab menu's Fork session…, a board card's Open New Session Here…, the
    Launch button's hover menu. *Expect:* `Default`, `Specify…`, the launch models (Fable / Opus / Sonnet), then **Add
-   presets…** in the presets' place.
+   presets…** in the presets' place (alone in the dialogs' PRESET row).
 2. **Help.** *Do:* pick Add presets…. *Expect:* an OK dialog "Add presets" with the steps (Home → ⚙ → Presets →
    TEMPLATES → Add / Add all tested templates → Save) and the OpenRouter key note; nothing launches.
 
 **Edge cases**
 - **E1 Every preset hidden** ("Show in the launch menus" off) → no Add presets… item.
-- **E2 The WT tab menu with an empty launch-model list** → keeps its plain New Session Here (no Add presets…).
+- **E2 An empty launch-model list** → the MODEL row holds Default and Specify… alone; the PRESET row is unchanged.
 
 ---
 
@@ -48,7 +48,7 @@ that one `claude`, as `ANTHROPIC_AUTH_TOKEN`; a session keeps its preset through
 1. **Add.** *Do:* Settings → Presets → add a CUSTOM provider "Mock" with Base URL = the mock and a model `mock-model-1`;
    a preset on it with a key `test-key`; Save. *Expect:* the key stored in Credential Manager (`Agentmaster:provider:<id>`),
    never in `launch-presets.json`; [LOG] `[nav] presets-save presets=1 keys-stored=1 …`.
-2. **Launch.** *Do:* a board card → Open New Session Here ▸ **Mock preset**; first prompt `[[mock reply "hi"]]`.
+2. **Launch.** *Do:* a board card → Open New Session Here…, the pill **Mock preset**, Launch; first prompt `[[mock reply "hi"]]`.
    *Expect:* the session starts; [MOCK] its requests arrive at the preset's URL, `Authorization: Bearer test-key`, model
    `mock-model-1`; [LOG] `[spawn] <sid> "<title>" cwd=… preset=<id> model=mock-model-1` (never the key); [OS] the claude
    process's command line carries `--settings <profile>\launch-settings\<preset>-<hash>.json`, and that file holds the
@@ -92,7 +92,7 @@ that one `claude`, as `ANTHROPIC_AUTH_TOKEN`; a session keeps its preset through
 2. **Deactivate → wake** → the same preset.
 3. **Quit → reopen → enter** → the same preset.
 4. **Close → Sessions → Resume here** → the same preset.
-5. **Fork ▸ Default** → the fork runs on the SOURCE's preset; **Fork ▸ Opus** → the fork runs on opus.
+5. **Fork, Default lit** → the fork runs on the SOURCE's preset; **Fork, Opus picked** → the fork runs on opus.
 6. **/clear in the tab** → the successor keeps the preset.
 
 **Edge cases**

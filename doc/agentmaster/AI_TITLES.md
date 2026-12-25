@@ -1,4 +1,4 @@
-# AI session titles — a new session's tab named by a small model at its first prompt
+# AI session titles — a session's tab named by a small model: at its first prompt, before it starts, or when asked
 
 > The user's request (2026-11-17): "when I create a session directly from Telegram, I also want a small Sonnet 5.5 agent to be
 > doing the naming and it will get the titles of all the tabs that we have open or if we don't have at least 10 that we even
@@ -11,7 +11,8 @@
 
 Status: the first-prompt naming (dae015747), the DEFAULT-title rule and **/retitle** (§6a, §12: 845f38f0d) and the
 **instructions** boxes with the twenty example titles (§7a, §4: 425b1000e) are in production (0.8.0.25). **Rename
-Automatically** (§13, 2026-12-24) is code only, **NOT BUILT** — the next build must **purge** (`TerminalPage.h`,
+Automatically** (§13, 2026-12-24) and **the launch dialogs** (§14, 2026-12-25: a title and a first message for a new session or
+a fork, with suggested titles) are code only, **NOT BUILT** — the next build must **purge** (`TerminalPage.h`,
 `AgentManagerContent.h`, `Tab.h` and `TabHeaderControl.h` gained data members).
 
 ## 1. What it does
@@ -26,12 +27,13 @@ follow, since the title is one value (Rule #11). What the model is told — its 
 | Origin | Switch | Default |
 |---|---|---|
 | The phone (the Telegram new-thread wizard, `/newsession` in a topic or in 🔎 Search) | `aiTitleTelegramSessions` | **on** |
-| Every other new session (the launch row, the `+` launcher, Open New Session Here, the Sessions page) | `aiTitleOtherSessions` | off |
+| Every other new session (the launch row, the `+` launcher, Open New Session Here, the Sessions page), and the titles the launch dialogs suggest by themselves (§14) | `aiTitleOtherSessions` | off |
 
-Never renamed: a title someone gave (a named Telegram thread, a `/handover` successor's `(handover)`, a fork's `(fork)`), a
-resume, a restore, a fork, a Codex session, and any session the user renames before the model answers. A session the USER asks
-to rename is §12's, `/retitle` in its Telegram topic, and §13's, **Rename Automatically** in every menu of the PC that has
-Rename.
+Never renamed: a title someone gave (a named Telegram thread, one typed or picked in a launch dialog, a `/handover` successor's
+`(handover)`), a resume, a restore, a fork the phone or the AI search opened, a Codex session, and any session the user renames
+before the model answers. A fork from the fork dialog whose title was left alone IS named, at its first message (§14). A session
+the USER asks to rename is §12's, `/retitle` in its Telegram topic, and §13's, **Rename Automatically** in every menu of the PC
+that has Rename.
 
 ## 2. The mark: who gets a title
 
@@ -41,7 +43,8 @@ a launch the phone asked for), the session gets the **mark** `SessionInfo::aiTit
 (`AiTitleWantedAtLaunch`, `AiSessionTitle.h`). The switches are read from that launch's fresh `LoadAppSettings()`, so a switch
 flipped in the cog applies to the very next launch. The mark is persisted in `sessions.json` (omitted while empty) and is
 volatile for the older-writer repair (PERSISTENCE.md §17): a restart between the launch and the first prompt keeps it, and a
-copy brought back from the shadow can never rename a tab the user has named since. The launch logs
+copy brought back from the shadow can never rename a tab the user has named since. A launch from one of the two dialogs says for
+itself whether its title is open (`LaunchTitleMark`, §14c), a fork's too, and the rule above is not asked. The launch logs
 `[ai-title] <id8> marked: "<title>" is named at its first prompt (a Telegram launch | a launch at the PC)` in `hooks.log`.
 
 ## 3. When: the first real prompt
@@ -148,12 +151,13 @@ and `Agentmaster (fork)` are all the default title `Agentmaster`.
 ## 7. Settings
 
 The cog's **Tabs & Overlay** tab, TAB TITLES section, under the naming preview: **AI titles for sessions started from
-Telegram** (`aiTitleTelegramSessions`, on), **AI titles for every other new session** (`aiTitleOtherSessions`, off), **AI
-title model** (`aiTitleModel`: Sonnet 5.5, the default, or Haiku 5.5; another id written in `settings.json` shows as a third item
+Telegram** (`aiTitleTelegramSessions`, on), **AI titles for every other new session** (`aiTitleOtherSessions`, off; the launch
+dialogs' suggestions follow it, §14b), **AI title model** (`aiTitleModel`: Sonnet 5.5, the default, or Haiku 5.5; another id written in `settings.json` shows as a third item
 and is kept by a Save; `""` and `off` read as the default), and the two **AI title instructions** boxes (§7a). Each title is one
 model call on the PC's Claude Code login; the first prompt's first 2,000 characters and up to twenty titles of the user's other
 tabs reach Anthropic, as the prompt itself does anyway. A title asked for (§12, §13) sends the conversation's Minimal transcript in
-the prompt's place, 80,000 characters at the most (about 20,000 tokens). The Telegram wizard's folder step says "Its title: named by AI from your
+the prompt's place, 80,000 characters at the most (about 20,000 tokens). A launch dialog's three titles are one call per pause or
+press; a guess without a message sends what §14b's table lists. The Telegram wizard's folder step says "Its title: named by AI from your
 first message — rename this thread to choose it yourself" while the Telegram switch is on (MESSAGING.md §21.58).
 
 ## 7a. The instructions — the system prompts are the user's to edit (2026-12-02)
@@ -219,6 +223,7 @@ default title still refused and /retitle's current title still refused, but a mo
   `aiTitleModel` / `aiTitleInstructions` / `aiRetitleInstructions`. `Persistence.cpp`: the round trips and the volatile entry.
   `SessionRegistry.{h,cpp}`: `SessionTitleSample` (with `lastActivityUnixMs`: both calls' "most recently active"),
   `TitleSamples`.
+- The launch dialogs' files: §14d.
 - `Engine.cpp`: `StartAiSessionTitles` before the bridge starts, the sink's tap.
 - `TerminalPage.AgentSessions.cpp` (`_LaunchClaudeSession`): the mark.
 - `AgentManagerContent.{h,Settings.cpp}`: the cog's two switches, the model and the two instructions boxes
@@ -473,3 +478,192 @@ compiled clean and never moved on a visible title).
 10. During the pulse, pin the card or give the session its first tag: the title keeps pulsing at its new place in the band.
 11. The cog: the second box reads "AI title instructions — Rename Automatically and Telegram's /retitle", and a rule written there
     shows in the next title.
+
+## 14. The launch dialogs — a title and a first message before the session starts (2026-12-25; NOT BUILT)
+
+> The user's request (2026-12-25): "I wnat the fork session and new session dialogs to have the title user can input + a new
+> automated title suggested in them + refresh title button. Suggest designs via html questions tool".
+> Their picks the same day, from pages that showed each choice:
+> - The new-session dialog: **"Message + title"**, with the notes "and have browse be vertically-left aligned as its not now its
+>   goes to the right of the upper part" and "Make message 2nd row and 'optional' in placeholder gray when empty".
+> - The fork dialog: **"Today's dialog + title"**; then, for the two together, **"Your two picks"** with the note "move Fork a
+>   session... to be above the “httpasm quic http/3” is in the middle o" (the question right above its explanation).
+> - The title box: **"Dim, two more below"**, with the note "once the 1st is replace by the others or edited then readd the 1st to
+>   as a 3rd below. Also titles have multilines".
+> - Which clicks open the dialogs: **"Always the dialog"**, with the note "And no >, new and fork become a dialog".
+> - The fork dialog's first message: **"Yes, optional"**.
+
+**Why the message is there.** What the title can be guessed from decides whether a suggestion helps. Sixteen of the user's launches
+and sixteen of their hand-renamed forks were replayed with Sonnet 5.5 (2026-12-25; "right" = names what the user's own title or
+the session's work names):
+
+| What the model gets | A new session: the first title right | One of three right | A fork: the first right | One of three right |
+|---|---|---|---|---|
+| Nothing typed yet (the folder, the branch, the tab the user came from; a fork: the conversation) | 0 of 16 | 0 of 16 | 0 of 16 | 0 of 16 |
+| The first message | 13 of 16 | 16 of 16 | 7 of 16 | 11 of 16 |
+
+One call takes ~1.5 s, and a fork's guess from its conversation costs ~9 times a guess from a message. So a new session asks nothing
+by itself before a message is typed, a fork's guess is only a start, and a title nobody chose stays open.
+
+### 14a. The two dialogs
+
+**The new-session card** is the launcher card (TAB_STRIP.md *The + button: the launcher*): the launch row (kind chip, folder box,
+Browse, Launch), then **MESSAGE**, **TITLE**, **MODEL**, **PRESET** and the footer. The rows below the first show for a new Claude
+session only: not for Codex, a shell, or a session id in the box. Both `+` buttons open it, and so does every **Open New Session
+Here…** / **New Session Here…**, at the pointer, on the folder that line names, the caret in the message box. The folder list hangs
+under the whole card and is as wide as it. **Enter** in the message or the title box launches (Shift+Enter starts a line); with a
+message typed, Launch reads **Launch & send**.
+
+**The fork dialog** (`TerminalPage.AgentLaunchDialogs.cpp`) opens for **Fork session…** (a tab's menu, a card's, a tree row's),
+Ctrl+Shift+D, **Fork here…** (a Sessions row, its detail pane, a closed card, an AI result), the Fork button of the launcher card and
+of the Agent Manager's launch row, and the Resume / Fork question of a session that is open:
+
+```text
+  Fork “httpasm quic http/3”                       ← the source's title, in both forms
+
+  MESSAGE  [ First message to the fork (optional)      ]
+  TITLE    [ ✦ httpasm quic http/3 / retry flags  Tab ⟳ ]
+             ( ✦ quic retry budget ) ( ✦ http/3 bench )
+  MODEL    (Default) (Fable) (Opus) (Sonnet) (Specify…)
+  PRESET   (Add presets…)
+
+  Fork a session in the middle of a turn?          ← only when the source's turn would go on in the fork
+  “httpasm quic http/3” is in the middle of a turn. …
+  Fork interrupted: …
+  Fork uninterrupted: …
+
+  [ Fork interrupted ] [ Fork uninterrupted ] [ Cancel ]        at rest: [ Fork ] [ Cancel ]
+```
+
+It is an in-page card over a dimmed window, never a `ContentDialog`: a text box inside one gets no keys under XAML Islands. It is
+modal all the same: the presses and the wheel end at the dim, the keyboard stays inside (`LosingFocus`; the "Specify a model" prompt
+and a box's own menu may take it), Enter is the first answer and Escape is Cancel, both on the key's release, so neither the CR nor
+the ESC reaches a claude. The question about the source's turn, its answers and their consequences are HOOKS.md *Interrupted turns*;
+its words say when the message goes (*14c*). The dialog reads the source again when it is answered: a turn that began while it was
+open is asked about then, one that ended asks nothing.
+
+**No `>`.** The menus' Open New Session Here and Fork session lines are plain items ending in "…"; their submenus of models are the
+dialogs' MODEL and PRESET pills. A Codex session's two lines have no "…" and act at once (it takes no title, no model and no
+message here), and a shell tab's Fork session is Windows Terminal's duplicate. The new tab opens next to the tab whose menu was used,
+in the window that hosts it when the user launches (SIDE_PANEL.md §2k): the dialog can stand open while tabs move.
+
+### 14b. The title box
+
+What it shows is `TitleChoices` (`TitleSuggest.h`, pure):
+- **Empty, nothing suggested:** the automatic name (the folder's, or `<source> (fork)`), dimmest: what the session gets if nothing
+  is done.
+- **Suggested:** the best title, dim, with the sparkle; **Tab** takes it as text, and Enter launches with it as it stands. The two
+  others are pills below.
+- **A pill's click** puts that title into the box, dim. From the moment the box holds anything but the first title — a pill, or the
+  user's own text — the first one stands as the third pill, and it stays there until a new set comes; the pill whose title the box
+  shows is lit.
+- **Typing wins** over everything; an emptied box shows the pick or the suggestion again.
+- **⟳** asks for three NEW titles: what was typed or picked gives way, the old titles pulse until the new ones are in, and none
+  offered before comes back. When a try brought nothing, its tooltip says why.
+- A title may have two lines (278 of the user's 2,569 have): Shift+Enter in the box, a lone CR stored, ` / ` in every log, status and
+  prompt.
+
+**When titles are asked for** (`AgentOpeningFields`, AgentLaunchRows). With `aiTitleOtherSessions` on: a fork's guess when its dialog
+opens; both dialogs' titles 0.7 s after the message stands still (longer after each request, 2 s at the most: `TitleSuggestPauseFor`),
+from 8 characters on, never for a slash command or a `!` line, and never while the box holds the user's own text. With the switch off:
+only by ⟳, which asks whatever the switch says. A newer request ends the older one's claude within ~100 ms, and so does closing the
+dialog.
+
+**The call** (`RequestTitleSuggestions`, SessionTitler; a thread per request, so a dialog never waits behind the naming queue) is
+/retitle's stream-json recipe (§12) with a system prompt per kind (`TitleSuggestSystemPrompt`, `<profile>\ai-title\suggest-*.txt`),
+`aiTitleModel` and effort low. The first-prompt instructions of the cog (§7a) stand in for the style rules when the user wrote any;
+the form of the answer — three titles, one per line — stays ours. What it reads, besides the folder, its default titles (§6a) and
+the twenty example titles (§4):
+
+| Kind | Asked | Reads |
+|---|---|---|
+| new session, from its message | by itself, ⟳ | the message (2,000 characters) |
+| new session, a guess | ⟳ only | the branch, the newest 8 commit subjects (from the reflog: no git is started, and never the author's name), the title, folder and latest exchange of the tab the user came from |
+| fork, from its message | by itself, ⟳ | the message, the source's title |
+| fork, a guess | when the dialog opens, ⟳ | the source's Minimal transcript within 40,000 characters, without its chain of earlier sessions (finding it reads every older transcript of the folder) |
+
+`FilterTitleSuggestions` drops a default title, the source's title, the automatic name, one offered before and one an open tab
+carries (numbered only when nothing else is left).
+
+### 14c. The launch never waits for the AI
+
+`TitleChoices::Decide` says what a launch does with the title; the session always opens with what the box shows:
+
+| At the launch | The title | Its first prompt |
+|---|---|---|
+| typed, or picked | as it stands | names nothing |
+| a message is sent, titles written from it stand in the box | the one in the box | names nothing |
+| a message is sent, its titles are still being written | the box's now; the best one lands on the open tab when it comes, and the tab's title pulses until then (§13's pulse) | names nothing |
+| a message is sent, only a guess (or nothing) is there | the box's now; a request made from the message at the launch lands the same way | names nothing |
+| no message | the box's now (a guess still being written lands too) | names it (§3), a FORK too |
+
+With the switch off nothing is asked that the user did not ask for, and an untouched title is final. A title lands through the
+guarded rename of every AI title: only while the session still has the title it opened with, so a rename made meanwhile wins. The
+launch carries the decision as `LaunchTitleMark` (`SessionOpening.h`: by-rule / open / settled); a launch without a dialog — the
+phone, a `/handover`, the AI search — is by-rule, §2's. A fork named from its first prompt is asked as the dialog asks (what the FORK
+does, never its source's title): `NoteForkForAiSessionTitle` remembers the source, in memory only.
+
+**The message** goes on Claude Code's command line when that is safe (`OpeningMessageRidesCommandLine`): the session starts with it,
+nothing typed, nothing verified. Three things forbid it, and then it waits at the front of the session's queue and the /handover
+paste pump types it in once the session is up (COMMANDS.md §5; `[first-message]` lines): it is longer than the line's budget, it
+starts with `-` (Claude Code would read an option), or it is a single word (`update`, `doctor` and `mcp` are Claude Code's own
+commands there, and a slash command is one word too). A fork that goes on with its source's turn always takes this way: the message
+goes when that turn has ended, or was stopped (`OpeningMessageMustWait`: never while the stop watch works, never into a running turn,
+and 45 s are left for a turn that has not begun). When that turn ends in a question, the message stays in the queue for the user to
+send. A fork with a message does not take the source's unsent draft with it; the source keeps it.
+
+⚠ While such a message waits, a Paused runner's queue mark on the session's card (SIDE_PANEL.md §2l *By Queue*) reads "on hold": the
+mark knows the runner, not the pump. The message goes all the same.
+
+**Nothing typed is lost.** A card closed by a click elsewhere, a tab switch or a collapse keeps the message and the title for ten
+minutes, and its next open shows them; Escape, Cancel and a launch drop them. A launch that opened no tab (no Claude Code, a preset
+without its key) puts them back.
+
+### 14d. The code
+
+- `AgentMaster/TitleSuggest.h` (pure): the kinds, the pause, the prompts, the answer's reading and filter, `TitleChoices`.
+- `AgentMaster/SessionOpening.h` (pure): `SessionOpening` (the title, its mark, the message, the ticket of titles still being
+  written), `NormalizeOpeningMessage`, the command-line rule, the wait, `DialogLaunch` with its encoding for another window.
+- `AgentMaster/SessionTitler.{h,cpp}`: `RequestTitleSuggestions` / `CancelTitleSuggestions` / `LandTitleSuggestionsOn` (a request is
+  a ticket), `NoteForkForAiSessionTitle`. `ClaudeStatus` gained `ClaudeStreamRun::cancel`, `ProcessInspect` `ReadGitHeadLogTail`.
+- `AgentLaunchRows.{h,cpp}`: the MESSAGE and TITLE rows (`AgentOpeningFields`) and the model / preset pills both dialogs show.
+- `TerminalPage.AgentLaunchDialogs.cpp`: where a launch goes (`LaunchPlace`, `_LaunchSlotFor`, the hand-over to the window that hosts
+  the tab), what is left once the session exists (`_FinishSessionOpening`), and the fork dialog.
+  `TerminalPage.AgentSidePanel.cpp`: the launcher card.
+- ⚠ The page's members changed: the next build must **purge**.
+
+### 14e. Logs
+
+`[launch-rows] new session | fork: title "…" (settled | open[, titles #N land later]), message N characters` at a launch ·
+`[ai-title] titles #N asked (<kind>…)` → `-> “…”, “…”, “…” (<model>, <ms> ms)` | `none (<why>)` | `cancelled` ·
+`[ai-title] titles #N on <id8>: "<old>" -> "<new>"` · `[first-message] <id8> queued | handed to its input box | not sent …` ·
+`[nav] fork-dialog <id8> (<where>)`, `fork-question …`, `fork-answer <id8> -> fork (…) | fork interrupted (…) | fork uninterrupted (…)
+| cancelled (no fork)`, `fork-dialog close (<why>)`.
+
+### 14f. Tests, and the check after the build
+
+`tests/tests_title_suggest.cpp`: `TestTitleSuggest` (every rule above that is pure), `TestTitleSuggestRequests` (the titler on a real
+registry, the ways that end before a model is needed) and `TestSessionOpening`; the question's words with a message and the message's
+wait in `tests_rewind.cpp`, "Launch & send" in `tests_sidepanel.cpp`, a cancelled run in `tests_side_question.cpp`. The e2e suite:
+`suites/test_launch_dialogs.py` (flows/23 TCM-14). **Written 2026-12-25; nothing was compiled or run.**
+
+After the build (dev, `aiTitleOtherSessions` on unless a line says off):
+1. `+` on a Claude tab: MESSAGE is the second row with its gray "(optional)", TITLE shows the folder's name dim, the folder list hangs
+   under the card on its left edge. Type a message and stop: within ~3 s a title stands dim in the box with two pills below it.
+2. Click a pill, then the first title's pill at the end: each goes into the box and lights. Type over it, clear it, press Tab on the
+   dim title, press ⟳: three new ones, the old ones pulsing until then. Shift+Enter in the title box: a second line.
+3. Enter in the message box: the tab opens under that title and Claude answers the message. Again, with Enter right after the last
+   letter: the tab opens under its folder's name, pulses, and gets its title a moment later.
+4. A tab's, a side panel card's, a board card's and a tree row's menu: "Open New Session Here…" / "New Session Here…" and "Fork
+   session…" have no arrow and open the dialogs; the new tab lands right after that tab. A Codex card's lines act at once.
+5. Fork a session at rest: [Fork] [Cancel], a guess from its conversation in the title box. With a message: the fork answers it and
+   the source's draft stays where it is. Without one and with the title untouched: the fork is renamed at its first message.
+6. Fork a session in the middle of a turn, with a message: the words under the question say when it is sent; "Fork uninterrupted" runs
+   the turn first and then the message, "Fork interrupted" stops the turn and then sends it.
+7. A message that starts with "- ", a one-word message and a 15,000-character one each arrive whole, as one message.
+8. Two windows, a GLOBAL side panel: a card of the other window's session → its dialog opens here, the new tab there, that window in
+   front.
+9. The card: type, click the terminal, press `+` again: the text is back; Escape: gone. The fork dialog: Escape, then the same menu
+   line: empty.
+10. The switch off: nothing is asked until ⟳; the title that stands is the session's, and its first prompt names nothing.
+11. Ctrl+Tab, Alt+[ and a click beside the fork dialog do nothing while it is open; the "Specify a model" prompt opens above it.

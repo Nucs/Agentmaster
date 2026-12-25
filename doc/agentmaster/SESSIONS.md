@@ -367,15 +367,19 @@ projects/K--source-X/  ◄── enc(cwd)                                 ┌─
    - A session live in a FOREIGN host (its sid in `sessions/<pid>.json` but not ours) — mark
      "live elsewhere"; adopting it means two writers on one transcript (the known adopt caveat).
    - *As shipped*, every row's right-click menu carries the relationship-appropriate primary
-     action (**Jump to tab** when OPEN, else **Resume here**) PLUS **Fork here** on EVERY row —
+     action (**Jump to tab** when OPEN, else **Resume here**) PLUS **Fork here…** on EVERY row —
      including a live one, since a fork writes its OWN transcript so the two-writers hazard
      doesn't apply (`_ForkSessionFromDisk`) — **Edit Title** (rename in place → the durable
      SessionStore title; also the **slow-double-click** gesture — see "Edit title" in §1), **Rename
      Automatically** under it (§1),
-     **Open New Session Here**, a **Filter ▸** submenu
+     **Open New Session Here…**, a **Filter ▸** submenu
      (By Same Directory / Branch / Day / Week / Month / Fork Family — the AND-stacking browse facets,
      §1), and **Hide from list**
      (§1). Resume / Fork / Open-New open in a BACKGROUND tab so the list stays up for bulk-open.
+     Since 2026-12-25 (NOT BUILT) the two lines with a "…" open their DIALOG first (AI_TITLES.md §14: an optional first
+     message, the title, the model, the preset), over the page, which stays up; before, they were submenus of models. The
+     detail pane's **Fork here…** and **Open New Session Here…** (split buttons until then) do the same and open their tab in
+     front. A row's session given a first message starts in its background tab at once.
      **Resume / Fork open EXACTLY the picked id — no continuation-tail redirect.** The former
      `ResolveContinuationTailOnDisk` "hop forward to the newest same-cwd link" was **removed**: it was
      pure-timing (no solid signal — `/compact` is in-place, `/clear` leaves no successor link, a

@@ -807,7 +807,36 @@ namespace Agentmaster
                 return r;
             }
             HANDLE waits[2] = { doneEvent.h, process.h };
-            const DWORD waited = ::WaitForMultipleObjects(2, waits, FALSE, run.timeoutMs);
+            DWORD waited = WAIT_TIMEOUT;
+            if (!run.cancel)
+            {
+                waited = ::WaitForMultipleObjects(2, waits, FALSE, run.timeoutMs);
+            }
+            else
+            {
+                // A run its caller may cancel wakes ten times a second to look: a plain flag needs no handle that would have to
+                // outlive both sides, and nobody notices a tenth of a second when a dialog closes.
+                constexpr DWORD kCancelSliceMs = 100;
+                const int64_t waitFrom = TickMs();
+                for (;;)
+                {
+                    const int64_t left = static_cast<int64_t>(run.timeoutMs) - (TickMs() - waitFrom);
+                    if (run.cancel->load())
+                    {
+                        r.cancelled = true;
+                        break;
+                    }
+                    if (left <= 0)
+                    {
+                        break;
+                    }
+                    waited = ::WaitForMultipleObjects(2, waits, FALSE, static_cast<DWORD>(std::min<int64_t>(left, kCancelSliceMs)));
+                    if (waited != WAIT_TIMEOUT)
+                    {
+                        break;
+                    }
+                }
+            }
             if (waited == WAIT_OBJECT_0)
             {
                 r.done = true;
@@ -843,7 +872,7 @@ namespace Agentmaster
             }
             else
             {
-                r.timedOut = true;
+                r.timedOut = !r.cancelled;
                 endChild(1);
             }
             inWriteOwned.reset(); // a writer still blocked returns once its pipe is broken (the child is gone)

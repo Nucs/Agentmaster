@@ -16,6 +16,7 @@
 #include <windows.h>
 
 #include <algorithm> // std::sort: AiRetitlesInProgress hands out a sorted list
+#include <atomic> // a suggestion request's cancel flag
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -39,6 +40,7 @@
 #include "ProfileBootstrap.h" // Profiles::detail::WideToUtf8 / Utf8ToWide
 #include "SessionRegistry.h"
 #include "SessionStore.h" // GetStoredSessionTitle / SetStoredSessionTitle: the title of a session on disk the registry has no record of
+#include "TitleSuggest.h" // the launch dialogs' titles: the prompts, the answer's reading and filter
 #include "TranscriptTurns.h" // RenderTranscriptTurnsFile at TurnsLevel::Minimal: what a retitle reads
 
 namespace Agentmaster
@@ -53,6 +55,21 @@ namespace Agentmaster
         // folder's name, exactly as with the feature off.
         constexpr size_t kAiTitleQueueMax = 32;
 
+        // The most suggestion requests that may run at once (cancelled ones not counted: they end within a tenth of a second). A
+        // dialog keeps one at a time, a window has two dialogs at the most; more than this many is a loop somewhere, and each one
+        // is a claude process.
+        constexpr size_t kTitleSuggestRunningMax = 6;
+        // How long an answer nobody took is kept: the launch that was to receive it may be waiting at a question (its folder is
+        // missing). Past this it is dropped at the next request.
+        constexpr int64_t kTitleSuggestKeepMs = 10 * 60 * 1000;
+
+        /// <summary>Which session a fork came from, for its first-prompt naming (NoteForkForAiSessionTitle).</summary>
+        struct ForkOrigin
+        {
+            std::wstring sourceId; // the source session
+            std::wstring sourceTitle; // its title when the fork was made
+        };
+
         /// <summary>
         /// One session waiting for its title: a first-prompt naming (what the call needs, copied when the mark was taken) or a
         /// retitle (`retitle`: only what was asked and the callback — the worker reads the session fresh when it gets to it).
@@ -63,11 +80,30 @@ namespace Agentmaster
             std::wstring from; // the title the launch derived (the mark): the rename happens only while the title still IS this
             std::wstring prompt; // the first real prompt, as the hook carried it (the user prompt cuts it)
             std::wstring folder; // the session's launch folder: the examples' folder and the prompt's "Folder:" line
+            std::optional<ForkOrigin> forkOf; // a first-prompt naming of a FORK: what it was forked from (NameForkedSession)
             bool retitle{ false }; // a retitle on request (RetitleOneSession), not a first-prompt naming (NameOneSession)
             std::wstring wish; // a retitle: the user's wish for the new title ("" = none)
             bool nameAtFirstPrompt{ false }; // a retitle: a session with no conversation yet is marked (AiRetitleRequest::nameAtFirstPrompt)
             std::optional<AiRetitleOnDisk> onDisk; // a retitle: what stands in for a record the registry does not hold
             AiRetitleDone done; // a retitle: called once with the outcome (empty for a naming job)
+        };
+
+        /// <summary>
+        /// One request for suggested titles, from its start until a dialog or a session took its answer. The worker thread and the
+        /// state's map share it: `request` never changes after the start and `cancel` is atomic; everything else is guarded by the
+        /// state's mutex.
+        /// </summary>
+        struct SuggestRun
+        {
+            TitleSuggestRequest request; // what was asked
+            std::shared_ptr<std::atomic<bool>> cancel; // nobody waits any more: the runner ends its claude (ClaudeStreamRun::cancel)
+            TitleSuggestDone done; // the dialog that hears the answer (empty once the request belongs to a session)
+            bool finished{ false }; // `answer` is there
+            int64_t finishedTick{ 0 }; // GetTickCount64 when it came: an answer nobody takes is dropped after kTitleSuggestKeepMs
+            TitleSuggestAnswer answer;
+            std::wstring landOn; // the session that started before the answer came ("" = none: a dialog still waits)
+            std::wstring landFrom; // the title that session opened with: only that title is replaced
+            bool landStaysOpen{ false }; // the title that lands is a guess: the session's first prompt names it again
         };
 
         /// <summary>
@@ -89,6 +125,12 @@ namespace Agentmaster
             // Who hears that a retitle was queued or ended: one entry per window (AddAiRetitleListener), with its token.
             std::vector<std::pair<uint64_t, AiRetitleListener>> listeners;
             uint64_t nextListener{ 1 }; // never reused, so a stale token removes nothing; 0 is "no listener"
+            // The launch dialogs' title requests, by ticket: running, or finished and not taken yet.
+            std::unordered_map<uint64_t, std::shared_ptr<SuggestRun>> suggests;
+            uint64_t nextSuggest{ 1 }; // never reused, so a dialog's stale ticket names nothing; 0 is "no request"
+            // The forks whose first prompt may still name them (NoteForkForAiSessionTitle), taken with their mark. One a user never
+            // prompts stays: two short strings.
+            std::unordered_map<std::wstring, ForkOrigin> forks;
         };
 
         /// <summary>The leaked process-wide state (see TitlerState for why it is never destroyed).</summary>
@@ -703,6 +745,461 @@ namespace Agentmaster
         }
 
         /// <summary>
+        /// The system prompt file's name for a kind of suggestion: a file per kind, so two dialogs asking for different things at
+        /// the same moment never write over each other's.
+        /// </summary>
+        /// <param name="kind">The kind.</param>
+        /// <returns>The file's name inside &lt;profile&gt;\ai-title.</returns>
+        const wchar_t* SuggestPromptLeaf(TitleSuggestKind kind) noexcept
+        {
+            switch (kind)
+            {
+            case TitleSuggestKind::NewGuess:
+                return L"suggest-new-guess.txt";
+            case TitleSuggestKind::ForkFromMessage:
+                return L"suggest-fork.txt";
+            case TitleSuggestKind::ForkGuess:
+                return L"suggest-fork-guess.txt";
+            case TitleSuggestKind::NewFromMessage:
+            default:
+                return L"suggest-new.txt";
+            }
+        }
+
+        /// <summary>
+        /// Reads what a guess goes on: a fork's from its source's conversation (Minimal: the messages and the final replies), a new
+        /// session's from the folder's git branch and newest commits and the latest exchange of the tab the user was on. The
+        /// transcripts are rendered WITHOUT their chain of earlier sessions (TurnsOptions::chain): finding it reads every older
+        /// transcript of the project folder, which takes seconds in a busy one, while a dialog waits — and the newest turns, which a
+        /// fork's own file holds with the history it copied, are what a guess needs.
+        /// </summary>
+        /// <param name="registry">The session registry.</param>
+        /// <param name="q">The request.</param>
+        /// <param name="facts">Receives what was read (its kind, folder and titles are set already).</param>
+        /// <returns>"" on success, else why there is nothing to guess from (a plain sentence).</returns>
+        /// <exception cref="std::bad_alloc">If a text cannot be allocated.</exception>
+        std::wstring ReadGuessFacts(SessionRegistry& registry, const TitleSuggestRequest& q, TitleSuggestFacts& facts)
+        {
+            TurnsOptions minimal = TurnsOptionsForLevel(TurnsLevel::Minimal);
+            minimal.chain = false;
+            if (facts.kind == TitleSuggestKind::ForkGuess)
+            {
+                // A source with no record (a session on disk, one of another program) is read by its id alone.
+                const auto source = registry.GetWithoutQueue(q.sourceId);
+                const ClaudeDisplayTranscript display = ResolveClaudeDisplayTranscript(q.sourceId, source ? source->forkParentId : std::wstring{});
+                if (display.path.empty())
+                {
+                    return L"the session you fork has no conversation yet";
+                }
+                const std::optional<std::wstring> text = RenderTranscriptTurnsFile(display.path, minimal, true);
+                if (!text)
+                {
+                    return L"the conversation you fork could not be read";
+                }
+                AiRetitleTranscript cut = CutAiRetitleTranscript(*text, kTitleSuggestTranscriptChars, kTitleSuggestTurnChars);
+                if (cut.turns == 0)
+                {
+                    return L"the session you fork has no conversation yet"; // it only ran /clear or /model: nothing to guess from
+                }
+                facts.conversation = std::move(cut.text);
+                return {};
+            }
+            if (facts.kind == TitleSuggestKind::NewGuess)
+            {
+                if (!q.folder.empty())
+                {
+                    facts.branch = ReadGitBranchForDir(q.folder);
+                    facts.commits = RecentCommitSubjects(ReadGitHeadLogTail(q.folder, kTitleSuggestReflogBytes), kTitleSuggestCommits);
+                }
+                if (const auto previous = q.previousId.empty() ? std::nullopt : registry.GetWithoutQueue(q.previousId))
+                {
+                    facts.previousTitle = previous->title;
+                    facts.previousFolder = previous->workingDir;
+                    // A Codex tab still names itself and its folder; only its conversation is in another format.
+                    if (previous->kind == AgentKind::Claude)
+                    {
+                        const ClaudeDisplayTranscript display = ResolveClaudeDisplayTranscript(q.previousId, previous->forkParentId);
+                        if (!display.path.empty())
+                        {
+                            minimal.lastTurnOnly = true;
+                            if (const auto text = RenderTranscriptTurnsFile(display.path, minimal, true))
+                            {
+                                // Cut in its middle, so the message's start and the reply's end both stay: they name the work.
+                                AiRetitleTranscript cut = CutAiRetitleTranscript(*text, 0, kTitleSuggestExchangeTurnChars);
+                                if (cut.turns > 0) // no turn (it only ran /clear): the tab still names itself and its folder
+                                {
+                                    facts.previousExchange = std::move(cut.text);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return {};
+        }
+
+        /// <summary>
+        /// One request for suggested titles, start to end: the facts, the two example lists and the refusals from the registry, one
+        /// hidden claude fed on standard input, its answer parsed and filtered. Runs on the calling thread (a request's own, or the
+        /// naming worker's for a fork's first prompt); every way out fills the answer and never throws.
+        /// </summary>
+        /// <param name="q">What was asked.</param>
+        /// <param name="cancel">Set by whoever stops waiting: looked at between the reads and while the model works.</param>
+        /// <param name="tag">The log lines' start ("[ai-title] titles #7").</param>
+        /// <returns>The titles, or why there are none ("" when it was cancelled: nobody is told).</returns>
+        TitleSuggestAnswer SuggestTitles(const TitleSuggestRequest& q, const std::shared_ptr<std::atomic<bool>>& cancel, const std::wstring& tag) noexcept
+        {
+            TitleSuggestAnswer a;
+            const uint64_t startedTick = ::GetTickCount64();
+            const auto none = [&](std::wstring why) {
+                a.titles.clear();
+                a.why = std::move(why);
+                a.tookMs = static_cast<int64_t>(::GetTickCount64() - startedTick);
+                TitleLog(tag + (a.why.empty() ? std::wstring{ L" cancelled" } : L": none (" + a.why + L")"));
+                return a;
+            };
+            try
+            {
+                std::shared_ptr<SessionRegistry> registry;
+                {
+                    std::lock_guard lk{ TitlerStateRef().mtx };
+                    registry = TitlerStateRef().registry.lock();
+                }
+                if (!registry)
+                {
+                    return none(L"Agentmaster is shutting down");
+                }
+                TitleSuggestFacts facts;
+                facts.kind = DecideTitleSuggestKind(q.fork, q.message);
+                facts.folder = q.folder;
+                facts.sourceTitle = q.sourceTitle;
+                facts.message = q.message;
+                facts.seen = q.seen;
+                if (std::wstring why = ReadGuessFacts(*registry, q, facts); !why.empty())
+                {
+                    return none(std::move(why));
+                }
+                if (cancel->load())
+                {
+                    return none({}); // the transcript read can take a moment, and the dialog may be gone by now
+                }
+
+                // The user's other titles, their line breaks as " / " (the form the model reads and answers in), and what to refuse.
+                // Every open tab counts for the refusal, not only the twenty listed ones: two tabs under one name are what a title
+                // is for avoiding.
+                const std::vector<SessionTitleSample> registrySamples = registry->TitleSamples();
+                std::vector<AiTitleSample> samples = ToAiTitleSamples(registrySamples);
+                TitleSuggestRefusals refuse;
+                size_t twoLineTitles = 0;
+                for (auto& s : samples)
+                {
+                    if (s.live)
+                    {
+                        refuse.openTitles.push_back(s.title);
+                    }
+                    if (TitleHasSecondLine(s.title))
+                    {
+                        ++twoLineTitles;
+                        s.title = TitleWithSlashBreaks(s.title);
+                    }
+                }
+                facts.twoLineTitles = twoLineTitles >= kTitleSuggestTwoLineMin;
+                DefaultTitleLister defaults;
+                facts.examples = SelectAiTitleExampleLists(samples, q.sourceId, q.folder.empty() ? std::wstring{} : NormDirKey(q.folder),
+                                                           defaults.TestFor(registrySamples), q.fork ? std::wstring_view{} : std::wstring_view{ q.automaticTitle });
+                facts.defaultTitles = defaults.OfSession(q.folder, std::wstring{});
+                if (!q.fork && !q.automaticTitle.empty())
+                {
+                    facts.defaultTitles.push_back(q.automaticTitle); // a new session's automatic name is a default title by definition
+                }
+                refuse.defaultTitles = facts.defaultTitles;
+                refuse.sourceTitle = q.sourceTitle;
+                refuse.automaticTitle = q.automaticTitle;
+                refuse.seen = q.seen;
+
+                // Read after everything that can end the request without a model, as RetitleOneSession does: the test harness runs
+                // those ways out, and it must never reach SharedEngine().
+                const std::wstring claudeExe = SharedEngine().claudeExePath;
+                if (claudeExe.empty())
+                {
+                    return none(L"Claude Code was not found on this PC");
+                }
+                const AppSettings settings = LoadAppSettings();
+                const std::wstring model = AiTitleModelOrDefault(settings.aiTitleModel);
+                // The user's own wording for the first-prompt naming is the style here too; the built-in text is not passed on: it
+                // describes one title, and the suggestion's own rules stand in for it.
+                const bool ownWords = JudgeAiTitleInstructions(settings.aiTitleInstructions, AiTitleSystemPrompt()) == AiTitleInstructionsKind::Own;
+                const std::wstring profileDir = AgentmasterStateDir();
+                const std::wstring systemFile = EnsurePromptFile(
+                    profileDir, SuggestPromptLeaf(facts.kind),
+                    TitleSuggestSystemPrompt(facts.kind, facts.twoLineTitles, ownWords ? NormalizeAiTitleInstructions(settings.aiTitleInstructions) : std::wstring{}));
+                if (systemFile.empty())
+                {
+                    return none(L"the instructions' file could not be written");
+                }
+
+                // The call is a retitle's: the prompt on standard input (a conversation is far past a command line's length), the
+                // answer the stream's result line. The short grace after it: the titles are wanted on screen, and the child has
+                // nothing to save.
+                ClaudeStreamRun run;
+                run.exe = claudeExe;
+                run.args = BuildAiRetitleArgs(model, kAiTitleEffort, systemFile);
+                run.workDir = (std::filesystem::path{ profileDir } / L"ai-title").wstring();
+                run.harnessName = L"ai-suggest"; // AM_HARNESS: the Fleet Observer and the CLI skip the child
+                run.stdinUtf8 = Profiles::detail::WideToUtf8(BuildAiRetitleInputLine(BuildTitleSuggestUserPrompt(facts)));
+                run.timeoutMs = kTitleSuggestTimeoutMs;
+                run.exitGraceMs = kTitleSuggestExitGraceMs;
+                run.cancel = cancel;
+                std::optional<AiTitleOutput> got;
+                run.onLine = [&got](std::string_view line) noexcept -> bool {
+                    try
+                    {
+                        if (auto read = ReadAiRetitleStreamLine(Profiles::detail::Utf8ToWide(line)))
+                        {
+                            got = std::move(read);
+                            return true; // the result line ends the conversation
+                        }
+                        return false;
+                    }
+                    catch (...)
+                    {
+                        // Rule #18. Recovery: this line is passed by; a lost result line reads as "no answer" below.
+                        LogSwallowedException(L"SessionTitler SuggestTitles (a line)");
+                        return false;
+                    }
+                };
+                const ClaudeStreamResult result = RunClaudeStreamJson(run);
+                if (result.cancelled)
+                {
+                    return none({});
+                }
+                if (!got)
+                {
+                    if (!result.started)
+                    {
+                        return none(L"claude could not start: " + result.error);
+                    }
+                    if (result.timedOut)
+                    {
+                        return none(L"the model did not answer within " + std::to_wstring(kTitleSuggestTimeoutMs / 1000) + L" s");
+                    }
+                    const std::wstring said = LastErrorLine(result.errTail);
+                    return none(L"claude ended without an answer (exit code " + std::to_wstring(result.exitCode) + L")" + (said.empty() ? std::wstring{} : L": " + said));
+                }
+                if (!got->ok)
+                {
+                    return none(got->error);
+                }
+                a.titles = FilterTitleSuggestions(ParseTitleSuggestions(got->text), refuse);
+                if (a.titles.empty())
+                {
+                    return none(L"the model's answer held no new title");
+                }
+                a.tookMs = static_cast<int64_t>(::GetTickCount64() - startedTick);
+                std::wstring listed;
+                for (const auto& t : a.titles)
+                {
+                    listed += (listed.empty() ? L" \x201C" : L", \x201C") + TitleWithSlashBreaks(t) + L"\x201D";
+                }
+                TitleLog(tag + L" ->" + listed + L" (" + model + L", " + std::to_wstring(a.tookMs) + L" ms" + (ownWords ? L", your own instructions" : L"") + L")");
+                return a;
+            }
+            catch (...)
+            {
+                // Rule #18. Recovery: no titles; the dialog keeps what it shows, the session the title it has.
+                LogSwallowedException(L"SessionTitler SuggestTitles");
+                a.titles.clear();
+                a.why = L"it failed (hooks.log says why)";
+                a.tookMs = static_cast<int64_t>(::GetTickCount64() - startedTick);
+                return a;
+            }
+        }
+
+        /// <summary>
+        /// Gives a session the best title of an answer that came after it had started — the guarded rename every AI title goes
+        /// through: only while the session still carries the title it opened with, so the user's rename always wins. A title that
+        /// stays open moves the session's mark along with it, and is written only while that mark still stands: once the first
+        /// prompt took it, the title from that prompt is on its way and is the better one.
+        /// </summary>
+        /// <param name="sessionId">The session.</param>
+        /// <param name="from">The title it opened with.</param>
+        /// <param name="staysOpen">The title is a guess: the first prompt still names the session.</param>
+        /// <param name="answer">The answer (without titles, nothing is written).</param>
+        /// <param name="tag">The log line's start.</param>
+        void LandAnswer(const std::wstring& sessionId, const std::wstring& from, bool staysOpen, const TitleSuggestAnswer& answer, const std::wstring& tag) noexcept
+        {
+            if (answer.titles.empty())
+            {
+                return; // SuggestTitles logged why
+            }
+            try
+            {
+                std::shared_ptr<SessionRegistry> registry;
+                {
+                    std::lock_guard lk{ TitlerStateRef().mtx };
+                    registry = TitlerStateRef().registry.lock();
+                }
+                if (!registry)
+                {
+                    return; // the engine is gone (process teardown): nothing to rename
+                }
+                const std::wstring& title = answer.titles.front();
+                const auto mayWrite = [&](const SessionInfo& s) { return s.title == from && (!staysOpen || s.aiTitlePendingFrom == from); };
+                // A lean look first, as NameOneSession's: Update notifies every observer even when its mutation changes nothing.
+                const auto now = registry->GetWithoutQueue(sessionId);
+                bool applied = false;
+                if (now && mayWrite(*now))
+                {
+                    registry->Update(sessionId, [&](SessionInfo& s) {
+                        if (mayWrite(s))
+                        {
+                            s.title = title;
+                            if (staysOpen)
+                            {
+                                s.aiTitlePendingFrom = title;
+                            }
+                            applied = true;
+                        }
+                    });
+                }
+                TitleLog(tag + (applied ? L": \x201C" + from + L"\x201D -> \x201C" + title + L"\x201D" + (staysOpen ? L" (a guess: its first prompt names it)" : L"") :
+                                          std::wstring{ L": not used, the session was renamed or its first prompt names it" }));
+            }
+            catch (...)
+            {
+                // Rule #18. Recovery: the session keeps the title it opened with.
+                LogSwallowedException(L"SessionTitler LandAnswer");
+            }
+        }
+
+        /// <summary>
+        /// Names a FORK from its first prompt (the worker's body for a naming job with a source): what the fork does, not what its
+        /// source does, so it is asked as the fork dialog asks (TitleSuggestKind::ForkFromMessage) and the best title is taken. The
+        /// same guarded rename as every naming; a failure keeps the title the fork opened with.
+        /// </summary>
+        /// <param name="job">The job (`forkOf` is set).</param>
+        void NameForkedSession(const TitleJob& job) noexcept
+        {
+            try
+            {
+                const std::wstring tag = L"[ai-title] " + ShortId(job.sessionId) + L" (a fork)";
+                TitleSuggestRequest q;
+                q.fork = true;
+                q.message = job.prompt;
+                q.folder = job.folder;
+                q.automaticTitle = job.from;
+                q.sourceId = job.forkOf->sourceId;
+                q.sourceTitle = job.forkOf->sourceTitle;
+                LandAnswer(job.sessionId, job.from, /*staysOpen*/ false, SuggestTitles(q, std::make_shared<std::atomic<bool>>(false), tag), tag);
+            }
+            catch (...)
+            {
+                LogSwallowedException(L"SessionTitler NameForkedSession"); // Rule #18. Recovery: the fork keeps its title
+            }
+        }
+
+        /// <summary>The start of a suggestion request's log lines: "[ai-title] titles #7".</summary>
+        /// <param name="ticket">The ticket.</param>
+        /// <returns>The text.</returns>
+        /// <exception cref="std::bad_alloc">If it cannot be allocated.</exception>
+        std::wstring SuggestTag(uint64_t ticket)
+        {
+            return L"[ai-title] titles #" + std::to_wstring(ticket);
+        }
+
+        /// <summary>
+        /// Hands a finished answer to the session that started before it came, and ends the session's pulse — in this order, so a
+        /// window that hears "ended" finds the new title in place.
+        /// </summary>
+        /// <param name="ticket">The request (for the log).</param>
+        /// <param name="run">The request, taken out of the map already (this thread's alone now).</param>
+        void FinishLanding(uint64_t ticket, const SuggestRun& run) noexcept
+        {
+            try
+            {
+                LandAnswer(run.landOn, run.landFrom, run.landStaysOpen, run.answer, SuggestTag(ticket) + L" on " + ShortId(run.landOn));
+                {
+                    std::lock_guard lk{ TitlerStateRef().mtx };
+                    TitlerStateRef().retitling.erase(run.landOn);
+                }
+                NotifyRetitleListeners(run.landOn); // never throws
+            }
+            catch (...)
+            {
+                // Rule #18. Only the tag and the lock can throw. Recovery: the title pulses until the next retitle's notice.
+                LogSwallowedException(L"SessionTitler FinishLanding");
+            }
+        }
+
+        /// <summary>
+        /// A request's thread: asks, stores the answer, and hands it on — to the session it belongs to by now, else to the dialog
+        /// that waits. The answer stays in the map until someone takes it (a launch click may come between this thread's end and the
+        /// dialog's own turn on the UI thread, and must find it); a cancelled request leaves nothing behind.
+        /// </summary>
+        /// <param name="ticket">The request's ticket.</param>
+        /// <param name="run">The request.</param>
+        void SuggestThread(uint64_t ticket, const std::shared_ptr<SuggestRun>& run) noexcept
+        {
+            try
+            {
+                TitleSuggestAnswer answer = SuggestTitles(run->request, run->cancel, SuggestTag(ticket)); // never throws
+                TitleSuggestDone done;
+                bool lands = false;
+                {
+                    std::lock_guard lk{ TitlerStateRef().mtx };
+                    auto& st = TitlerStateRef();
+                    run->answer = answer;
+                    run->finished = true;
+                    run->finishedTick = static_cast<int64_t>(::GetTickCount64());
+                    if (run->cancel->load())
+                    {
+                        st.suggests.erase(ticket); // nobody waits for it
+                        return;
+                    }
+                    lands = !run->landOn.empty();
+                    if (lands)
+                    {
+                        st.suggests.erase(ticket);
+                    }
+                    else
+                    {
+                        done = run->done;
+                    }
+                }
+                if (lands)
+                {
+                    FinishLanding(ticket, *run);
+                }
+                else if (done)
+                {
+                    done(ticket, answer);
+                }
+            }
+            catch (...)
+            {
+                // Rule #18. Recovery: this request gives nothing: the dialog's titles stay as they are, and its next request works. A
+                // session it was handed to must not pulse for ever, so its mark is taken back here.
+                LogSwallowedException(L"SessionTitler SuggestThread");
+                std::wstring landOn;
+                try
+                {
+                    std::lock_guard lk{ TitlerStateRef().mtx };
+                    landOn.swap(run->landOn);
+                    TitlerStateRef().suggests.erase(ticket);
+                    TitlerStateRef().retitling.erase(landOn);
+                }
+                catch (...)
+                {
+                    LogSwallowedException(L"SessionTitler SuggestThread (undo)"); // Rule #18. The lock failed: nothing more can be done
+                }
+                if (!landOn.empty())
+                {
+                    NotifyRetitleListeners(landOn); // never throws
+                }
+            }
+        }
+
+        /// <summary>
         /// Calls a retitle's callback once with its outcome. Never throws: a callback's exception is logged (Rule #18) and the
         /// worker goes on with the next job.
         /// </summary>
@@ -750,7 +1247,14 @@ namespace Agentmaster
                 }
                 if (!job.retitle)
                 {
-                    NameOneSession(job); // never throws
+                    if (job.forkOf)
+                    {
+                        NameForkedSession(job); // never throws
+                    }
+                    else
+                    {
+                        NameOneSession(job); // never throws
+                    }
                     continue;
                 }
                 AiRetitleOutcome outcome;
@@ -874,6 +1378,16 @@ namespace Agentmaster
                     s.aiTitlePendingFrom.clear();
                 }
             });
+            if (verdict == AiTitlePromptVerdict::Name || verdict == AiTitlePromptVerdict::Renamed)
+            {
+                // The mark is gone, and with it the only use of what the fork was forked from.
+                std::lock_guard lk{ TitlerStateRef().mtx };
+                if (const auto it = TitlerStateRef().forks.find(m.sessionId); it != TitlerStateRef().forks.end())
+                {
+                    job.forkOf = std::move(it->second);
+                    TitlerStateRef().forks.erase(it);
+                }
+            }
             if (verdict == AiTitlePromptVerdict::Renamed)
             {
                 TitleLog(L"[ai-title] " + ShortId(m.sessionId) + L" not named: it was renamed before its first prompt (its mark \x201C" + job.from + L"\x201D is dropped)");
@@ -926,6 +1440,159 @@ namespace Agentmaster
             return AiRetitleWrite::RenamedMeanwhile;
         }
         return SetStoredSessionTitle(sessionId, title) ? AiRetitleWrite::Written : AiRetitleWrite::NotSaved;
+    }
+
+    uint64_t RequestTitleSuggestions(TitleSuggestRequest request, TitleSuggestDone done) noexcept
+    {
+        uint64_t ticket = 0;
+        try
+        {
+            auto run = std::make_shared<SuggestRun>();
+            run->cancel = std::make_shared<std::atomic<bool>>(false);
+            run->request = std::move(request);
+            run->done = std::move(done);
+            const TitleSuggestKind kind = DecideTitleSuggestKind(run->request.fork, run->request.message);
+            {
+                std::lock_guard lk{ TitlerStateRef().mtx };
+                auto& st = TitlerStateRef();
+                if (st.registry.expired())
+                {
+                    return 0; // never started, or the engine is gone
+                }
+                // Answers nobody came for (a launch that never happened) go here: this is the one place that adds to the map.
+                const int64_t now = static_cast<int64_t>(::GetTickCount64());
+                size_t running = 0;
+                for (auto it = st.suggests.begin(); it != st.suggests.end();)
+                {
+                    if (it->second->finished && now - it->second->finishedTick > kTitleSuggestKeepMs)
+                    {
+                        it = st.suggests.erase(it);
+                        continue;
+                    }
+                    running += !it->second->finished && !it->second->cancel->load() ? 1 : 0;
+                    ++it;
+                }
+                if (running >= kTitleSuggestRunningMax)
+                {
+                    TitleLog(L"[ai-title] titles refused: " + std::to_wstring(running) + L" requests are running already");
+                    return 0;
+                }
+                ticket = st.nextSuggest++;
+                st.suggests.emplace(ticket, run);
+            }
+            TitleLog(SuggestTag(ticket) + L" asked (" + TitleSuggestKindName(kind) + (run->request.sourceId.empty() ? std::wstring{} : L", source " + ShortId(run->request.sourceId)) +
+                     (run->request.seen.empty() ? std::wstring{} : L", " + std::to_wstring(run->request.seen.size()) + L" offered before") + L")");
+            std::thread([ticket, run]() noexcept { SuggestThread(ticket, run); }).detach();
+            return ticket;
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: nothing was asked (the thread did not start): the entry goes, and `done` is never called.
+            LogSwallowedException(L"RequestTitleSuggestions");
+            if (ticket != 0)
+            {
+                try
+                {
+                    std::lock_guard lk{ TitlerStateRef().mtx };
+                    TitlerStateRef().suggests.erase(ticket);
+                }
+                catch (...)
+                {
+                    LogSwallowedException(L"RequestTitleSuggestions (undo)"); // Rule #18. The lock failed: the entry stays, unused
+                }
+            }
+            return 0;
+        }
+    }
+
+    void CancelTitleSuggestions(uint64_t ticket) noexcept
+    {
+        if (ticket == 0)
+        {
+            return;
+        }
+        try
+        {
+            std::lock_guard lk{ TitlerStateRef().mtx };
+            auto& st = TitlerStateRef();
+            const auto it = st.suggests.find(ticket);
+            if (it == st.suggests.end() || !it->second->landOn.empty())
+            {
+                return; // forgotten already, or it belongs to a session now
+            }
+            it->second->done = {}; // released here, on the caller's thread: it may hold the last weak reference to a dialog
+            it->second->cancel->store(true);
+            if (it->second->finished)
+            {
+                st.suggests.erase(it); // its thread is done with it
+            }
+        }
+        catch (...)
+        {
+            // Rule #18. Only the lock can throw (std::system_error). Recovery: the request runs to its end, and the dialog ignores
+            // an answer it no longer asked for.
+            LogSwallowedException(L"CancelTitleSuggestions");
+        }
+    }
+
+    void LandTitleSuggestionsOn(uint64_t ticket, const std::wstring& sessionId, const std::wstring& from, bool staysOpen) noexcept
+    {
+        if (ticket == 0 || sessionId.empty())
+        {
+            return;
+        }
+        try
+        {
+            std::shared_ptr<SuggestRun> finished;
+            {
+                std::lock_guard lk{ TitlerStateRef().mtx };
+                auto& st = TitlerStateRef();
+                const auto it = st.suggests.find(ticket);
+                if (it == st.suggests.end() || it->second->cancel->load() || !it->second->landOn.empty())
+                {
+                    return; // nothing is coming any more
+                }
+                it->second->landOn = sessionId;
+                it->second->landFrom = from;
+                it->second->landStaysOpen = staysOpen;
+                it->second->done = {}; // the dialog closed with the launch
+                st.retitling.insert(sessionId); // the title pulses until the answer is in
+                if (it->second->finished)
+                {
+                    finished = it->second;
+                    st.suggests.erase(it);
+                }
+            }
+            if (finished)
+            {
+                FinishLanding(ticket, *finished); // never throws; it also ends the pulse
+                return;
+            }
+            TitleLog(SuggestTag(ticket) + L" lands on " + ShortId(sessionId) + L" when it comes");
+            NotifyRetitleListeners(sessionId); // never throws
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the session keeps the title it opened with.
+            LogSwallowedException(L"LandTitleSuggestionsOn");
+        }
+    }
+
+    void NoteForkForAiSessionTitle(const std::wstring& forkId, const std::wstring& sourceId, const std::wstring& sourceTitle) noexcept
+    {
+        if (forkId.empty() || sourceTitle.empty())
+        {
+            return; // without the source's title there is nothing to tell the fork apart from: it is named like a new session
+        }
+        try
+        {
+            std::lock_guard lk{ TitlerStateRef().mtx };
+            TitlerStateRef().forks[forkId] = ForkOrigin{ sourceId, sourceTitle };
+        }
+        catch (...)
+        {
+            LogSwallowedException(L"NoteForkForAiSessionTitle"); // Rule #18. Recovery: the fork is named like a new session
+        }
     }
 
     bool AiRetitleInProgress(const std::wstring& sessionId) noexcept
