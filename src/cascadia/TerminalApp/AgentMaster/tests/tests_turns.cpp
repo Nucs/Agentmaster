@@ -1378,16 +1378,20 @@ void TestCliShowTurns()
           "CliShowTurns: NeedsApproval ends a --turn wait even before K starts (its prompt cannot be sent)");
     CHECK(is(st::DecideWait(L"Archived", true, false, false), false, {}) && is(st::DecideWait(L"Archived", true, true, false), true, st::WaitOutcome::NoClaude),
           "CliShowTurns: with no claude, a missing turn keeps waiting (a resume may start it); a present one ends with no-claude");
+    CHECK(is(st::DecideWait(L"Error", false, false, false), true, st::WaitOutcome::TurnFailed) && is(st::DecideWait(L"Error", true, true, false), true, st::WaitOutcome::TurnFailed) &&
+              is(st::DecideWait(L"Error", true, false, false), true, st::WaitOutcome::TurnFailed),
+          "CliShowTurns: an API error ends a wait: the turn failed (exit 6), also before turn K started (the queue stops on an error)");
     CHECK(is(st::DecideWait(L"", false, false, false), false, {}) && is(st::DecideWait(L"Done", false, false, false), false, {}),
           "CliShowTurns: a state the rule does not know never ends a wait");
 
     // ---- exit codes and names ----
     CHECK(st::ExitCodeFor(st::WaitOutcome::TurnEnded) == 0 && st::ExitCodeFor(st::WaitOutcome::TimedOut) == 3 && st::ExitCodeFor(st::WaitOutcome::NeedsYou) == 4 &&
-              st::ExitCodeFor(st::WaitOutcome::NoClaude) == 5 && st::ExitCodeFor(static_cast<st::WaitOutcome>(42)) == 3,
-          "CliShowTurns: exit codes 0 / 3 / 4 / 5; an unknown outcome reads as timed out, never ok");
+              st::ExitCodeFor(st::WaitOutcome::NoClaude) == 5 && st::ExitCodeFor(st::WaitOutcome::TurnFailed) == 6 && st::ExitCodeFor(static_cast<st::WaitOutcome>(42)) == 3,
+          "CliShowTurns: exit codes 0 / 3 / 4 / 5 / 6; an unknown outcome reads as timed out, never ok");
     CHECK(st::kExitNotFound == 1 && st::kExitUsage == 2, "CliShowTurns: 1 = not found (also a missing turn without --wait), 2 = usage");
     CHECK(std::wstring{ st::OutcomeName(st::WaitOutcome::TurnEnded) } == L"turn-ended" && std::wstring{ st::OutcomeName(st::WaitOutcome::NeedsYou) } == L"needs-you" &&
-              std::wstring{ st::OutcomeName(st::WaitOutcome::NoClaude) } == L"no-claude" && std::wstring{ st::OutcomeName(st::WaitOutcome::TimedOut) } == L"timed-out",
+              std::wstring{ st::OutcomeName(st::WaitOutcome::NoClaude) } == L"no-claude" && std::wstring{ st::OutcomeName(st::WaitOutcome::TurnFailed) } == L"turn-failed" &&
+              std::wstring{ st::OutcomeName(st::WaitOutcome::TimedOut) } == L"timed-out",
           "CliShowTurns: the --json outcome names");
 
     // ---- the section heading ----

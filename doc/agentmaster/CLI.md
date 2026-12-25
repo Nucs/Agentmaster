@@ -23,7 +23,7 @@ Three facts decide the architecture:
 1. **The app exe is GUI-subsystem.** `Agentmaster.exe` (the GUI binary — the alias target's forward; named `WindowsTerminal.exe` pre-rename) cannot write
    to the caller's stdout — the shell does not wait on a GUI child, so any `AttachConsole` output
    races the next prompt. This is *why* `wt.exe` never returns query output. A queryable CLI must be
-   a **console-subsystem** binary. (Since 2026-10-23, NOT BUILT, the app exe still answers a CLI
+   a **console-subsystem** binary. (Since 2026-10-23 the app exe still answers a CLI
    call that reaches it, by starting that console CLI on the caller's handles: §2a. Callers that
    wait for a GUI program get the full answer there.)
 2. **Single-instance handoff is one-way.** `acquireMutexOrAttemptHandoff` (`WindowEmperor.cpp`) sends
@@ -41,14 +41,12 @@ shim** (`src/cascadia/wt/shim.cpp`), not the GUI — it just `CreateProcessW`s `
 and exits. Defterm/COM handoff targets `Agentmaster.exe` *directly* (manifest `com:ComServer`),
 so it is untouched by anything we do to the alias. The shim is the seam.
 
-**Change:** flip the alias-target launcher to `/SUBSYSTEM:CONSOLE` and dispatch on `argv[1]`:
+**Change:** the alias-target launcher is `/SUBSYSTEM:CONSOLE` and decides by the command line (§2d has the whole rule):
 
 ```
 wmain:
-  if first token ∈ { show, list, sessions, tabs, windows, external, restore, archive }
-        OR a leading CLI-only flag { --json, --self, --offline, --tail, --instance, --state, --dir }
-       → exec agentmaster-cli.exe on THIS console, wait, return its exit code     # CLI
-  else → CreateProcessW(Agentmaster.exe, <forward argv verbatim>) detached          # GUI (unchanged)
+  the CLI's call? → exec agentmaster-cli.exe on THIS console, wait, return its exit code     # CLI
+  else            → CreateProcessW(Agentmaster.exe, <forward argv verbatim>) detached          # GUI (unchanged)
 ```
 
 - A verb invoked **from a shell** attaches to the existing console → synchronous, ordered stdout
@@ -59,18 +57,15 @@ wmain:
 - Start-menu / taskbar / `shell:appsFolder` activate the `App` entry directly (not the alias);
   defterm uses the COM server directly. Neither regresses.
 
-The forward path stays **byte-for-byte** the default for everything that is not a known verb, so the
+The forward path stays **byte-for-byte** the default for everything that is not the CLI's, so the
 launch path, single-instance handoff, and defterm are preserved. The launcher delegates verbs to a
 separate **`agentmaster-cli.exe`** (console; links only the pure-C++ `AgentMaster/*.cpp`) so engine
 deps never load on a plain window launch.
 
-Since 2026-10-23 the rule above (the verbs, the CLI-only flags, the argv[0] split) lives in ONE
-header-only file, `AgentMaster/CliDispatch.h`, which the shim and the app exe both include (§2a):
-add a new verb there, and both route it. Since 2026-10-31 (NOT BUILT) the rule also sends help and the
-version (`--help -h -? /? --version -v` first) to the CLI when the caller can read text, and `--archived`
-is a CLI-only flag (§2c).
+The rule lives in ONE header-only file, `AgentMaster/CliDispatch.h`, which the shim and the app exe both
+include (§2a), and the CLI too for its list of verbs: add a new verb there, and all three know it.
 
-## 2a. The app exe answers a CLI call too (unpackaged installs; 2026-10-23, NOT BUILT)
+## 2a. The app exe answers a CLI call too (unpackaged installs; 2026-10-23)
 
 **The incident (2026-10-23).** Two `agentmaster show a77419cf` calls from a Claude session put two
 "Agentmaster — profile in use" dialogs on the user's screen. An install of v0.8.0 for all users was
@@ -89,8 +84,7 @@ before the architecture check, COM, the single-instance hand-off, the install qu
 profile. A CLI call (§2's rule, from the shared header) runs the `agentmaster-cli.exe` beside the
 exe with the caller's arguments unchanged, waits, and exits with its exit code. The app is never
 started for a CLI call: when the CLI cannot be started, one line on the caller's error handle says
-why, and the exit code is 1 (the shim's value). Any other command line starts the app as before;
-`--help` and `--version` first still do (§11).
+why, and the exit code is 1 (the shim's value). Any other command line starts the app as before.
 
 Where the CLI's output goes (`PlanCliLaunch`; the app exe owns no console of its own):
 
@@ -107,11 +101,18 @@ CLI that exits 42). bash (Git Bash, Claude Code's Bash tool), Python's `subproce
 quoted arguments kept. An interactive cmd.exe does not wait, and PowerShell waits only when the
 output is piped on: `& agentmaster show x | Out-String` waits, while a plain call and
 `$o = & agentmaster show x` return at once with no output and no `$LASTEXITCODE` (the CLI still runs
-and writes to the console). In those shells type **`agentmaster-cli <verb>`**, the console CLI in
-the same folder on PATH. The table's last row was not run live: it would open a window on the
-user's screen.
+and writes to the console). `agentmaster-cli <verb>`, the console CLI in the same folder on PATH, has no
+such limit. The table's last row was not run live: it would open a window on the user's screen.
 
-## 2b. Every dialog is echoed to the command's console (2026-10-23, NOT BUILT)
+**`agentmaster.com`** (2026-12-25). The portable zips ship the console launcher a second time under that
+name (`build/scripts/New-UnpackagedTerminalDistribution.ps1`). cmd.exe and PowerShell look for a `.com`
+before the `.exe`, so there `agentmaster <verb>` runs a console program: it waits, the output can be
+captured, the exit code arrives (tried with a copy made by hand in a Windows desktop; no zip built with
+the script's change was tried yet). bash and `CreateProcess` callers still find the `.exe`, which waits for the CLI as
+above. The zip's manifest lists the file, so an install made from an older zip gets it with its next update, and an
+uninstall removes it.
+
+## 2b. Every dialog is echoed to the command's console (2026-10-23)
 
 **Why.** In the §2a incident the "profile in use" dialog appeared on the user's screen, and the
 Claude session that typed the command read nothing about it in its output. The user's request of
@@ -247,7 +248,7 @@ The facts the design rests on, each measured with a probe:
   did, before the app writes. A hand-over naming that one process lost every line, hence the list of
   processes attached to the console.
 
-## 2c. Help and the version go to the CLI (2026-10-31, NOT BUILT)
+## 2c. Help and the version go to the CLI (2026-10-31)
 
 **The incident (2026-10-31).** §2a's "Agentmaster — profile in use" dialog came back, for
 `~\.agentmaster-dev`. A Claude session in a dev tab ran `agentmaster sessions --instance dev --json` at
@@ -280,9 +281,10 @@ dialog through an unpackaged copy. The user's rule: no UI and no message boxes f
   for a new tab's help by name.
 - `--archived` (the `sessions` filter, which the app's parser refused with an error box) is a CLI-only
   flag.
+- Since 2026-12-25 the words `help` and `version` count too, and the token may stand in quotes (§2d).
 
-**What the CLI prints.** `--help`, `-h`, `-?` and `/?` print the usage, which now also says where any
-other first word goes. `--version` and `-v` print `agentmaster-cli schema 2` as before, then the app's
+**What the CLI prints.** `--help`, `-h`, `-?` and `/?` print the usage, which also says what goes to the
+app. `--version` and `-v` print `agentmaster-cli schema 2` as before, then the app's
 version when the CLI can tell it: the package's name and version when packaged, else `Agentmaster` and
 the `.am-version` beside the exe (every portable zip and install ships one). The file is read with
 Win32 calls, never an iostream: the first iostream creates the facet whose teardown ends a Debug build
@@ -293,11 +295,39 @@ of the CLI (§11).
 - From bash, from a file without a console and from a console without handles, through the GUI
   stand-in and through the shim, every help and version token was answered by the CLI.
 - A caller with no console and no handles (`launcher none`, the Run box) got the app, through both.
-- `-H`, `nt --help`, `-w new` and a capitalised verb still started the app, and every earlier case
-  passed unchanged.
+- `-H`, `nt --help`, `-w new` and a capitalised verb still started the app (the last one is the CLI's since
+  2026-12-25, §2d), and every earlier case passed unchanged.
 - The CLI, compiled alone, answered `--version` and `-v` (with and without an `.am-version`), `/?`, `-?`,
   `-h` and `--help`, and still refused an unknown flag.
 - Not run: a packaged CLI's version line (it needs a build).
+
+## 2d. Which command lines are the CLI's: the whole rule (2026-12-25)
+
+**The incident.** The user: "I think using am cli with 'show' doesn't work and other too". A plugin of theirs started the
+alias with every argument in quotes, as programs do that quote whatever they pass on: `agentmaster "show" "--self" "--json"`.
+The rule compared the first word as it stands in the command line, quotes included, so this was no CLI call: each one opened
+a WINDOW with a tab that tried to run a program named `show`, and the caller read an empty output with exit code 0. It
+happened 54 times in six days (2026-11-27 to 2026-12-03). On a clean Windows desktop with the newest build, 21 of 23 ways of
+typing a request that is not exactly a lower-case verb first went wrong the same way: 14 opened a window, 7 a message box.
+
+**The rule** (`CliDispatch::ClassifyTail`, then `IsCliCallFor` for the caller):
+
+| The first word | A caller that reads text | The Run box, a shortcut |
+|---|---|---|
+| a verb in any case, in quotes or not; a flag only the CLI knows (`--json`, `--self`, `--last`, …) | the CLI | the CLI |
+| `--profile <v>` or `--window <v>` (flags of both programs), and one of the above after them | the CLI | the CLI |
+| help and the version: `--help -h -? /? --version -v` (exact), the words `help` and `version` (§2c) | the CLI | the app's box |
+| a flag that neither program knows; a verb and its arguments inside one pair of quotes | the CLI, which says what is wrong (exit 2) | the app |
+| a plain word that is no verb, no subcommand of the app and no program Windows finds: a typo | the CLI: `unknown verb`, exit 2 | the app |
+| anything else: nothing, `-w …`, `nt …`, `-Embedding`, every flag of the app, a path, `cmd`, `wsl`, `a;b` | the app | the app |
+
+- The word is read as the C runtime reads `argv` (`ReadArgument`), since that is how the CLI gets it. A Python copy of the
+  rule agreed with the real runtime on 220 random command lines of quotes, blanks and backslashes.
+- What the app can do something with stays the app's. Its subcommands and flags are lists in the header
+  (`kAppSubcommands`, `kAppLongFlags`, `kAppShortFlags`), and `TestCliDispatch` reads `AppCommandlineArgs.cpp`: a
+  subcommand or a flag declared there and missing in the lists fails the test.
+- ⚠ "A program Windows finds" is asked with the caller's PATH. A program that only the app's own PATH holds is answered
+  `unknown verb`; `agentmaster nt <program>` never asks.
 
 ## 3. Data sources: read from state that already exists
 
@@ -311,13 +341,14 @@ already persists. It therefore depends on no live responder and **always works, 
 |---|---|---|
 | sessions + queues + autorunner + titles | the fleet store `sessions.db`, read-only (`Persistence::LoadSessions` → `LoadFleetReadOnlyIn`; `sessions.json` on a profile the app has not migrated yet, SESSIONS_STORE.md) | ≤ 250 ms after a change; a close at once |
 | tabs: order, window↔session, selected, geometry, lens | `windows/<id>.json` (`LoadWindowRecords`) | ≤750 ms debounce |
+| which windows are open | `open-windows.json` (`LoadOpenWindows`) | at every open and close |
+| whether an Agentmaster runs this profile | its instance mutex, opened and never created (`AppRunsProfile`) | live |
 | conversation tail, last reply, prompts, branch | transcripts (`TranscriptStore` / `ProcessInspect`) | live to last flush |
 | live process facts, model, effort, alive, external census | PEB (`ProcessInspect`) | live |
 | derived state + busy/idle/waiting | transcript-tail + `sessions/<pid>.json` | live |
 
-The only truly live-only facts (in-memory hook `SessionState`, the transient `Held` flag) are exactly
-what the Observer re-derives from transcript-tail + presence, so the CLI emits a **`derivedState`**
-plus the raw `presence`, and is honest about it. **P1 reads touch no engine code and need no IPC.**
+The app's own `SessionState` is in its fleet store within a second, so the CLI shows it while that app runs, beside the
+**`derivedState`** it reads from transcript-tail + presence and the raw `presence` (§6). **P1 reads touch no engine code and need no IPC.**
 
 > Future (optional, not P1): a live request/response query pipe on `SharedEngine` for zero-lag
 > in-memory fidelity. Deliberately deferred — the state-only model is more robust and far smaller.
@@ -343,24 +374,69 @@ sink, no `SessionInfo` change — a small additive intercept in commandline pars
 ## 5. Command surface
 
 ```
-agentmaster show <ref> [--tail N] [--json]   # full introspection of one session/tab — the heart
-            show <ref> --last [N] | --turn K  # + its N newest turns / Turn K, rendered like Copy ▸ Transcript (§5a)
+agentmaster show <ref> | --self               # one session in full — the heart; --self = the one this command runs in
+                 [--tail N]                   # its last N messages (default 8, 0 = none)
+                 [--last [N] | --turn K]      # its N newest turns / Turn K instead, rendered like Copy ▸ Transcript (§5a)
                  [--minimal|--compact|--full|--max] [--no-agents] [--utc] [--wait [SECONDS]]
-            list                              # fleet overview: windows → tabs → sessions, by state
-            sessions [--state S] [--dir D] [--archived]   # --dir D: substring on workingDir, slash-INSENSITIVE (/ ≡ \)
-            tabs [--window W]                 # every tab across windows (claude + shells), kind, link (--window: --json only, §11)
-            windows                           # geometry, ordered tabs, Manager lens
-            external                          # unmanaged-claude census (real-WT / bare console)
-            restore <ref> [--window W]        # archived → live   (control; P2 — deferred, §9)
-            archive <ref>                     # live → archived   (control; P2 — deferred, §9)
+            sessions [--state S] [--dir D] [--archived]   # the sessions a claude runs; --archived: every saved one
+            tabs [--window W]                 # every tab of every saved window (claude, codex, shells), the open windows first
+            windows [--window W]              # the same; with --json also each window's Manager lens
+            external                          # running claudes that this profile has no record of
+            list [--state S] [--dir D] [--archived]       # windows, sessions, external in one answer
+            restore <ref> [--window W]        # archived → live   (control; P2 — not built, §9)
+            archive <ref>                     # live → archived   (control; P2 — not built, §9)
             search <words> [--dir D]          # every session on this computer, from the session database
             sql "<SELECT ...>"                # one read-only query over the database's views
             sessdb [status|stop|resync|rebuild]   # the session database service itself
 
-global: --json  --profile <dir>  --instance dev|release  --self  --help  --version
+global: --json  --profile <dir>  --instance dev|release  --help (-h -? /?)  --version (-v)
 ```
 
-**The session database verbs** (2026-10-15, NOT BUILT yet; [`SESSIONS_DB.md`](SESSIONS_DB.md) §8.3). `search`, `sql`
+**What a value may be** (the pure rules are in `AgentMaster/CliRules.h`, `TestCliRules`):
+
+- `--state`: `running`, `waiting` (`waiting for you`), `approval` (`needs approval`), `idle`, `error`, `done`, `archived`
+  (`closed`), in any case and with any separators. It is compared with `state` (§6), the state the table prints. `archived`
+  implies `--archived`.
+- `--dir`: a part of the session's launch folder or of the folder it works in, with either slash. `.`, `..` and `.\x` are
+  folders seen from here.
+- `--window`: a part of a window's id or of the name the user gave it. No such window: exit 1.
+- `--instance`: `dev` or `release` (`production`): the profile folder that install's user picked, else its default one.
+  `--profile`: a folder that is there; the CLI does not create one.
+- **What is wrong is refused, not read as "no filter"**: an unknown value, a missing or empty one, a flag the verb does not
+  read (`tabs --state waiting`), a stray word (`sessions foo`), two flags that ask different things. One line on stderr says
+  so, exit code 2, before anything is read. Before 2026-12-25 each of these answered some other question with exit code 0.
+
+**`<ref>`** (`ResolveSessionRef`; the words after `show` are joined, so a title needs no quotes) is cleaned first: quotes,
+braces and a trailing `…` go, a transcript's path stands for its session. Then, in any case:
+
+1. the whole id;
+2. a title that IS the reference (white space aside: the tables print a title on one line);
+3. an id that starts with it, or a title that holds it.
+
+Of several sessions at one step the only OPEN one is meant (one a claude runs, else one with a tab), and a line on stderr says
+that a choice was made. A profile keeps every session ever closed, so the title of an open tab mostly has closed namesakes.
+Two equally open ones are ambiguous: exit 1, and stderr lists the candidates, the open and the recent ones first. On the
+user's 2,574 saved sessions this finds 47 of the 49 running ones by their exact title (the rule before: 40), 45 by the title
+as the table cuts it (12), and all of them by an id in capitals (none). ⚠ The choice is for reading: a verb that changes a
+session must take a single match only.
+
+A reference that nothing in the profile matches may still be a conversation: one a claude runs now (another install's), or, for six
+or more characters of an id, any transcript on this computer. Such a session is made up from its transcript: `managed: false`,
+no queue, no state of the app's.
+
+**`--self`** is the conversation the command runs in: that of the nearest `claude.exe` above it, else of the process Claude Code
+names to its tool shells (`CLAUDE_PID`: a script run by its own bash breaks the chain of parents on Windows), both only when
+that claude runs in this terminal tab; else the tab's (`WT_SESSION`). The tab alone, the rule before 2026-12-25, was wrong
+inside a `claude -p` that an agent runs: it inherits the tab, so the answer was the session around it.
+
+**Exit codes.** 0 answered · 1 no match, ambiguous, `--self` without a claude, a turn that is not there (§5a), or the
+profile's saved sessions could not be read (what there is, is printed) · 2 usage · `show --wait` adds 3–6 (§5a).
+
+**`--json`** is ASCII: every other character is its `\uXXXX` escape, which any JSON reader turns back. PowerShell decodes a
+program's output with the console's code page, so UTF-8 titles arrived there as garbage. For a console the CLI switches to
+UTF-8 and gives the console its own code page back when it ends.
+
+**The session database verbs** (2026-10-15; [`SESSIONS_DB.md`](SESSIONS_DB.md) §8.3). `search`, `sql`
 and `sessdb` are pipe clients of the profile's database service (`agentmaster-sessiondb.exe`, started when none runs;
 `sessdb stop` never starts one). They read the database, not the live fleet, so they skip the fleet gather; they work
 whether `AppSettings::sessionDbMode` is Off or not (a service started this way sweeps at its start, then answers).
@@ -378,12 +454,12 @@ whether `AppSettings::sessionDbMode` is Off or not (a service started this way s
   2 (usage: `sql` without a statement, an unknown `sessdb` sub-command).
 
 (All reads are already offline-style — persisted + OS-observable state only — so there is no
-distinct online mode; `--offline` is reserved as a shim dispatch token, not yet a parsed flag.)
+distinct online mode; `--offline` is reserved for the day there is one: accepted, and without effect.)
 
-### 5a. `show --last [N]`, `--turn K` and `--wait` (2026-11-27, NOT BUILT)
+### 5a. `show --last [N]`, `--turn K` and `--wait` (2026-11-27)
 
 **Why.** The user's request of 2026-11-27: "I need am cli to be able to return last turn". `show --tail N` counts text
-BLOCKS in the last 512 KiB (§11), so a chatty reply crowds the prompt out and a tool-only turn shows nothing; the whole
+messages, so a chatty reply crowds the prompt out and a tool-only turn shows nothing; the whole
 conversation was printable only by the skill's `transcript_turns.py`. The user picked (their answers to the design
 questions): flags on `show`, not a new verb; `--last [N]` plus `--turn K`; the steps view as the default level; and
 "`--turn 100` exits by whether the turn exists and prints the content; with `--wait` you get polling to a status event and
@@ -425,6 +501,7 @@ EVENT ends the wait (`CliShowTurns::DecideWait`), then prints the session as it 
 |---|---|---|
 | `WaitingForInput` / `Idle` | when no turn was asked, or turn K exists | 0 |
 | `NeedsApproval` | always: nothing goes on without the user (also before K starts: its prompt cannot be sent) | 4 |
+| `Error` | always (since 2026-12-25; it read as 0): the turn died on an API error and has no reply. Also before K starts: the runner stops on an error. The app may restart the turn by itself, so waiting again is fine | 6 |
 | `Archived` (no claude runs it: closed, a dormant tab, its claude exited) | when no turn was asked, or turn K exists; a missing K keeps waiting (a resume may start it) | 5 |
 | `Running` | only when turn K exists AND a later turn does (K is over) | 0 |
 | — | the time ran out first | 3 |
@@ -443,13 +520,13 @@ EVENT ends the wait (`CliShowTurns::DecideWait`), then prints the session as it 
 **Exit codes.** 0 printed (or the wait ended on rest) · 1 no match, ambiguous, `--self` without a claude, or — without
 `--wait` — the asked turn is not there (`--turn K` beyond the conversation, `--last` before any entry, no readable
 transcript; stdout then stays EMPTY and the reason goes to stderr: `show: turn 999 does not exist: '<title>' has 58 turns`)
-· 2 usage · with `--wait`: 3 timed out, 4 waits on you, 5 no claude runs it (the report and whatever exists of the turn
-still print).
+· 2 usage · with `--wait`: 3 timed out, 4 waits on you, 5 no claude runs it, 6 the turn failed (the report and whatever
+exists of the turn still print).
 
 **`--json`** adds two members beside `session` (schema 2 stays: nothing existing changed): `turns` = `{selection: "last" |
 "turn", last | turn, level, agents, utc, rendered, found, turnCount, prePromptWork, shown: [29, 30, 31] (0 = the work before
 the first prompt), markdown}` (`markdown` is "" when not `found`), and with `--wait`, `wait` = `{seconds, waitedMs, outcome:
-"turn-ended" | "needs-you" | "no-claude" | "timed-out", state, exitCode}`. A `--turn K` that is not there still prints the
+"turn-ended" | "needs-you" | "no-claude" | "turn-failed" | "timed-out", state, exitCode}`. A `--turn K` that is not there still prints the
 JSON (`found: false`), exit 1.
 
 **Where the rules live.** `AgentMaster/CliShowTurns.h` (pure, header-only: the counts, the wait's verdicts, the exit codes
@@ -458,54 +535,38 @@ and names, the section heading; `TestCliShowTurns`); the selection in `Transcrip
 every N, `--turn K` for every K, at all 5 levels of all 11 fixtures); the polling in `agentcli.cpp`
 (`RefreshSessionWatch`, `RefreshTurnsProbe`, `WaitForStatusEvent`).
 
-`--help` and `--version` reach the CLI behind a verb or a CLI-only flag (`agentmaster tabs
---help`, `agentmaster --json --version` → `agentmaster-cli schema 2`). As the FIRST token they were
-an ordinary non-CLI commandline, so the launcher forwarded them to the running GUI (§7), which showed
-a message box. Since 2026-10-31 (NOT BUILT) they and `-h`, `-?`, `/?`, `-v` are the CLI's as the first
-token too, for every caller that reads text (§2c); only the Run box and a shortcut still get the box.
-
-- **`<ref>`** resolves a conversation UUID / unique id-prefix / title substring (`ResolveSessionRef`;
-  a live claude managed by the *other* instance also matches by id/prefix — see below); ambiguity prints
-  the candidates and exits non-zero. (`w<N>:t<M>` tab-refs and `--pid <n>` are designed but not yet parsed.)
-- **`--self`** introspects the tab the agent is *calling from* (reads its own `WT_SESSION` and
-  correlates) — "what's my queue, is the Prompt Queue Runner driving me, what window am I in".
 - **`--profile` / `--instance`** retarget another install's state (release vs dev, or an explicit
   folder); default is the active profile resolved exactly as the engine resolves it.
+- **`--self` alone** (`agentmaster --self --json`) is `show --self`. Any other flags without a verb are a usage error.
 
 ### The `show` payload (the "understand the tab fully" contract)
 
-A faithful render of the per-tab overlay + Prompt Queue + Triage card combined:
+A render of the per-tab overlay + Prompt Queue + Triage card combined:
 
-- **Identity / placement** — id, title, workingDir (+ live PEB cwd), branch, model, effort,
-  permissionMode; window (id + index), tab index, focused?, color, **link state** (linked /
-  observe-only / external), **autorunner** mode.
-- **State** — `derivedState` (Running / WaitingForInput / NeedsApproval / Error / Idle / Done) +
-  raw `presence` (busy/idle/waiting), turn-in-flight?, created-ago / active-for / last-activity-ago,
-  pid + alive, hook provenance (`hookWired`, last hook/observed).
-- **Activity (what it's actually doing)** — message count, tool-call count, and **`filesTouched`**
-  (the dirs/files the session's tool calls have hit — `TranscriptStats::pathsAccessed`), so a consumer
-  sees *what the session is working on* at a glance.
-- **Conversation (the substance)** — the last *N* turn pairs, the **last assistant reply verbatim**
-  (where it left off), **`lastUserPrompt`** (the human's last real ask), last-turn tool calls; if
-  NeedsApproval → the pending interactive tool; if waiting on a question → the question text.
-  *As built* (§11): the tail is the last *N* TEXT BLOCKS (`--tail N`, default 8 — each user prompt
-  and each assistant text line is one entry, though the human view heads them "last N turns"), the
-  pending tool is only its NAME (`AskUserQuestion`), and the last turn's tool calls are collected but
-  never emitted. Whole turns, with their tool calls, are `show --last [N]` / `--turn K` (§5a, 2026-11-27, NOT BUILT).
-  For the whole conversation turn by turn, the reference renderer is
-  `transcript_turns.py` in the user-local agent skill (§11): one choice of detail level, from
-  `--minimal` (each turn's message and final reply) through the default steps view (every tool call
-  on one line) to `--max` (verbatim Bash, first output lines, written files, a stats line per turn).
-  It is the baseline that any future CLI or in-app turns view is compared against.
-- **Prompt Queue** — the full queue, each prompt `{label, text, status, origin (flight/typed), gate,
-  sentAt}`, plus the sent history and the autorunner backstops
-  (maxAutoSends / autoSendsThisRun / stopOnError / pauseOnHumanInput).
+- **Identity / placement** — id, title, `kind` (claude / codex), workingDir (+ live PEB cwd), branch, `model` (of the newest
+  reply; `/model` never changes the command line, which was read before 2026-12-25 and left it blank for every open
+  session), effort, permissionMode; window (id + index, `windowOpen`), tab index, focused?, color; `linkState`: `linked` (its
+  tab's claude runs it) / `external` (another claude does) / `dormant` (a tab whose claude has not started) / `archived`;
+  the **runner** mode (`Off` / `Full` in `--json`, Paused / Auto for people).
+- **State** — `state`, `appState`, `derivedState`, raw `presence` (§6); turn in flight? `turnCutOff`? The API error the last
+  turn died on (`errorMessage`, `errorStatus`); created / last activity; pid.
+- **Activity (what it's actually doing)** — message count, tool-call count, and **`filesTouched`**: the last 40 files its
+  tool calls touched, the newest first. (`TranscriptStats::pathsAccessed` is in the order of the first touch and stops at
+  512, so its head, printed before 2026-12-25, was what a long session had read on its first day.)
+- **Conversation (the substance)** — `conversation`: the last *N* messages (`--tail N`, default 8), each what the user typed or a
+  text Claude wrote; **`lastAssistantReply`** and **`lastUserPrompt`**, however long ago. They are read from the transcript's
+  end backwards, as far as it takes (`ReadLastMessages`): the user's last message lay before the fixed 512 KB of the older
+  builds in 37 of 46 open sessions, in one of them 89 MB before the end. A message typed while Claude worked counts (Claude
+  Code writes it as an attachment), by the rule of the app's own summary (`SummaryPromptOfLine`). The pending tool is only
+  its NAME (`AskUserQuestion`). Whole turns, with their tool calls, are `--last [N]` / `--turn K` (§5a); the reference
+  renderer is `transcript_turns.py` in the user-local agent skill (§11).
+- **Prompt Queue** — the full queue, each prompt `{label, text, status, origin (Autorun/Typed), gate, sentAt}`, the counts by
+  status (`failed` and `skipped` included), and the runner's backstops (maxAutoSends / autoSendsThisRun / stopOnError /
+  pauseOnHumanInput).
 
-A live claude that is *not* in the queried profile's `sessions.json` (managed by the other instance,
-or not yet persisted) still gets the **full transcript-derived view** — `show` synthesizes a record
-from the live process + transcript, so identity / state / activity / conversation are always present;
-only the queue/autorunner are blank. The `external` census additionally classifies each unmanaged
-claude's **`host`** — `windows-terminal` / `agentmaster-other` (a sibling install's session, by its
+A conversation that is not in the queried profile's records (another install's, one typed by hand, an old transcript) gets the
+**same view, made from its transcript** (§5 *`<ref>`*); only the queue and the runner are missing. The `external` census additionally
+classifies each unmanaged claude's **`host`** — `windows-terminal` / `agentmaster-other` (a sibling install's session, by its
 `AM_SESSION` GUID prefix) / `agentmaster-self` (one this same instance stamped) / `console` — so a
 sibling instance's session is never mistaken for a truly-foreign one.
 
@@ -529,18 +590,34 @@ cwd→transcript guess gets wrong):
 3. `--resume <guid>`;
 4. the cwd→transcript creation-time resolution (`ResolveSessionId`, the fragile fallback).
 
-**State.** In-memory hook `SessionState` is in-process only. Offline, the CLI derives an equivalent the
-way the Observer/Scanner already do, from two live, file-backed signals:
+**State** (2026-12-25; `CliRules::ShownState`, `DeriveState`). Three members, so that no consumer has to trust one signal:
 
-- **presence** (`~/.claude/sessions/<pid>.json`, claude's own heartbeat): `busy → Running`,
-  `waiting → WaitingForInput` (or `NeedsApproval`), `idle/shell → Idle`, none → `archived`/unknown.
-- **transcript tail** (`ParseTranscriptDelta` over the last ~128 KB): a terminal `stop_reason`
-  (`IsTerminalStopReason`) ⇒ turn complete; an unanswered interactive tool (`AskUserQuestion`,
-  `IsInteractiveTool`) ⇒ NeedsApproval; an interrupt marker ⇒ turn ended; a recent non-terminal tail
-  ⇒ Running. (These are the same `SessionScanner` predicates.)
+- **`state`** — the one to read, and what the tables print and `--state` compares. While an Agentmaster runs this profile and
+  has the session's tab in an open window, it is the app's own state, which the app saves within a second of a change: only
+  the app knows whether the user has SEEN a finished turn (Waiting for you, or Idle), and it keeps a session with work left
+  in the background Running. Else it is the derived one, or `Archived` when no claude runs the session. One exception: the
+  app's NeedsApproval over a question that nobody waits with any more (below) reads as derived.
+- **`appState`** — what the app saved last, current or not (a session of this profile only).
+- **`derivedState`** — what the CLI reads by itself, from two live, file-backed signals:
 
-The `presence` value and the transcript-derived signal are both emitted, so a consumer never has to
-trust a single heuristic.
+| Claude's heartbeat (`sessions/<pid>.json`) | the end of the transcript | `derivedState` |
+|---|---|---|
+| `busy` | an open call of a listed question tool (HOOKS.md *Question tools*) | NeedsApproval |
+| `busy` | anything else | Running |
+| `waiting` | — | NeedsApproval |
+| `idle`, `shell`, none | the last turn died on an API error | Error |
+| `idle` | — | Idle |
+| `shell` | — (a command left in the background; Claude goes on by itself when it ends) | Running |
+| none (a claude that writes no heartbeat, or is still starting) | an open question / an unfinished turn / an ended one | NeedsApproval / Running / WaitingForInput |
+| no claude runs it | — | Archived |
+
+- **The end of the transcript** is the last 128 KB, or 2 or 32 MB when that part holds no turn (one long tool answer can fill it).
+- **A question nobody waits with** (`questionIsDead`): the transcript ends on an unanswered question, but the heartbeat says that
+  Claude rests, or the question is older than the claude that runs now. After a restart Claude Code drops the question and
+  writes nothing, so the app shows Needs approval until the next turn.
+- **`turnCutOff`**: the last turn never ended and nothing works on it.
+- `--wait` judges the derived state, with a session that only a background command keeps Running counted as resting: its turn
+  has ended.
 
 ## 7. Profiles & multi-instance — **the binary targets its build type**
 
@@ -561,7 +638,7 @@ by a precedence ladder (highest first) — **so in normal use you never pass a f
    Agentmaster tab inherits the app's exported profile, so it auto-targets that instance.
 4. **Compile-time brand (UNPACKAGED, dev identity only)** — `-DAGENTMASTER_DEV`: an unpackaged
    dev-identity CLI that inherits no `AGENTMASTER_PROFILE` defaults to `~/.agentmaster-dev`.
-   (Verified: `env -u AGENTMASTER_PROFILE` → dev.) Since 2026-10-23 (NOT BUILT)
+   (Verified: `env -u AGENTMASTER_PROFILE` → dev.) Since 2026-10-23
    `agentmaster-cli.vcxproj` defines it only when `AgentmasterPackageIdentity` is not `Release`.
    Until then EVERY build carried it, so the release CLI of a portable copy, of the per-user install
    and of the install for all users read `~/.agentmaster-dev` (§11). Checked by evaluating the
@@ -577,14 +654,9 @@ All resolution is **headless-safe** (never shows UI). So: shipped → automatic 
 identity**; unpackaged dev build → automatic by brand; an unpackaged run in a tab → by inherited env.
 The flags exist only to cross-target another install on purpose.
 
-**Dispatch** (`shim.cpp`): the launcher routes to the CLI when the first commandline token is a verb
-(the standard verb-first form, `agentmaster show …`) OR a CLI-only global flag (`--json` / `--self` /
-`--offline` / `--tail` / `--instance` / `--state` / `--dir`, and `--archived` since 2026-10-31 — none
-collide with a WindowsTerminal token), so `agentmaster --instance dev show …` dispatches too. Help and
-the version first go to the CLI for a caller that reads text (§2c). Anything else (`-w`, `-s`, `nt`,
-`-Embedding`, bare) forwards to the GUI unchanged.
+**Dispatch** (`shim.cpp`): §2d. A verb may stand after `--profile`, `--window` and the CLI's own flags.
 
-**The all-users copy hands every call to the user's own install** (2026-10-22, NOT BUILT; PROFILES.md §2b
+**The all-users copy hands every call to the user's own install** (2026-10-22; PROFILES.md §2b
 *A user's own install wins*). Windows puts the machine PATH before the user's, so on a PC with an install
 for all users (Program Files) AND the user's own per-user install, a typed `agentmaster-cli` finds the
 shared copy first, and a user without administrator rights cannot change that. Its first step, before it
@@ -605,7 +677,9 @@ beats none).
   `CascadiaPackage` so it ships beside `Agentmaster.exe`.
 - **Launcher** — `wt/shim.cpp` flips to console subsystem + the verb dispatch in §2.
 - **The CLI-call rule** — `AgentMaster/CliDispatch.h` (header-only, plain Win32): included by the
-  launcher (§2) and the app exe's `main.cpp` (§2a); `TestCliDispatch` in the m5 harness covers it.
+  launcher (§2), the app exe's `main.cpp` (§2a) and the CLI; `TestCliDispatch` in the m5 harness covers it. The rules of
+  the CLI's answers — `CliRules.h` (values, references, the shown state, ASCII; `TestCliRules`) and `CliShowTurns.h` (§5a) —
+  are header-only and free of Win32.
 - **Emperor** — the `--am-restore` / `--am-archive` commandline intercept (§4).
 - **Standalone validation** — like the engine tests, `agentmaster-cli` compiles + runs via a `cl`
   one-liner (`AgentMaster/cli/_compile.bat`) for fast iteration without the package build.
@@ -633,7 +707,7 @@ beats none).
   disk-poll confirm → `restore` / `archive`.
 - **P3 — designed + deferred:** a `watch` event stream, and **prompt control** (`enqueue` / `send-now` /
   `set-autorunner`) so an agent can *drive* other sessions — higher-stakes (it injects prompts), so it
-  is deliberately a separate phase. One piece of "watch" exists since 2026-11-27 (NOT BUILT): `show <ref> --wait` waits
+  is deliberately a separate phase. One piece of "watch" exists since 2026-11-27: `show <ref> --wait` waits
   for ONE session's next status event (§5a), by polling, with no stream.
 
 ## 10. Invariants (do not regress)
@@ -649,6 +723,10 @@ beats none).
 - **Help and the version never become a message box for a caller that reads text** (§2c): from a
   terminal, a script, a pipe or a file the CLI answers them; only the Run box and a shortcut get the
   app's box.
+- **A command line that is a mistake is answered where it was typed** (§2d): a verb in quotes or in capitals runs, a typo or an
+  unknown flag gets a line on stderr and exit code 2. Neither opens a window for a caller that reads text.
+- **An answer never pretends** (§5): an unknown value, a flag the verb does not read, a profile folder that is not there and
+  saved sessions that could not be read are said on stderr with an exit code other than 0, never answered with an empty list.
 - **Every dialog goes through `DialogEcho.h`** (§2b), so it is echoed to the console or pipe of the
   command that caused it while the startup lasts; `TestDialogEchoCoverage` fails on a direct dialog
   call. The sink is released when the startup ends (or when the last echoed dialog was answered), so
@@ -656,211 +734,53 @@ beats none).
 - **One profile, resolved once, headless-safe** (Rule #15) — the CLI reads through
   `AgentmasterStateDir()`; it never shows UI and never re-homes state.
 
-## 11. Known gaps (verified 2026-09-29 on release 0.6.8.13, schema 2)
+## 11. Known gaps
 
-Where the CLI's answer differs from the app's, or leaves something out. They were found while
-writing a user-local agent skill over the CLI (`~/.claude/skills/am-agentmaster-cli`, not part of
-this repo). Its `am_inspect.py` helper works around each gap by reading what the CLI doesn't:
-`sessions.json`, `session-store/<id>.json`, `open-windows.json`, `hooks.log`, the transcript, and
-the visible screen. Its `transcript_turns.py` is the per-turn renderer §5 points to. Re-check this
-list when `agentcli.cpp` changes, and drop a gap once it is fixed.
+Where the CLI's answer differs from the app's, or leaves something out. The first list was made on 2026-09-29 while writing a
+user-local agent skill over the CLI (`~/.claude/skills/am-agentmaster-cli`, not part of this repo), whose `am_inspect.py`
+works around the gaps by reading what the CLI does not, and whose `transcript_turns.py` is the per-turn renderer §5 points to.
+Re-check this list when `agentcli.cpp` changes, and drop a gap once it is fixed.
 
-- **"Waiting for you" reads as Idle.** The presence heartbeat only says `idle`. Whether the user
-  has seen a finished turn is app state (`sessions.json` `state`). 25 of 35 open sessions differed
-  for exactly this reason.
-- **A stale "Needs approval", in the app too.** After a restart the transcript still ends on the
-  unanswered `AskUserQuestion` asked by a claude that has since exited. Claude Code writes nothing
-  when a question is declined or dropped, so the app and the CLI both read NeedsApproval forever,
-  while the resumed claude's screen says "User declined to answer questions". The signature:
-  heartbeat `idle` (not `waiting`) and a process start LATER than the question. Both open
-  NeedsApproval sessions on 2026-09-29 were like this.
-- **`model` is almost always blank** (0 of 35 open sessions had it). It comes only from a
-  `--model` on the claude command line; the transcript's assistant lines carry the real model.
-- **`live: false` / `linkState: "archived"` only means "no claude runs now".** A restored tab
-  that hasn't been focused yet (dormant) reads the same as a closed session.
-- **A session recorded in BOTH profiles shows the OTHER instance's claude as its own** (seen
-  2026-10-05 with `agentmasterdev`). Both profiles' `sessions.json` held `a77419cf`; production
-  ran it. The pid-keyed presence heartbeat (`~/.claude/sessions/<pid>.json`) is shared by every
-  install, so `agentmasterdev sessions` bound production's claude to the dev record and listed it
-  as a live dev session with production's pid. After the dev instance was swapped, that claude
-  was still alive and read like an orphan. Tell the owner by the claude's `--settings` path
-  (`.agentmaster` vs `.agentmaster-dev`) or its parent chain, not by which CLI lists it.
-- **`tabs` lists closed windows too** (every saved `windows/<id>.json`) and doesn't mark them;
-  `open-windows.json` says which windows are open.
-- **`tabs --window W` filters only with `--json`.** The human view is the `windows` tree, printed
-  unfiltered (`CmdTabs` → `CmdWindows`).
-- **A title ref is a plain substring over every session, closed ones included** (`show cli` also
-  matches "bad click"), and an exact title that several sessions share stays ambiguous (exit 1).
-- **Designed in §5 but not emitted:** the pending question's text (`pendingInteractiveTool` is
-  only the tool's name), the last turn's tool calls (`lastTurnTools` is never written, and it
-  only ever holds interactive tool names, because `ParseTranscriptDelta` reports no other tool),
-  and hook provenance (`hookWired`). The conversation tail counts text blocks, not turns. (Since 2026-11-27, NOT BUILT:
-  `show --last [N]` and `--turn K` print whole turns, their tool calls included, §5a.)
-- **Codex is mostly invisible** (read from the code; no Codex tab was open to test). A managed
-  Codex tab reads `kind: "shell"` with no id, and `external` lists claudes only.
-- **Not in the CLI at all:** unsent drafts, tags, favorites, API errors (an errored session reads
-  Idle or WaitingForInput), and a background shell job (heartbeat `shell` → Idle).
-- **`--help` / `--version` as the first token go to the GUI** (§5): the running app shows a
-  message box. Put a verb or a CLI-only flag first. (FIXED in code 2026-10-31, §2c, commit 81df9c3be: in production
-  0.8.0.18 and dev 0.0.1.45 through their aliases, checked 2026-11-27 by `git merge-base`. NOT in the all-users copy
-  0.8.1.0 in `C:\Program Files\Agentmaster`, which a bare `agentmaster` finds first on this PC: through it the text above
-  still holds, after a "profile in use" dialog.)
+- **Not in the CLI at all:** unsent drafts, tags, favorites, notes; the pending question's text (only the tool's name); why a
+  queued prompt waits, the global pause and the interrupt hold (memory of the running app, `[advance-skip]` in
+  `autorunner.log`); hook provenance. `autorunnerDetail.autoSendsThisRun` is always 0: the counter is not saved.
+- **Codex** (read from the code; no Codex tab was open to test). A managed Codex session is listed with what the app saved about
+  it; its rollout is not read, its process not looked at (`linked` means only "its tab is open while the app runs"), and
+  `external` lists claudes only.
+- **`activity.userPrompts` misses a message typed while Claude worked** (`AccumulateTranscriptStats` counts `user` lines).
+  `conversation` and `lastUserPrompt` have it.
+- **A session that two installs know** (both profiles can hold one conversation): the presence heartbeat is shared, so each CLI
+  sees the claude. The install whose tab it is says `linked`, the other `external`; while the other app is closed, its
+  CLI cannot tell and says `linked`.
+- **`host` is relative to the shell that asks.** (measured 2026-10-09) `agentmaster-self` means "launched by the Agentmaster that
+  hosts the calling shell" (the shell's own `AM_SESSION`), not "by the install whose profile is queried". From a shell
+  outside Agentmaster, every stamped claude reads `agentmaster-other`.
+- **The default profile folder is still created** when it is missing (`ResolveProfileDir`, `AgentmasterStateDir`), the one thing
+  the CLI writes; a folder named by `--profile` or `--instance` must exist (§5).
+- **A Ctrl+C during a long `--wait` leaves the console at UTF-8**: the process ends without giving the code page back.
+- **A bare `agentmaster` can find another install** than the one you mean: the machine PATH comes before the user's. On the user's PC
+  it is the all-users copy in `C:\Program Files\Agentmaster` (v0.8.1), whose unpackaged CLI reads the profile of the
+  inherited `AGENTMASTER_PROFILE` (§7 step 3) and still has the older routing rule. `type -a agentmaster` (bash) or
+  `where agentmaster` (cmd) shows which file the name finds; `--instance release|dev` picks the profile.
+- **A Debug build of the CLI once failed on every verb** (2026-10-06 to 2026-10-09, locally linked: `0xC0000409` in `exit()`, after the
+  output). Control Flow Guard refused the call that destroys a `std::codecvt` facet, which exists as soon as a file is read
+  through `std::ifstream`: the facet's vtable pointed at an incremental-link thunk missing from the image's guard table
+  (`/INCREMENTAL /guard:cf`; the Release link has neither). Found with `procdump -e -ma -x <dir> <exe> windows` and the debug-dumps
+  skill. The build server's Debug builds answered every verb (2026-11-27, dev 0.0.1.45); whether their link avoids the
+  fault was not established. After a dev install that was linked here: `agentmasterdev windows > /dev/null; echo $?`.
+- **No test covers `agentcli.cpp` itself**, only the rules it uses (`CliDispatch.h`, `CliRules.h`, `CliShowTurns.h`) and the engine
+  units it links. Argument reading, `DeriveState`, `ReadLastMessages` and the JSON builders have none.
+- **The Prompt Queue Runner is visible, not drivable** (§9, P3): no verb queues or sends a prompt, sets a mode or pauses.
+- **`SessionSearch.cpp` and `ProcessInspect.Summary.cpp`** are linked for the engine's sake; no verb searches or summarizes with them.
 
-### Found 2026-10-09 (release 0.6.8.18, dev 0.0.1.4, schema 2)
-
-A study of the whole CLI (design, source, launcher, build files, the skill) with read-only runs
-on both installs. Each item says how it is known: **measured** (run on the live installs), or
-**read** (from the code, and not run, because a run would act on the user's running app).
-
-- **The dev alias fails on every real verb. The cause is the Debug build of the CLI.** (measured)
-  - **What you see:** `agentmasterdev sessions`, `windows`, `tabs`, `external`, `list` and `show`
-    exit with `0xC0000409` (Git Bash prints exit 127). When stdout is a pipe or a file, the
-    output is cut at the last full stdio buffer, or it is empty. `--version` and `--help` work.
-    The same binary fails when it is run by path, with either profile. Both Debug builds on disk
-    fail (2026-10-06 and 2026-10-09). The Release binary reads the same dev profile correctly.
-  - **Where it ends:** after `wmain` returns, inside `exit()`. The C++ library destroys its
-    lazily created locale facets there (`std::_Fac_tidy_reg_t::~_Fac_tidy_reg_t` →
-    `std::_Fac_node::~_Fac_node`: `delete _Facptr->_Decref()`), and one of them is a
-    `std::codecvt<char,char,_Mbstatet>`. That facet exists because `ReadAllUtf8`
-    (`Persistence.cpp`) reads files through `std::ifstream`, so every verb that loads state
-    creates it. `--version` and `--help` return before any file is read.
-  - **Why it ends:** Control Flow Guard refuses the call (`__fastfail` subcode 10,
-    `FAST_FAIL_GUARD_ICALL_CHECK_FAILURE`). The facet and its vtable are intact. In the
-    2026-10-09 build, slot 0 of the vtable holds the incremental-link jump thunk at RVA `0xFED0`,
-    which jumps to the facet's scalar deleting destructor (RVA `0x17D410`). The image's Guard CF
-    function table (658 entries, `dumpbin /loadconfig`) does not list that thunk. It lists a
-    second thunk to the same function (RVA `0x16AD0`, `??_E?$codecvt@DDU_Mbstatet@@…`, the
-    vector deleting destructor), which the vtable does not use. For `codecvt<wchar_t,char>` and
-    `codecvt<unsigned short,char>` the table lists two rows each. The Debug link runs with
-    `/INCREMENTAL /guard:cf`; the Release link has no thunks, and its table lists the function
-    itself.
-  - **Not known:** why the linker lists only one of the two thunks; whether a clean,
-    non-incremental Debug link has the same fault; when it began; and whether another Debug
-    binary that deletes this facet has it. Windows logs no Application Error event for these
-    runs, and the reason was not established. With a real console the whole output probably
-    shows before the process ends, because the CRT does not hold back a console stream (not
-    tested).
-  - **How it was found:** `procdump -e -ma -x <dir> <exe> windows`, then the debug-dumps skill's
-    `dumpexc`, `dumpourscan`, `dumpmem` and `diasym`.
-  - **Until it is fixed:** `agentmaster <verb> --instance dev` (the release CLI on the dev
-    profile). The skill's `am_inspect.py --dev` fails for the same reason (`tabs --json exited
-    3221226505`); run it as `AGENTMASTER_PROFILE=<dev profile> am_inspect.py --cli <a release
-    agentmaster-cli.exe>`.
-  - **2026-11-27 (measured):** dev 0.0.1.45 — the build server's Debug build `w20261113-5`, not a local link — answered
-    `agentmasterdev windows`, `sessions --json` (complete JSON, written to a file) and `show --self --json` with exit 0.
-    Whether its link avoids the fault or the fault was merely not hit was not established; re-check after the next Debug
-    install before relying on it (`agentmasterdev windows > /dev/null; echo $?`).
-- **A release CLI without package identity reads the DEV profile.** (measured; FIXED in code
-  2026-10-23, NOT BUILT: the brand is now defined only for the dev identity, §7 step 4; until a
-  release-identity build with it is installed, the text below holds)
-  `agentmaster-cli.vcxproj` defines `AGENTMASTER_DEV` for every configuration (§7, step 4). So an
-  unpackaged release binary that inherits no `AGENTMASTER_PROFILE` sets that variable to
-  `~/.agentmaster-dev` itself, and the profile resolver reads the variable before a portable
-  copy's `profile.path` and `<exedir>\profile`. Measured with the 0.6.8.18 binary: run by path
-  with the variable removed, it answers from `~/.agentmaster-dev`; in a folder with a `.portable`
-  marker and a `profile.path`, it still answers from `~/.agentmaster-dev`, and it answers from
-  the pointed profile only when the variable is inherited. So in a portable copy, or in a
-  portable install (its folder is on the user PATH, PROFILES.md §2b), `agentmaster-cli.exe` from
-  a shell outside the app reads the wrong profile, and creates `~/.agentmaster-dev` when it is
-  missing. The packaged aliases are not affected. Workaround: `--instance release`, or
-  `--profile <dir>` after the verb.
-- **The CLI creates the profile folder that it resolves.** (measured) `ResolveProfileDir` and
-  `AgentmasterStateDir` create the folder when it is missing. `agentmaster sessions --profile
-  <a folder that does not exist>` exits 0 with an empty list and leaves that folder behind. It
-  is the one thing the CLI writes.
-- **Only a verb or one of seven flags may come first.** (read) The launcher sends a command line
-  to the CLI when its first token is a verb or one of `--json --self --offline --tail --instance
-  --state --dir`. Every other first token goes to the running app, and its Windows Terminal
-  parser treats an unknown word as the command line of a NEW TAB. So `--profile <dir>` first (a
-  new-tab option there), `--window <w>` first (the parser's window target), `--archived` first,
-  a mistyped verb and a verb in capitals (the match is exact) all act on the user's running app
-  and print nothing. Put the verb first, always. Since 2026-10-23 (NOT BUILT) the app exe applies
-  the same rule to a command line that reaches it directly (§2a). Since 2026-10-31 (NOT BUILT)
-  `--archived` first is a CLI-only flag, and help and the version first go to the CLI for a caller
-  that reads text (§2c); `--profile`, `--window`, a typo and capitals still reach the app.
-- **An unpackaged install's `agentmaster` was the app itself.** (measured 2026-10-23; FIXED in code,
-  NOT BUILT) Where an unpackaged install's folder is on PATH, `agentmaster <verb>` ran
-  `Agentmaster.exe <verb>`: a second app on the user's profile, stopped by "profile in use" while
-  the package ran (§2a has the incident and the fix; since 2026-11-23 such a second app exits at
-  the profile's guard without a question, PROFILES.md §2e). Until a build with the fix is in that folder,
-  type `agentmaster-cli <verb>` there, or the CLI's full path; `type -a agentmaster` (bash) or
-  `where agentmaster` (cmd) shows which file the name finds. On the user's PC that folder got v0.8.1,
-  which has the fix, on 2026-10-31 (§2c), and stays first on PATH. A bare `agentmaster <verb>` there
-  runs that copy's UNPACKAGED CLI, which reads the profile of the inherited `AGENTMASTER_PROFILE` (in a
-  dev tab: the dev profile), not the release package's by identity (§7 steps 2-3): pass `--instance
-  release|dev` to choose. Any first token that is not the CLI's (a launch, `--profile`, a typo) starts
-  that copy as a second app, which exits at the profile's guard while the package holds the profile
-  (PROFILES.md §2e; "profile in use — Continue anyway?" in builds before 2026-11-23).
-- **`show` reads only the last 512 KiB for the conversation.** (measured) `conversation`,
-  `lastUserPrompt` and `lastAssistantReply` come from the text blocks inside that window. A long
-  turn made of tool calls leaves none there: the studying session's own `show --self` had 0
-  blocks and no `lastUserPrompt`, with its only prompt 2.75 MB before the end of the transcript.
-  The `autoTesting` rows with origin `Typed` are the prompts that the registry recorded, and
-  they do not depend on the window.
-- **A message typed while claude worked is not in `show`.** (measured, session `f62a102b`)
-  Claude Code stores it as a `queued_command` attachment, which `ParseTranscriptDelta` does not
-  read. It is missing from `conversation` and `lastUserPrompt`, and `activity.userPrompts` does
-  not count it (2, against 3 `Typed` rows).
-- **`managed` is always `true`.** (measured) `show` on a live claude that the profile does not
-  manage prints `managed: true` next to `external: true` and `linkState: "external"`. Read
-  `external` and `linkState`.
-- **Ids match by exact case.** (measured) An id prefix in capitals matches nothing (exit 1). A
-  FULL id in capitals of a live session misses the saved record and takes the live-claude path,
-  so a managed session comes back as the synthesized view: `external: true`, autorunner `Off`,
-  an empty queue.
-- **`host` is relative to the shell that asks.** (measured) `agentmaster-self` means "launched by
-  the Agentmaster that hosts the calling shell" (the shell's own `AM_SESSION`), not "by the
-  install whose profile is queried". From a release tab, `external --instance dev` labels the
-  release sessions `agentmaster-self`. From a shell outside Agentmaster, every stamped claude
-  reads `agentmaster-other`.
-- **Filter values are not checked.** (measured) `--instance <anything but dev>` means release.
-  `--state <unknown>` gives an empty list with exit 0. `--tail 0`, a negative number or a
-  non-number gives every text block in the window.
-- **The whole-fleet verbs grow with the profile.** (measured, 1,592 saved sessions)
-  `sessions --archived --json` took 69 s, `sessions --archived` 28 s and `list --json` 20 s.
-  Every other verb took about 0.4 s, `list` without `--json` included (it prints open sessions
-  only). Each saved session costs a search of every Claude project folder for its transcript
-  (`ResolveClaudeTranscriptPath`) and a 128 KiB tail read. One `sessions --json` call took 38 s
-  instead of 0.5 s and three repeats did not; the cause is unknown. The CLI has no timeout.
-- **Old names in the human view.** `show` heads the queue `FLIGHT PLAN` (measured; the app calls the
-  pane Prompt Queue since 2026-10-09 and called it Auto Testing before, and the JSON key is
-  `autoTesting`) and the tail `CONVERSATION (last N turns)` (read; N counts text blocks). The CLI also
-  prints the mode as `Off` / `Full`, the stored words; the app shows Paused / Auto.
-- **Two comments in the source were wrong.** (read; both FIXED 2026-10-23) The precedence comment
-  above the profile block in `agentcli.cpp` `wmain` put the inherited variable before the package
-  identity; the code under it, and §7, do the reverse for a packaged build. The comment in
-  `agentmaster-cli.vcxproj` said that the release package build turns the dev brand off; no build
-  file did, and since 2026-10-23 the project file itself does (§7 step 4).
-- **No test covers `agentcli.cpp`.** (read) The m5 harness covers the engine units that it
-  links. Its own code (argument parsing, ref resolution, `DeriveState`, the JSON builders) has
-  no test.
-- **The Prompt Queue Runner is visible, not drivable.** The CLI prints each session's mode and
-  queue counts and, in `show`, the limits and every queue row. It has no verb that queues or
-  sends a prompt, sets a mode or pauses (§9, P3), and the app has no command channel that such a
-  verb could use: the app loads `sessions.json` once at its start and writes it again on every
-  change. What the CLI prints is also incomplete:
-  - `autorunnerDetail.autoSendsThisRun` is always 0. (read, and 0 on all 23 open sessions)
-    `Persistence.cpp` neither writes nor reads the counter, and the CLI reads the saved file.
-  - `queueCounts` has no failed or skipped count. (measured) The release profile held 49
-    `Failed` rows; only `show` lists them, one session at a time.
-  - It prints no scheduler state (read): Pause all and the interrupt hold (both in memory only),
-    and why a prompt waits (`[advance-skip]` in `autorunner.log`). (Whether the scheduler runs in
-    an install is no longer a question: since 2026-10-09 it runs in every build. Before, that
-    depended on the dev-or-debug gate, `debugMode` in `settings.json`.)
-  - Saved and not printed (read): a row's `guardPattern`, `delayMs`, `dependsOn` and `attempts`,
-    the session's `lastMessageWasQuestion`, and `templates.json`.
-- **Engine code that the CLI links and no verb uses.** (read) `SessionSearch.cpp` (the Sessions
-  browser's search) and `ProcessInspect.Summary.cpp` (the session summary analyzer) are compiled
-  into `agentmaster-cli.exe`, but no verb runs them: the `search` verb (2026-10-15) asks the session
-  database instead, and there is no summary in `show`. The turns
-  renderer (`TranscriptTurns.cpp`, the app's Copy ▸ Transcript) was not in the project, so the
-  CLI could not print a conversation. Since 2026-11-27 (NOT BUILT) the project compiles it, for `show --last [N]` /
-  `--turn K` (§5a); a large N prints every turn (without the chain block and the session headings).
-- **A turn that a shutdown cut off does not read Error.** (read) Since 2026-10-09 the app shows
-  `Error` for a session whose last turn never finished and that no process can be running
-  (HOOKS.md "Cut-off turns"). The CLI's `DeriveState` has no such rule. While the tab is dormant
-  (no claude runs) the session reads `Archived`. Once the tab is opened and the resumed claude's
-  heartbeat reads `idle`, it reads `Idle` — or `NeedsApproval`, when its tail is a question that
-  nobody can answer any more. The app's verdict needs two facts the CLI does not have: whether the
-  tab is dormant, and what the record said when it was last restored. The saved `state` in
-  `sessions.json` does read `Error` once the app has set it.
+**Fixed 2026-12-25** (written after a QA of the build `x20261225-2` on a clean Windows desktop and on the user's fleet; not compiled
+and no test run yet, so this is what the code says, not what was measured): quoted and capitalised verbs, `--profile` /
+`--window` first and typos opened windows (§2d) · "Waiting for you", errors and background work read Idle, a dead question
+Needs approval (§6) · `model` was blank, `managed` always true · a dormant tab read `archived` · an exact title shared with closed
+sessions, or an id in capitals, was not found (§5) · `lastUserPrompt` was missing in 42 of 49 open sessions, and
+`filesTouched` listed the oldest files (§5 *The `show` payload*) · closed windows stood unmarked among the open ones, and
+`tabs --window` filtered only with `--json` · unknown filter values answered an empty list with exit code 0, `--profile <typo>`
+created the folder (§5) · `queueCounts` left out failed prompts · `--wait` answered 0 for a turn that had failed (§5a) · `--self`
+inside a nested `claude -p` answered the session around it (§5) · PowerShell garbled Hebrew titles in `--json` (§5) · in an
+unpackaged install PowerShell captured nothing (§2a) · the whole-fleet verbs searched every project folder once per session
+(`sessions --archived --json`: 23 s for 2,574 sessions): they now list the transcripts once.

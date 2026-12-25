@@ -27,6 +27,7 @@
 #include "../CmdPathLimit.h" // the PATH-length guard behind the Ctrl+G fix - pure rule + Win32 probe (TestCmdPathLimit)
 #include "../StartupGuard.h" // the startup-deadlock fix - known-folder pre-warm + startup-hang watchdog (TestStartupGuard)
 #include "../CliDispatch.h" // the CLI-call rule shared by the launcher shim and the app exe (TestCliDispatch, CLI.md §2a)
+#include "../CliRules.h" // the rules of the CLI's answers: flag values, session references, the shown state, ASCII --json (TestCliRules, CLI.md §5)
 
 #include <sddl.h> // ConvertStringSecurityDescriptorToSecurityDescriptorW - TestPortableInstall's real unwritable folder
 #include <fstream> // TestHookInvocation reads the materialized settings file back
@@ -7727,6 +7728,35 @@ void TestHookInvocation()
     }
 }
 
+namespace
+{
+    // What Windows Terminal's command-line parser declares through one kind of call: the string literal passed first to each
+    // `add_subcommand(` / `add_option(` / `add_flag(` (and its _function and template forms) in its source.
+    //   source  — the source file's text.
+    //   call    — the call's name; a longer name that starts with it counts too (add_flag_function).
+    //   returns — the literals in file order (`new-tab`, `-w,--window`, `direction`).
+    std::vector<std::string> DeclaredByParser(std::string_view source, std::string_view call)
+    {
+        std::vector<std::string> out;
+        for (size_t at = source.find(call); at != std::string_view::npos; at = source.find(call, at + call.size()))
+        {
+            const size_t paren = source.find('(', at);
+            const size_t quote = paren == std::string_view::npos ? paren : source.find_first_not_of(" \t\r\n", paren + 1);
+            if (quote == std::string_view::npos || source[quote] != '"')
+            {
+                continue; // no literal first: a mention, not a declaration
+            }
+            const size_t end = source.find('"', quote + 1);
+            if (end == std::string_view::npos)
+            {
+                break;
+            }
+            out.emplace_back(source.substr(quote + 1, end - quote - 1));
+        }
+        return out;
+    }
+}
+
 // Agentmaster (CLI.md §2a — the "profile in use" dialogs of 2026-10-23): `agentmaster show <id>` typed where the name
 // finds an UNPACKAGED install's Agentmaster.exe (that day the all-users copy in Program Files, first on the machine PATH)
 // started a second app on the user's profile instead of the CLI. CliDispatch.h is now the ONE rule the console launcher
@@ -7734,7 +7764,9 @@ void TestHookInvocation()
 // GUI-subsystem exe starting the CLI from bash, Python, cmd.exe and PowerShell) was checked end to end outside the suite.
 // Since 2026-10-31 (the same dialog from `agentmaster --help` through the kept all-users copy) help and the version are
 // the CLI's when the caller reads text (IsCliCallFor), and `--archived` is a CLI-only flag; tools/cli-dispatch-probe runs
-// both through the real shim and a GUI stand-in.
+// both through the real shim and a GUI stand-in. Since 2026-12-25 (54 windows a plugin opened by quoting its arguments) the
+// first argument is read as the C runtime reads it, a verb counts in any case, --profile / --window are looked past, and what
+// neither program knows is the CLI's for a caller that reads text.
 void TestCliDispatch()
 {
     std::wprintf(L"CLI dispatch (the CLI-call rule shared by the launcher shim and the app exe):\n");
@@ -7749,8 +7781,8 @@ void TestCliDispatch()
     {
         CHECK(IsCliOnlyFlag(flag) && IsCliInvocation(flag), "flags: every CLI-only flag alone is a CLI call");
     }
-    CHECK(!IsCliVerb(L"Show") && !IsCliVerb(L"SHOW") && !IsCliVerb(L"shows") && !IsCliVerb(L"sho") && !IsCliVerb(L""),
-          "verbs: an exact match only (capitals, a longer or shorter word, empty)");
+    CHECK(IsCliVerb(L"Show") && IsCliVerb(L"SESSIONS") && !IsCliVerb(L"shows") && !IsCliVerb(L"sho") && !IsCliVerb(L""),
+          "verbs: any case, the whole word only (no longer or shorter word, not empty)");
     CHECK(!IsCliOnlyFlag(L"--profile") && !IsCliOnlyFlag(L"--window") && !IsCliOnlyFlag(L"--version") && !IsCliOnlyFlag(L"--help") &&
               !IsCliOnlyFlag(L"-w"),
           "flags: --profile and --window (the app's too), help, the version and the app's own flags are no CLI-only flags");
@@ -7771,9 +7803,33 @@ void TestCliDispatch()
     CHECK(CommandlineTail(LR"("C:\x\Agentmaster.exe" show "My title" --json)") == LR"(show "My title" --json)",
           "tail: the quoting after argv[0] is passed on as typed");
 
-    // --- FirstToken ---
-    CHECK(FirstToken(L"show x") == L"show" && FirstToken(L"show\tx") == L"show" && FirstToken(L"show") == L"show" && FirstToken(L"").empty(),
-          "first token: ends at a space or a tab; the whole tail when alone; empty for empty");
+    // --- ReadArgument: one argument as the C runtime gives it to the CLI's wmain ---
+    {
+        // Every argument of a tail, one after the other.
+        const auto split = [](std::wstring_view tail) {
+            std::vector<std::wstring> out;
+            for (Argument argument = ReadArgument(tail, 0); argument.present; argument = ReadArgument(tail, argument.next))
+            {
+                out.emplace_back(argument.View());
+            }
+            return out;
+        };
+        using Words = std::vector<std::wstring>;
+        CHECK(split(L"show x") == Words({ L"show", L"x" }) && split(L"  show\tx  ") == Words({ L"show", L"x" }) && split(L"").empty() && split(L"   ").empty(),
+              "argument: blanks and tabs separate; none in an empty line");
+        CHECK(split(LR"("show" "--self" "--json")") == Words({ L"show", L"--self", L"--json" }) && split(LR"(s"how" x)") == Words({ L"show", L"x" }),
+              "argument: quotes are dropped, around a word and inside one (the 54 windows' command line)");
+        CHECK(split(LR"("a b"c d)") == Words({ L"a bc", L"d" }) && split(LR"("" x)") == Words({ L"", L"x" }) && split(LR"("un closed)") == Words({ L"un closed" }),
+              "argument: a blank inside quotes stays; empty quotes are an argument; quotes left open run to the end");
+        CHECK(split(LR"("a""b" c)") == Words({ LR"(a"b)", L"c" }) && split(LR"(a\"b c)") == Words({ LR"(a"b)", L"c" }),
+              "argument: a doubled quote inside quotes and an escaped one are a quote character");
+        CHECK(split(LR"(C:\a\ x)") == Words({ LR"(C:\a\)", L"x" }) && split(LR"("C:\a b\\" x)") == Words({ LR"(C:\a b\)", L"x" }) &&
+                  split(LR"("C:\a b\" x)") == Words({ LR"(C:\a b" x)" }),
+              "argument: backslashes are themselves, but halve before a quote (a folder in quotes that ends in one swallows the rest)");
+        const Argument longOne = ReadArgument(std::wstring(200, L'a') + L" x", 0);
+        CHECK(longOne.present && !longOne.whole && longOne.View().size() == Argument::kCapacity - 1 && ReadArgument(std::wstring(200, L'a') + L" x", longOne.next).View() == L"x",
+              "argument: a long one is cut and marked, and the next one is still found");
+    }
 
     // --- IsCliInvocation: what goes to the CLI and what stays the app's ---
     CHECK(IsCliInvocation(CommandlineTail(LR"("C:\Program Files\Agentmaster\Agentmaster.exe" show a77419cf)")),
@@ -7787,8 +7843,12 @@ void TestCliDispatch()
     CHECK(!IsCliInvocation(L"--register-user") && !IsCliInvocation(L"--uninstall-portable") && !IsCliInvocation(LR"(nt -d C:\)") &&
               !IsCliInvocation(L"-d . pwsh"),
           "route: the install flags and Windows Terminal's own command lines stay the app's");
-    CHECK(!IsCliInvocation(L"Show x") && !IsCliInvocation(L"\"show\" x") && !IsCliInvocation(LR"(--profile C:\p show x)") && !IsCliInvocation(L"--version"),
-          "route: a capitalised or quoted verb, a leading --profile and --version are no CLI call for every caller (CLI.md section 11)");
+    CHECK(IsCliInvocation(L"Show x") && IsCliInvocation(L"\"show\" x") && IsCliInvocation(LR"("show" "--self" "--json")") && IsCliInvocation(LR"(s"how" x)"),
+          "route: a verb in capitals or in quotes is the CLI's whoever asks (2026-12-25)");
+    CHECK(IsCliInvocation(LR"(--profile C:\p show x)") && IsCliInvocation(LR"(--profile "C:\a b" --window w sessions)") && IsCliInvocation(LR"("--json" "sessions")") &&
+              !IsCliInvocation(L"--profile Ubuntu") && !IsCliInvocation(L"--profile Ubuntu pwsh") && !IsCliInvocation(L"--window 0 nt") && !IsCliInvocation(L"--window"),
+          "route: --profile and --window are looked past to the word that decides; without a CLI verb or flag after them they stay the app's");
+    CHECK(!IsCliInvocation(L"--version") && !IsCliInvocation(L"help") && !IsCliInvocation(L"shwo x"), "route: the version, help and a mistyped verb depend on the caller");
 
     // --- help and the version (2026-10-31): the CLI's for a caller that reads text, the app's message box otherwise ---
     for (const auto token : kHelpOrVersionTokens)
@@ -7801,13 +7861,88 @@ void TestCliDispatch()
           "help/version: exact matches only (-H and -V are Windows Terminal's split-pane flags)");
     CHECK(IsCliCallFor(L"--help sessions", true) && IsCliCallFor(L"-v\tx", true) && IsCliCallFor(L"/? x", true),
           "help/version: the FIRST token decides, whatever follows it");
-    CHECK(!IsCliCallFor(L"nt --help", true) && !IsCliCallFor(L"-w 0 -v", true) && !IsCliCallFor(L"\"--help\"", true),
-          "help/version: a later or a quoted one stays the app's (`nt --help` asks the app for a new tab's help by name)");
+    CHECK(!IsCliCallFor(L"nt --help", true) && !IsCliCallFor(L"-w 0 -v", true) && IsCliCallFor(L"\"--help\"", true) && !IsCliCallFor(L"\"--help\"", false),
+          "help/version: a later one stays the app's (`nt --help` asks the app for a new tab's help by name); a quoted one is the same word");
+    for (const auto word : kHelpOrVersionWords)
+    {
+        CHECK(IsCliCallFor(word, true) && !IsCliCallFor(word, false), "help/version: the plain words are the CLI's too when the caller reads text");
+    }
     CHECK(IsCliCallFor(L"show x", false) && IsCliCallFor(L"--archived", false) && IsCliCallFor(L"sessions --help", false),
           "route: a verb or a CLI-only flag is the CLI's whoever asks, the Run box included");
-    CHECK(!IsCliCallFor(L"", true) && !IsCliCallFor(L"-w new -s 0", true) && !IsCliCallFor(L"-Embedding", true) &&
-              !IsCliCallFor(L"--register-user", true) && !IsCliCallFor(L"Show x", true) && !IsCliCallFor(LR"(--profile C:\p show x)", true),
-          "route: the app's command lines, a capitalised verb and a leading --profile stay the app's whoever asks");
+    CHECK(!IsCliCallFor(L"", true) && !IsCliCallFor(L"-w new -s 0", true) && !IsCliCallFor(L"-w0 nt", true) && !IsCliCallFor(L"-d.", true) &&
+              !IsCliCallFor(L"-Embedding", true) && !IsCliCallFor(L"--register-user", true) && !IsCliCallFor(L"--from-toast", true) && !IsCliCallFor(L"--title=x", true) &&
+              !IsCliCallFor(L"--Debug", true) && !IsCliCallFor(L"-- show", true) && !IsCliCallFor(L"-", true) && !IsCliCallFor(L"\"\"", true),
+          "route: the app's command lines stay the app's whoever asks");
+    CHECK(!IsCliCallFor(LR"(C:\x.exe)", true) && !IsCliCallFor(LR"("C:\a b\x.exe" y)", true) && !IsCliCallFor(L"foo.exe", true) && !IsCliCallFor(L"nt;sp", true) &&
+              !IsCliCallFor(L".", true) && !IsCliCallFor(L"cmd /k dir", true) && !IsCliCallFor(std::wstring(80, L'a'), true),
+          "route: a path, a file name, joined commands and a program Windows finds stay the app's: it opens a tab with them");
+    CHECK(IsCliCallFor(L"agentmaster-no-such-verb x", true) && !IsCliCallFor(L"agentmaster-no-such-verb x", false) && IsCliCallFor(L"--jsn sessions", true) &&
+              !IsCliCallFor(L"--jsn sessions", false) && IsCliCallFor(L"\"sessions --json\"", true) && !IsCliCallFor(L"\"sessions --json\"", false),
+          "route: a word, a flag and a quoted line that neither program knows are answered by the CLI where text is read, and stay the app's elsewhere");
+
+    // --- the app's lists hold what its parser declares: a subcommand or a flag added there and missing here would be answered
+    //     "unknown verb" in a terminal ---
+    {
+        wchar_t self[MAX_PATH * 2]{};
+        ::GetModuleFileNameW(nullptr, self, ARRAYSIZE(self));
+        std::error_code ec;
+        std::filesystem::path root = std::filesystem::path{ self }.parent_path();
+        const auto parserIn = [](const std::filesystem::path& folder) { return folder / L"src" / L"cascadia" / L"TerminalApp" / L"AppCommandlineArgs.cpp"; };
+        while (!root.empty() && !std::filesystem::exists(parserIn(root), ec) && root.has_parent_path() && root.parent_path() != root)
+        {
+            root = root.parent_path();
+        }
+        if (root.empty() || !std::filesystem::exists(parserIn(root), ec))
+        {
+            std::wprintf(L"  (parser scan skipped: this harness was not built inside a repository checkout)\n");
+        }
+        else
+        {
+            std::ifstream in{ parserIn(root), std::ios::binary };
+            const std::string source{ std::istreambuf_iterator<char>{ in }, std::istreambuf_iterator<char>{} };
+            const auto subcommands = DeclaredByParser(source, "add_subcommand");
+            size_t missing = 0;
+            for (const auto& name : subcommands)
+            {
+                if (!IsAppSubcommand(std::wstring(name.begin(), name.end())))
+                {
+                    ++missing;
+                    std::wprintf(L"  subcommand missing in CliDispatch.h kAppSubcommands: %S\n", name.c_str());
+                }
+            }
+            CHECK(subcommands.size() == std::size(kAppSubcommands) && missing == 0, "lists: kAppSubcommands is what AppCommandlineArgs.cpp declares, no more and no less");
+
+            size_t flags = 0;
+            missing = 0;
+            for (const char* call : { "add_option", "add_flag" })
+            {
+                for (const auto& spec : DeclaredByParser(source, call)) // "-w,--window", "--a,!--b", or a positional's plain name
+                {
+                    for (size_t start = 0; start <= spec.size();)
+                    {
+                        const size_t comma = (std::min)(spec.find(',', start), spec.size());
+                        std::string name = spec.substr(start, comma - start);
+                        start = comma + 1;
+                        if (!name.empty() && name.front() == '!')
+                        {
+                            name.erase(0, 1); // CLI11's mark for the flag that switches the option off
+                        }
+                        if (name.empty() || name.front() != '-')
+                        {
+                            continue;
+                        }
+                        ++flags;
+                        if (!AppKnowsFlag(std::wstring(name.begin(), name.end())))
+                        {
+                            ++missing;
+                            std::wprintf(L"  flag missing in CliDispatch.h kAppLongFlags / kAppShortFlags: %S\n", name.c_str());
+                        }
+                    }
+                }
+            }
+            CHECK(flags > 30 && missing == 0, "lists: every flag AppCommandlineArgs.cpp declares is known as the app's");
+        }
+    }
 
     // --- the CLI's path and command line ---
     CHECK(CliExePathBeside(LR"(C:\Program Files\Agentmaster\Agentmaster.exe)") == LR"(C:\Program Files\Agentmaster\agentmaster-cli.exe)",
@@ -7836,9 +7971,107 @@ void TestCliDispatch()
     }
 
     // --- TryRunCliCall on a command line that is not a CLI call answers "start the app" and launches nothing ---
-    if (!IsCliInvocation(CommandlineTail(::GetCommandLineW())))
+    if (ClassifyTail(CommandlineTail(::GetCommandLineW())) == Route::App)
     {
-        CHECK(!TryRunCliCall().has_value(), "try: this harness's own command line (no CLI verb) is not answered");
+        CHECK(!TryRunCliCall().has_value(), "try: this harness's own command line (nothing of the CLI's) is not answered");
+    }
+}
+
+// CliRules.h — what agentmaster-cli's flags and references mean and which state it shows (CLI.md §5-§7), each wrong before
+// 2026-12-25 in a way the user's fleet showed: a filter nobody knew answered an empty list, a tab's exact title was
+// "ambiguous", every session waiting for the user read "Idle", PowerShell read Hebrew titles as garbage.
+void TestCliRules()
+{
+    std::wprintf(L"CLI rules (flag values, session references, the shown state, ASCII --json):\n");
+    using namespace ::Agentmaster::CliRules;
+
+    // --- --state: every name the app's board, its menus and the CLI's own output use ---
+    CHECK(ParseState(L"Running") == L"Running" && ParseState(L"WaitingForInput") == L"WaitingForInput" && ParseState(L"NeedsApproval") == L"NeedsApproval" &&
+              ParseState(L"Idle") == L"Idle" && ParseState(L"Error") == L"Error" && ParseState(L"Done") == L"Done" && ParseState(L"Archived") == L"Archived",
+          "state: the CLI's own printed names");
+    CHECK(ParseState(L"waiting") == L"WaitingForInput" && ParseState(L"Waiting for you") == L"WaitingForInput" && ParseState(L"waiting-for-you") == L"WaitingForInput" &&
+              ParseState(L"needs approval") == L"NeedsApproval" && ParseState(L"NEEDS_APPROVAL") == L"NeedsApproval" && ParseState(L"closed") == L"Archived",
+          "state: the board's words, in any case and with any separator");
+    CHECK(!ParseState(L"") && !ParseState(L"wait") && !ParseState(L"runing") && !ParseState(L"--json") && !ParseState(L"\u05d1"), "state: anything else is refused, never read as no filter");
+    for (const auto state : { Agentmaster::SessionState::Idle, Agentmaster::SessionState::Running, Agentmaster::SessionState::WaitingForInput,
+                              Agentmaster::SessionState::NeedsApproval, Agentmaster::SessionState::Error, Agentmaster::SessionState::Done })
+    {
+        CHECK(ParseState(Agentmaster::ToString(state)) == std::wstring{ Agentmaster::ToString(state) }, "state: each of the app's states can be asked for by its name");
+    }
+
+    // --- --instance ---
+    CHECK(ParseInstanceIsDev(L"dev") == true && ParseInstanceIsDev(L"DEV") == true && ParseInstanceIsDev(L"release") == false && ParseInstanceIsDev(L"production") == false,
+          "instance: dev and release (production)");
+    CHECK(!ParseInstanceIsDev(L"") && !ParseInstanceIsDev(L"dve") && !ParseInstanceIsDev(L"debug"), "instance: a typo of dev is refused, not read as release");
+
+    // --- a reference as people paste it ---
+    CHECK(CleanReference(L"  cli ") == L"cli" && CleanReference(L"\"cli\"") == L"cli" && CleanReference(L"'my cli'") == L"my cli" && CleanReference(L"\"{ab}\"") == L"ab" &&
+              CleanReference(L"\x201C" L"cli\x201D") == L"cli",
+          "reference: blanks, quotes, braces and curly quotes around it go, nested pairs too");
+    CHECK(CleanReference(L"Fix the side pan\x2026") == L"Fix the side pan" && CleanReference(L"Fix the side pan...") == L"Fix the side pan" && CleanReference(L"...") == L"...",
+          "reference: the end of a title the table cut goes");
+    CHECK(CleanReference(LR"(C:\Users\x\.claude\projects\K--a\d158e82f-1cd2-496e-8d95-1424e07a2d14.jsonl)") == L"d158e82f-1cd2-496e-8d95-1424e07a2d14" &&
+              CleanReference(L"d158e82f-1cd2-496e-8d95-1424e07a2d14.JSONL") == L"d158e82f-1cd2-496e-8d95-1424e07a2d14",
+          "reference: a transcript's path or file name is its session's id");
+    CHECK(CleanReference(L"").empty() && CleanReference(L"  \"\" ").empty() && CleanReference(L"don't") == L"don't" && CleanReference(L"a\"") == L"a\"",
+          "reference: nothing stays nothing; a lone quote is part of the title");
+    CHECK(NormalizeTitle(L" two\r\nlines\tand  a\rcr ") == L"two lines and a cr" && NormalizeTitle(L"").empty() && NormalizeTitle(L"\r").empty(),
+          "reference: titles are compared on one line, as the tables print them");
+    CHECK(LooksLikeSessionId(L"d158e8") && LooksLikeSessionId(L"D158E82F-1cd2") && LooksLikeSessionId(L"d158e82f-1cd2-496e-8d95-1424e07a2d14") && !LooksLikeSessionId(L"d158e") &&
+              !LooksLikeSessionId(L"kvnode") && !LooksLikeSessionId(L"-d158e8") && !LooksLikeSessionId(L"d158e82f-1cd2-496e-8d95-1424e07a2d14a") && !LooksLikeSessionId(L""),
+          "reference: only six or more hex digits and dashes are looked for on disk");
+
+    // --- which of several sessions is meant ---
+    {
+        const auto hit = [](size_t index, Openness openness, int64_t at = 0) { return RefHit{ index, openness, at }; };
+        CHECK(!ChooseHit({}).index && ChooseHit({ hit(7, Openness::Closed) }).index == 7u && !ChooseHit({ hit(7, Openness::Closed) }).byOpenness, "choice: none is none, one is it");
+        const auto onlyOpen = ChooseHit({ hit(1, Openness::Closed, 9), hit(2, Openness::Running, 1), hit(3, Openness::Closed, 8) });
+        CHECK(onlyOpen.index == 2u && onlyOpen.byOpenness, "choice: among closed namesakes the running one is meant, and the caller says so");
+        const auto running = ChooseHit({ hit(1, Openness::Dormant), hit(2, Openness::Running), hit(3, Openness::Dormant) });
+        const auto dormant = ChooseHit({ hit(1, Openness::Closed), hit(2, Openness::Dormant) });
+        CHECK(running.index == 2u && running.byOpenness && dormant.index == 2u && dormant.byOpenness, "choice: running before a tab that has not started, that before a closed one");
+        CHECK(!ChooseHit({ hit(1, Openness::Running), hit(2, Openness::Running), hit(3, Openness::Closed) }).index &&
+                  !ChooseHit({ hit(1, Openness::Closed, 5), hit(2, Openness::Closed, 6) }).index,
+              "choice: two equally open ones stay ambiguous, two closed ones too, however recent one is");
+        std::vector<RefHit> hits{ hit(1, Openness::Closed, 100), hit(2, Openness::Running, 5), hit(3, Openness::Running, 50), hit(4, Openness::Dormant, 900), hit(5, Openness::Closed, 100) };
+        SortHits(hits);
+        CHECK(hits[0].index == 3 && hits[1].index == 2 && hits[2].index == 4 && hits[3].index == 1 && hits[4].index == 5,
+              "choice: an ambiguous list shows the most open first, then the latest, then the saved order");
+    }
+
+    // --- the state a session is shown in ---
+    {
+        const auto shown = [](bool inApp, bool runs, std::wstring_view app, std::wstring_view derived, bool deadQuestion = false) {
+            StateFacts facts;
+            facts.inRunningApp = inApp;
+            facts.claudeRuns = runs;
+            facts.questionIsDead = deadQuestion;
+            facts.appState = app;
+            facts.derivedState = derived;
+            return std::wstring{ ShownState(facts) };
+        };
+        CHECK(shown(true, true, L"WaitingForInput", L"Idle") == L"WaitingForInput" && shown(true, true, L"Error", L"Idle") == L"Error" &&
+                  shown(true, true, L"Running", L"Idle") == L"Running",
+              "shown: the app knows what the heartbeat's \"idle\" does not say");
+        CHECK(shown(true, false, L"WaitingForInput", L"Archived") == L"WaitingForInput", "shown: a tab whose claude has not started keeps the app's state, as on the board");
+        CHECK(shown(false, true, L"WaitingForInput", L"Running") == L"Running" && shown(false, false, L"WaitingForInput", L"Archived") == L"Archived" &&
+                  shown(false, false, L"Running", L"Archived") == L"Archived",
+              "shown: without a running app that has its tab, the saved state is old: what runs decides");
+        CHECK(shown(true, true, L"", L"Idle") == L"Idle", "shown: a session the profile has no record of reads as derived");
+        CHECK(shown(true, true, L"NeedsApproval", L"Idle", true) == L"Idle" && shown(true, true, L"WaitingForInput", L"Idle", true) == L"WaitingForInput",
+              "shown: a question asked by a claude that is gone is no approval to give; every other state of the app's stands");
+    }
+
+    // --- --json in ASCII ---
+    CHECK(JsonAscii(LR"({"title":"cli","n":1})") == LR"({"title":"cli","n":1})" && JsonAscii(L"").empty(), "ascii: plain text is unchanged");
+    CHECK(JsonAscii(L"\x05D0\x2026") == L"\\u05d0\\u2026" && JsonAscii(L"\xD83D\xDE80!") == L"\\ud83d\\ude80!" && JsonAscii(L"\x7F") == L"\\u007f",
+          "ascii: every other character is its escape, a pair stays a pair");
+    CHECK(JsonAscii(L"a\xD83D") == L"a\\ufffd" && JsonAscii(L"\xDE80" L"b") == L"\\ufffdb" && JsonAscii(L"\xD83D\xD83D\xDE80") == L"\\ufffd\\ud83d\\ude80",
+          "ascii: half a pair (a title cut in the middle of an emoji) is the replacement character, never a lone surrogate");
+    {
+        const std::wstring text = L"\x05D0 \xD83D\xDE80 \"q\" \\ tab\tend";
+        const auto back = Agentmaster::json::Parse(JsonAscii(Agentmaster::json::Dump(Agentmaster::json::Value::MkStr(text))));
+        CHECK(back && back->AsStr() == text, "ascii: a JSON reader gets the same text back");
     }
 }
 

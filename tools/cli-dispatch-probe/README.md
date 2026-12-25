@@ -14,6 +14,11 @@ Since 2026-10-31 ([`CLI.md` §2c](../../doc/agentmaster/CLI.md)) it also checks 
 stand-in AND through the REAL launcher shim (`src\cascadia\wt\shim.cpp`), and to the app only from a
 caller with no console and no handles (the Run box).
 
+Since 2026-12-25 ([`CLI.md` §2d](../../doc/agentmaster/CLI.md)) it also checks, through both, a verb in quotes and in
+capitals, one after `--profile`, and a word that neither program knows. Until then each of these opened a window with a tab
+that tried to run it. **These cases have not been run yet** (cases 9a-9h of `run.sh`; the two measurements below are of the rule
+before, so their `Show x` started the app).
+
 ## Files
 
 | File | What it is |

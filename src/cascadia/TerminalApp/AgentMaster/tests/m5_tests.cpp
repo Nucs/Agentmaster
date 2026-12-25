@@ -128,6 +128,7 @@ int wmain(int argc, wchar_t** argv)
     TestPortableInstall();
     TestInstallKeepsPackageDataAndMap(); // PROFILES.md 2d: package removal keeps its files; the profile map fails closed (tests_spawn_sched.cpp)
     TestCliDispatch(); // CLI.md §2a — `agentmaster <verb>` answered by the CLI whichever exe the name finds (tests_spawn_sched.cpp)
+    TestCliRules(); // CLI.md §5-§7 — what its flags and references mean, which state it shows, --json in ASCII (tests_spawn_sched.cpp)
     TestDialogEcho(); // CLI.md §2b — every dialog we open is written to the caller's console (tests_spawn_sched.cpp)
     TestDialogEchoCoverage(); // CLI.md §2b — no direct dialog call left in src\cascadia (tests_spawn_sched.cpp)
     TestReopenWindowsAtStart(); // PERSISTENCE.md §18 — the reopen question's Remember my choice + the Behavior setting, without a dialog (tests_reopen.cpp)

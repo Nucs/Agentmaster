@@ -53,13 +53,34 @@ has "$(cat "$OUT/out-file.txt" 2>/dev/null)" "stdout=file"; check $? "bash: a re
 "$GUI" -w new; rc=$?
 has "$(cat "$OUT/app-would-start.txt" 2>/dev/null)" "-w new"; check $(( $? || rc != 7 )) "not a CLI call: '-w new' starts the app"
 rm -f "$OUT/app-would-start.txt"
-"$GUI" Show x; rc=$?
-[ -f "$OUT/app-would-start.txt" ]; check $(( $? || rc != 7 )) "not a CLI call: a verb in capitals starts the app (exact match)"
+"$GUI" foo.exe x; rc=$?
+[ -f "$OUT/app-would-start.txt" ]; check $(( $? || rc != 7 )) "not a CLI call: a program's file name starts the app (it opens a tab with it)"
 rm -f "$OUT/app-would-start.txt"
 
 # 9: Python's subprocess with captured output waits.
 out=$(python -c "import subprocess, sys; r = subprocess.run([sys.argv[1], 'list', '--json'], capture_output=True, text=True); print(r.returncode, r.stdout.strip())" "$GUI_WIN")
 has "$out" "42 FAKECLI cmdline=[agentmaster-cli list --json] stdout=pipe"; check $? "python: subprocess.run captures the output and the exit code"
+
+# 9a-9h: the rule of 2026-12-25 (CLI.md 2d). A raw command line, one string, goes through Python: bash cannot put quotes
+# round an argument that needs none, which is what the plugin did that opened 54 windows.
+raw() { # raw <exe (Windows path)> <the rest of the command line>: prints "<exit code> <stdout>"
+    python -c "import subprocess, sys; r = subprocess.run('\"' + sys.argv[1] + '\" ' + sys.argv[2], capture_output=True, text=True); print(r.returncode, r.stdout.strip())" "$1" "$2"
+}
+for exe in "$GUI_WIN" "$SHIM_WIN"; do
+    what=$([ "$exe" = "$GUI_WIN" ] && echo "app exe" || echo "shim")
+    out=$(raw "$exe" '"show" "--self" "--json"')
+    has "$out" '42 FAKECLI cmdline=[agentmaster-cli "show" "--self" "--json"]'; check $? "$what: a verb in quotes runs the CLI, the line unchanged"
+    out=$(raw "$exe" 'Show x')
+    has "$out" "42 FAKECLI cmdline=[agentmaster-cli Show x]"; check $? "$what: a verb in capitals runs the CLI"
+    out=$(raw "$exe" '--profile "C:\a b" show x')
+    has "$out" '42 FAKECLI cmdline=[agentmaster-cli --profile "C:\a b" show x]'; check $? "$what: --profile first is looked past to the verb"
+    out=$(raw "$exe" 'agentmaster-no-such-verb x')
+    has "$out" "42 FAKECLI cmdline=[agentmaster-cli agentmaster-no-such-verb x]"; check $? "$what: a word nobody knows is the CLI's for a caller that reads text"
+done
+[ ! -f "$OUT/app-would-start.txt" ] && [ ! -f "$OUT/shim/app-would-start.txt" ]; check $? "none of them started the app"
+out=$("$OUT/launcher.exe" none "$GUI_WIN" agentmaster-no-such-verb)
+has "$out" "child exit=7"; check $? "no handles + no console (the Run box): a word nobody knows goes to the app, as before"
+rm -f "$OUT/app-would-start.txt"
 
 # 10: cmd /c waits and passes the exit code on (the CLI writes to cmd's console, here a hidden one).
 case "$OUT_WIN" in

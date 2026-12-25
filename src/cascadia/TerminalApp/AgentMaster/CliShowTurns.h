@@ -4,8 +4,8 @@
 // Agentmaster — the pure rules of `agentmaster show <ref> --last [N] | --turn K [--wait [SECONDS]]` (CLI.md §5, the user's
 // request of 2026-11-27: "I need am cli to be able to return last turn"). The CLI (cli/agentcli.cpp) prints a session's newest
 // turns or one turn by its number through the app's own transcript renderer (TranscriptTurns.h, TurnsSelection), and `--wait`
-// polls the session until a STATUS EVENT ends the wait — the turn ended, the session waits on the user, or no claude runs it —
-// or the time runs out, each with its own exit code.
+// polls the session until a STATUS EVENT ends the wait — the turn ended, the turn died on an error, the session waits on the user,
+// or no claude runs it — or the time runs out, each with its own exit code.
 //
 // What lives here and why: the parts a script relies on (which tokens are a count, which state ends a wait, which exit code
 // each outcome gets, the words the human view heads the turns with) — pure and header-only, so the m5 harness pins them
@@ -23,7 +23,7 @@
 namespace Agentmaster::CliShowTurns
 {
     // ===== exit codes (CLI.md §5) =============================================================================================
-    // 0-2 are every verb's; 3-5 only `show --wait`'s, so a script can tell WHY the wait ended without parsing the output.
+    // 0-2 are every verb's; 3-6 only `show --wait`'s, so a script can tell WHY the wait ended without parsing the output.
 
     // The session (and the asked turn) was printed; with --wait: the awaited turn ended (or, without a turn asked, the session
     // rests: WaitingForInput / Idle).
@@ -39,6 +39,10 @@ namespace Agentmaster::CliShowTurns
     inline constexpr int kExitNeedsYou = 4;
     // --wait: no claude runs the session (closed, a dormant tab, or its claude exited). The turn is printed as far as it got.
     inline constexpr int kExitNoClaude = 5;
+    // --wait: the turn died on an API error (a limit, a failed sign-in, a lost connection), so it did not end by itself and has
+    // no reply. It read as 0 until 2026-12-25, and a script then took the half turn for the answer. Agentmaster may restart
+    // such a turn by itself (HOOKS.md): waiting again is fine.
+    inline constexpr int kExitTurnFailed = 6;
 
     // ===== limits and defaults ================================================================================================
 
@@ -103,6 +107,7 @@ namespace Agentmaster::CliShowTurns
         TurnEnded, // the awaited turn ended, or (no turn asked) the session rests: exit 0
         NeedsYou, // the session waits on the user (NeedsApproval): exit 4
         NoClaude, // no claude runs the session (Archived): exit 5
+        TurnFailed, // the turn died on an API error (Error): exit 6
         TimedOut, // the time ran out first: exit 3
     };
 
@@ -114,7 +119,7 @@ namespace Agentmaster::CliShowTurns
     };
 
     // PURE: does this poll end the wait? The CLI's derived state (agentcli.cpp DeriveState: Running / WaitingForInput /
-    // NeedsApproval / Idle / Archived) and, when a turn was asked (`--turn K`), whether turn K exists and whether a LATER turn
+    // NeedsApproval / Idle / Error / Archived) and, when a turn was asked (`--turn K`), whether turn K exists and whether a LATER turn
     // does (then K is over even while the session runs that later one).
     //   derivedState    — the session's state this poll, as DeriveState spells it.
     //   turnAsked       — `--turn K` was given (`--last` and a bare `show --wait` wait for the session to stop running).
@@ -123,6 +128,8 @@ namespace Agentmaster::CliShowTurns
     // Returns the verdict:
     //   NeedsApproval            -> done, NeedsYou: the session cannot go on without the user, so waiting longer is pointless
     //                               — also when turn K has not started (the prompt that would start it cannot be sent then).
+    //   Error                    -> done, TurnFailed: the turn is over without having ended. Also when turn K has not started: the
+    //                               Prompt Queue Runner stops on an error, so the prompt that would start it stays where it is.
     //   Running                  -> done (TurnEnded) only when turn K exists AND a later turn does; else keep waiting.
     //   WaitingForInput / Idle   -> done (TurnEnded) unless a turn was asked that does not exist yet: a prompt that was just
     //                               queued starts it later (the Prompt Queue Runner waits 40 s at rest before it sends).
@@ -136,6 +143,10 @@ namespace Agentmaster::CliShowTurns
         if (derivedState == L"NeedsApproval")
         {
             return { true, WaitOutcome::NeedsYou };
+        }
+        if (derivedState == L"Error")
+        {
+            return { true, WaitOutcome::TurnFailed };
         }
         if (derivedState == L"Running")
         {
@@ -164,7 +175,7 @@ namespace Agentmaster::CliShowTurns
         return {};
     }
 
-    // PURE: the exit code a wait's outcome gets (kExitOk, kExitNeedsYou, kExitNoClaude, kExitTimedOut). An out-of-range value
+    // PURE: the exit code a wait's outcome gets (kExitOk, kExitNeedsYou, kExitNoClaude, kExitTurnFailed, kExitTimedOut). An out-of-range value
     // reads as TimedOut's code: a caller must never read "ok" from a value it did not set. Never throws.
     inline int ExitCodeFor(WaitOutcome outcome) noexcept
     {
@@ -176,13 +187,15 @@ namespace Agentmaster::CliShowTurns
             return kExitNeedsYou;
         case WaitOutcome::NoClaude:
             return kExitNoClaude;
+        case WaitOutcome::TurnFailed:
+            return kExitTurnFailed;
         case WaitOutcome::TimedOut:
         default:
             return kExitTimedOut;
         }
     }
 
-    // PURE: the outcome's name in `--json` (`wait.outcome`) and in the CLI's stderr line: "turn-ended", "needs-you", "no-claude",
+    // PURE: the outcome's name in `--json` (`wait.outcome`): "turn-ended", "needs-you", "no-claude", "turn-failed",
     // "timed-out" (an out-of-range value reads "timed-out", as ExitCodeFor reads it). Never null, never throws.
     inline const wchar_t* OutcomeName(WaitOutcome outcome) noexcept
     {
@@ -194,6 +207,8 @@ namespace Agentmaster::CliShowTurns
             return L"needs-you";
         case WaitOutcome::NoClaude:
             return L"no-claude";
+        case WaitOutcome::TurnFailed:
+            return L"turn-failed";
         case WaitOutcome::TimedOut:
         default:
             return L"timed-out";

@@ -13,8 +13,9 @@ database tools from the next start; the CLI verbs `search`, `sql`, `sessdb`; a s
 ## Lifecycle model
 
 ```text
- CLI: agentmaster <verb> ─► the alias shim (console) ─► agentmaster-cli.exe ─► reads sessions.json · windows/*.json · PEB facts ·
+ CLI: agentmaster <verb> ─► the alias shim (console) ─► agentmaster-cli.exe ─► reads sessions.db · windows/*.json · PEB facts ·
       transcripts · presence heartbeats ─► text or {schemaVersion: 2, profile, …}; exit 0 ok · 1 not found / ambiguous · 2 usage
+      (show --wait: 3 timed out · 4 needs the user · 5 no claude · 6 the turn failed)
  DB:  Off ─► Shadow (built in the background; [sessdb-diff] beside today's search) ─► On (the page's content phase; the AI search's tools at the next start)
       agentmaster-sessiondb.exe per profile (pipe; idle exit 10 min) ◄─ the app's refresh tick (5 s: changed sessions upserted)
                                                                       ◄─ agentmaster search / sql / sessdb ◄─ an MCP client (`… mcp`)
@@ -28,24 +29,31 @@ database tools from the next start; the CLI verbs `search`, `sql`, `sessdb`; a s
 
 **Phases**
 1. **App up.** *Do:* `agentmaster sessions --json`, `tabs --json`, `windows`, `list`, `show <title> --tail 4`. *Expect:* exit 0;
-   the envelope `{schemaVersion: 2, profile, …}`; every open session with its derived state, folder, pid; `tabs` in strip
-   order per window; `show` with identity, state, the last 4 text blocks, the queue and the runner mode.
+   the envelope `{schemaVersion: 2, profile, …}`; every open session with its `state` (the one its card on the board shows),
+   folder, pid, model; `tabs` in strip order per window, each window `open` or not; `show` with identity, state, the last 4
+   messages, the queue and the runner mode.
 2. **`--self`.** *Do:* from a shell tab inside Agentmaster (`agentmaster show --self`) and from a Claude session's Bash tool
    (`[[mock bash "agentmaster show --self --json"; reply "x"]]`). *Expect:* the calling tab's own session.
 3. **App down.** *Do:* quit; repeat phase 1. *Expect:* the same sessions (from disk), states derived from transcripts and
    heartbeats; exit 0.
-4. **Errors.** *Expect:* an unknown ref → exit 1; an ambiguous ref → exit 1 listing the candidates; a bad flag → exit 2.
+4. **Errors.** *Expect:* an unknown ref → exit 1; an ambiguous ref → exit 1 listing the candidates; a bad flag, a bad value
+   (`sessions --state foo`, `show x --tail abc`), a flag the verb does not read (`tabs --state idle`) and a profile folder that is
+   not there → exit 2 with one line on stderr, and nothing created.
 
 **Edge cases**
-- **E1 `agentmaster --help` as the first token** → forwarded to the GUI (a message box): put a verb first. *Since the
-  2026-10-31 rule (NOT BUILT; CLI.md §2c):* `--help`, `-h`, `-?`, `/?`, `--version` and `-v` first are answered by the CLI
-  for every caller that reads text (Git Bash, Python's subprocess, a redirect, a console without handles): assert the
-  usage (or `agentmaster-cli schema 2`, then the app's version line), exit 0, and no window and no dialog. Only a caller
-  with no console and no handles (the Run box) still gets the app's box — not run on the workstation, it shows on the
-  user's screen. `-H` and `nt --help` stay the app's; `--archived sessions` is a CLI call.
-- **E2 A session whose claude is busy with a background shell** → reads Idle (known gap, CLI.md §11).
-- **E3 "Waiting for you"** → reads Idle in the CLI (known gap).
-- **E4 Hebrew titles** → printed correctly in a UTF-8 console and in `--json`.
+- **E1 `agentmaster --help` as the first token** (CLI.md §2c): `--help`, `-h`, `-?`, `/?`, `--version`, `-v`, `help` and `version`
+  first are answered by the CLI for every caller that reads text (Git Bash, Python's subprocess, a redirect, a console without
+  handles): assert the usage (or `agentmaster-cli schema 2`, then the app's version line), exit 0, and no window and no
+  dialog. Only a caller with no console and no handles (the Run box) still gets the app's box — not run on the
+  workstation, it shows on the user's screen. `-H` and `nt --help` stay the app's; `--archived sessions` is a CLI call.
+- **E2 A session whose claude works on in a background shell** → Running, as on its card; `show --wait` on it ends (its turn has).
+- **E3 "Waiting for you"** → `state` WaitingForInput until the tab is looked at, then Idle; `derivedState` says Idle to both.
+- **E4 Hebrew titles** → printed correctly in a UTF-8 console, and in PowerShell through `--json | ConvertFrom-Json`.
+- **E5 A turn that died on an API error** (`[[mock error 529]]`) → `state` Error with `errorMessage`; `show --wait` exits 6.
+- **E6 A verb in quotes, in capitals, after `--profile`; a typo** (CLI.md §2d; from Python: `CreateProcess` with the raw line
+  `agentmaster.exe "show" "--self" "--json"`) → the CLI's answer, or `unknown verb` with exit 2, and never a window. Count the
+  app's windows before and after: until 2026-12-25 each such call opened one, with exit code 0.
+- **E7 Two sessions with one title, one of them open** → `show <title>` shows the open one, and stderr says so.
 
 ---
 
@@ -58,26 +66,29 @@ database tools from the next start; the CLI verbs `search`, `sql`, `sessdb`; a s
 2. **Cross-target.** `agentmaster sessions --instance dev` → the dev profile.
 3. **An unpackaged install on PATH.** *Do:* a per-user or all-users install whose folder is on PATH beside (or instead of)
    the package; from Git Bash and from Python's subprocess run `agentmaster sessions --json`. *Expect:* the CLI's answer
-   and exit code; the app NEVER starts (no window, no "profile in use" dialog). *Since 4950ece21 (NOT BUILT):* the name
-   finds `Agentmaster.exe`, whose first step hands a CLI verb or a CLI-only flag to the `agentmaster-cli.exe` beside it
-   (CLI.md §2a). *Before it:* a second app started and asked about the profile (seen 2026-10-23 on the workstation) — so
-   this phase is an expected failure on any build older than that commit. An interactive cmd.exe and a plain PowerShell
-   call do not wait for a GUI program: there `agentmaster-cli <verb>` is the documented way (assert that, not the bare
-   name).
+   and exit code; the app NEVER starts (no window, no "profile in use" dialog): the name finds `Agentmaster.exe`, whose first
+   step hands a CLI call to the `agentmaster-cli.exe` beside it (CLI.md §2a, 4950ece21; before it a second app started).
+4. **The same from PowerShell.** *Do:* `$o = agentmaster sessions --json; $LASTEXITCODE`. *Expect:* the JSON in `$o` and 0: the name
+   finds the zip's `agentmaster.com`, a console program (since 2026-12-25). In a copy without that file both are empty, since
+   PowerShell does not wait for a GUI program; there `agentmaster-cli <verb>` works.
 
 **Known defects (expected failures until fixed)**
 - **CLI-K1 The dev alias fails on every real verb** (`0xC0000409` in `exit()`, the Debug build's Control Flow Guard table;
   CLI.md §11, 2026-10-09). Expected: exit 0 with the output.
 - **CLI-K2 An unpackaged release CLI with no inherited `AGENTMASTER_PROFILE` reads the DEV profile** (the project defined
   `AGENTMASTER_DEV` for every configuration; CLI.md §11) — so a per-user install's `agentmaster-cli.exe` run from a plain
-  shell answers from `~/.agentmaster-dev`, and creates it. Expected: the install's own profile. Fixed in code by
-  4950ece21 (the define now only for a non-Release identity; NOT BUILT): the marker comes off with the first release
-  build that holds it. Proved by `e2e/suites/test_cli.py::test_a_plain_shell_reads_the_installs_own_profile`
+  shell answers from `~/.agentmaster-dev`, and creates it. Expected: the install's own profile. Fixed by 4950ece21 (the
+  define only for a non-Release identity). Proved by `e2e/suites/test_cli.py::test_a_plain_shell_reads_the_installs_own_profile`
   (`needs_fix("CLI-K2")`: the guest's install folder, `sessions --json` with no `AGENTMASTER_PROFILE`, the envelope's
   `profile` is `%USERPROFILE%\.agentmaster`, never `.agentmaster-dev`). ⚠ The test needs a RELEASE-identity build:
   a dev-identity build's CLI carries `AGENTMASTER_DEV` by design (the fix keeps it for non-Release identities) and
   reads `.agentmaster-dev`, so the test fails there (the build server's `w20261113-4`, Release configuration with
   the dev identity, 2026-11-13). The test does not skip itself on a dev build yet.
+- **CLI-K3–K6** (the owner's report of 2026-12-25, then a QA on a clean desktop; CLI.md §2d, §11): a verb in quotes, in capitals or
+  after `--profile`, and a typo, opened a window (K3) · the CLI's state was not the app's: Waiting for you, an API error and
+  background work read Idle, and `--wait` answered 0 for a failed turn (K4) · wrong values were read as "no filter", and
+  `--profile <typo>` made the folder (K5) · in an unpackaged install PowerShell captured nothing (K6). Fixed in code
+  2026-12-25; each has a `needs_fix` test in `test_cli.py`, written and never run.
 
 ---
 

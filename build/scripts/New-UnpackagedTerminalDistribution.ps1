@@ -184,6 +184,18 @@ If ($PortableMode) {
 	# portable copy's CURRENT version (Updater.h CurrentInstallVersion -> <exedir>\.am-version) and
 	# the in-place zip update rewrites it. ASCII so the C++ UTF-8 reader takes it verbatim.
 	$version | Out-File (Join-Path $terminalAppPath ".am-version") -Encoding ascii
+	# Agentmaster: ship the console launcher a second time, as agentmaster.com. In a zip there is no execution alias, so the
+	# name `agentmaster` finds Agentmaster.exe, a GUI program: PowerShell and cmd.exe do not wait for one, and
+	# `agentmaster sessions` printed after the prompt or, captured, nothing at all. Both look for a .com before the .exe
+	# (PATHEXT's order), and the launcher runs the CLI or passes the line on to Agentmaster.exe unchanged (wt/shim.cpp,
+	# CLI.md section 2a). bash and CreateProcess callers still find the .exe, which waits for the CLI itself (CliDispatch.h).
+	# Before the manifest, so that updates and uninstalls know the name.
+	$launcher = @("wtd.exe", "wt.exe") | ForEach-Object { Join-Path $terminalAppPath $_ } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+	If ($launcher) {
+		Copy-Item -LiteralPath $launcher -Destination (Join-Path $terminalAppPath "agentmaster.com") -Force
+	} Else {
+		Write-Warning "No console launcher (wtd.exe or wt.exe) in $terminalAppPath, so this zip has no agentmaster.com: 'agentmaster <verb>' prints nothing in PowerShell."
+	}
 	# Agentmaster: ship the MANIFEST - the top-level names this distribution ships. The updaters and
 	# uninstallers (am-update.ps1, Install-Agentmaster.ps1, PortableInstall.h) replace and remove ONLY
 	# these names, so the files a user keeps in the same folder survive an update or an uninstall; its

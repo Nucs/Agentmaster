@@ -23,16 +23,19 @@
 
 // Agentmaster: this launcher shim is the target of the agentmaster[dev].exe execution alias, and it
 // is now DUAL-MODE (doc/agentmaster/CLI.md §2):
-//   * a known CLI verb (show/list/sessions/...) -> exec agentmaster-cli.exe on THIS console, so
-//     `agentmaster show ...` prints to the caller's console and the shell waits for it. That REQUIRES
+//   * a known CLI verb (show/list/sessions/...; quoted or in capitals too) -> exec agentmaster-cli.exe on THIS console,
+//     so `agentmaster show ...` prints to the caller's console and the shell waits for it. That REQUIRES
 //     this launcher to be CONSOLE subsystem (set in wt.vcxproj) — a GUI-subsystem exe cannot own
 //     stdout (the reason `wt.exe` never returned output);
-//   * help or the version first (`--help`, `-h`, `-?`, `/?`, `--version`, `-v`) from a caller that can read text (a
-//     terminal, a script, a pipe) -> agentmaster-cli.exe too, which prints its usage or version: the app could only
-//     answer with a message box (CliDispatch.h IsCliCallFor). From the Run box or a shortcut they still reach the app;
+//   * help or the version first (`--help`, `-h`, `-?`, `/?`, `--version`, `-v`), or a word or a flag neither program knows
+//     (`shwo`), from a caller that can read text (a terminal, a script, a pipe) -> agentmaster-cli.exe too, which prints its
+//     usage, its version or what is wrong: the app could only answer with a message box, or with a tab that tries to run
+//     the mistyped word (CliDispatch.h IsCliCallFor). From the Run box or a shortcut they still reach the app;
 //   * ANY other commandline -> forward to Agentmaster.exe (the GUI binary) EXACTLY as the original shim did (bare
-//     launch, `-w`/`-s` reopen, etc.). Defterm/COM handoff and Start-menu activation never hit the
+//     launch, `-w`/`-s` reopen, a program Windows finds, etc.). Defterm/COM handoff and Start-menu activation never hit the
 //     alias (they target Agentmaster.exe directly), so they are unaffected.
+// The unpackaged zips ship this same launcher twice: as wtd.exe, and as agentmaster.com beside Agentmaster.exe, so that
+// cmd.exe and PowerShell, which look for .COM before .EXE, start a console program they wait for (CLI.md §2a).
 // Being console subsystem, a launch from a real shell attaches to the existing console (no flash);
 // the only no-console caller is our own reopen ShellExecute, where the loader allocates a console —
 // we FreeConsole it before forwarding so a GUI launch never flashes a console window.
@@ -51,8 +54,8 @@ int __cdecl wmain(int /*argc*/, wchar_t** /*argv*/)
     // GUI forward below passes on exactly what the caller typed.
     const std::wstring_view tail = ::Agentmaster::CliDispatch::CommandlineTail(GetCommandLineW());
 
-    // Agentmaster (CliDispatch.h IsCliCallFor; CLI.md §2): whether the caller can read the CLI's text decides where help
-    // and the version (`--help`, `-v`, ...) go; verbs and CLI-only flags go to the CLI either way. The caller can read
+    // Agentmaster (CliDispatch.h IsCliCallFor; CLI.md §2): whether the caller can read the CLI's text decides where help,
+    // the version (`--help`, `-v`, ...) and mistakes go; verbs and CLI-only flags go to the CLI either way. The caller can read
     // text when it shares this console (a terminal, a script running in one) or passed standard handles this shim really
     // inherited (a pipe or a file: `$(...)`, a redirect, pythonw's captured output). Started with neither (the Run box,
     // a shortcut, our reopen ShellExecute), this shim is alone on a console Windows made for it, which closes when it
