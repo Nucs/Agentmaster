@@ -552,9 +552,13 @@ of the Agent Manager's launch row, and the Resume / Fork question of a session t
 It is an in-page card over a dimmed window, never a `ContentDialog`: a text box inside one gets no keys under XAML Islands. It is
 modal all the same: the presses and the wheel end at the dim, the keyboard stays inside (`LosingFocus`; the "Specify a model" prompt
 and a box's own menu may take it), Enter is the first answer and Escape is Cancel, both on the key's release, so neither the CR nor
-the ESC reaches a claude. The question about the source's turn, its answers and their consequences are HOOKS.md *Interrupted turns*;
-its words say when the message goes (*14c*). The dialog reads the source again when it is answered: a turn that began while it was
-open is asked about then, one that ended asks nothing.
+the ESC reaches a claude. ⚠ The keyboard gets inside only once the dialog was laid out: the rows stand in a `ScrollViewer`, whose
+content joins the live tree at its first layout, and a box outside the tree refuses the focus without a word (`Focus` answers false),
+so the terminal behind would go on taking the keys. The open therefore lays the dialog out before it focuses MESSAGE, and a box that
+refuses all the same leaves the keyboard to the default answer (`[fork-dialog]` in hooks.log), never to the terminal. The question
+about the source's turn, its answers and their consequences are HOOKS.md *Interrupted turns*; its words say when the message goes
+(*14c*). The dialog reads the source again when it is answered: a turn that began while it was open is asked about then, one that
+ended asks nothing.
 
 **No `>`.** The menus' Open New Session Here and Fork session lines are plain items ending in "…"; their submenus of models are the
 dialogs' MODEL and PRESET pills. A Codex session's two lines have no "…" and act at once (it takes no title, no model and no
@@ -662,7 +666,8 @@ conversation])` | `none (<why>)` | `cancelled` ·
 `tests/tests_title_suggest.cpp`: `TestTitleSuggest` (every rule above that is pure), `TestTitleSuggestRequests` (the titler on a real
 registry, the ways that end before a model is needed) and `TestSessionOpening`; the question's words with a message and the message's
 wait in `tests_rewind.cpp`, "Launch & send" in `tests_sidepanel.cpp`, a cancelled run in `tests_side_question.cpp`. The e2e suite:
-`suites/test_launch_dialogs.py` (flows/23 TCM-14). **Written 2026-12-25; nothing was compiled or run.**
+`suites/test_launch_dialogs.py` (flows/23 TCM-14; its first test waits for the caret in MESSAGE). **Written 2026-12-25; the harness
+tests compile, nothing was run.**
 
 After the build (dev, `aiTitleOtherSessions` on unless a line says off):
 1. `+` on a Claude tab: MESSAGE is the second row with its gray "(optional)", TITLE shows the folder's name dim, the folder list hangs
@@ -685,6 +690,8 @@ After the build (dev, `aiTitleOtherSessions` on unless a line says off):
    line: empty.
 10. The switch off: nothing is asked until ⟳; the title that stands is the session's, and its first prompt names nothing.
 11. Ctrl+Tab, Alt+[ and a click beside the fork dialog do nothing while it is open; the "Specify a model" prompt opens above it.
+12. The first fork dialog after a start of the app, over a session in the middle of a turn: type at once, without a click. The letters
+    stand in MESSAGE, none in Claude's box behind; Escape closes the dialog and the turn goes on.
 
 ## 15. Several titles at once, and "N more" in the same conversation (2026-12-25; NOT BUILT)
 

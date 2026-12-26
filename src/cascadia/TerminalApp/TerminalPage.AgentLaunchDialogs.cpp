@@ -481,19 +481,47 @@ namespace winrt::TerminalApp::implementation
             {
                 ::Agentmaster::LogNav(L"fork-dialog " + id8 + L" (" + d.request.place.origin + L")" + (typedBack ? L" with the text typed before" : L""));
             }
-            // The caret into the message box, one tick after the open: on the first open the box was only just realized, and a
-            // same-tick Focus on a TextBox that was never laid out can do nothing.
+            // The caret into the message box, one tick after the open. The rows stand in a ScrollViewer, and what stands in one
+            // joins the live tree only at the ScrollViewer's first layout (its template is applied there). Before it the box refuses
+            // the focus: Focus answers false and throws nothing, so the keyboard stayed with the terminal behind the dimmed window,
+            // which went on taking what was typed, and an Escape meant for the dialog stopped that claude's turn. So the dialog is
+            // laid out first: safe on a tick of its own, outside any layout pass (the launcher card's rule,
+            // _SidePanelFinishLaunchCardOpen).
             Dispatcher().RunAsync(CoreDispatcherPriority::Normal, [weakThis = get_weak(), opened]() {
                 const auto self = weakThis.get();
-                if (!self || !self->_ForkDialogIsOpen() || self->_forkDialog->opened != opened)
+                const auto stillOpen = [&self, opened]() { return self && self->_ForkDialogIsOpen() && self->_forkDialog->opened == opened; };
+                if (!stillOpen())
                 {
                     return; // answered or replaced meanwhile
                 }
+                const auto dialog = self->_forkDialog; // held: a handler the layout runs could replace the member
                 try
                 {
-                    const auto box = self->_forkDialog->fields->MessageInput();
-                    box.Focus(FocusState::Programmatic);
+                    dialog->layer.UpdateLayout();
+                }
+                catch (...)
+                {
+                    ::Agentmaster::AgentLogCaughtException(L"fork dialog: lay it out before the caret"); // Rule #18. The box may refuse then: the button below takes the keyboard
+                }
+                if (!stillOpen())
+                {
+                    return;
+                }
+                try
+                {
+                    const auto box = dialog->fields->MessageInput();
                     box.SelectionStart(static_cast<int32_t>(box.Text().size())); // behind text that came back
+                    if (!box.Focus(FocusState::Programmatic))
+                    {
+                        // The keyboard must not stay with the terminal. The default answer stands outside the ScrollViewer, so it is
+                        // in the tree whatever became of the rows: with the keyboard there, Enter and Escape still mean the dialog,
+                        // and a letter goes nowhere instead of into a claude's input box.
+                        const bool button = dialog->go.Focus(FocusState::Programmatic);
+                        ::Agentmaster::AppendStateLog(L"hooks.log",
+                                                      std::wstring{ L"[fork-dialog] the message box did not take the keyboard; " } +
+                                                          (button ? L"the default answer has it" : L"nothing in the dialog has it") +
+                                                          L" (window " + ::Agentmaster::ShortId(self->_windowId) + L")\n");
+                    }
                 }
                 catch (...)
                 {
