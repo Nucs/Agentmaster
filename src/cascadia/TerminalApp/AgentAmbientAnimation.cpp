@@ -8,6 +8,8 @@
 //   * AgentAmbientThread                     — the per-UI-thread state (cached compositor, blink clock);
 //   * AgentCompositorOf / AgentMakeScalarLoop — the cached compositor lookup and the linear forever-loop builder;
 //   * AgentOpacityLoop                       — one XAML element's Opacity, through UIElement::StartAnimation;
+//   * AgentMakeScalarRun / AgentOpacityRun   — the same recipe and the same path, played once (the light on the side
+//                                              panel's card after a tab change);
 //   * AgentMakeCacheWarmGlow                 — the spark crown's glow breath, the one recipe of the tab's and the
 //                                              side-panel card's crowns;
 //   * AgentTitlePulse / AgentSetTitlePulse   — a title fading in and out while the AI writes a new one for it;
@@ -262,6 +264,18 @@ namespace winrt::TerminalApp::implementation
         return animation;
     }
 
+    WUC::ScalarKeyFrameAnimation AgentMakeScalarRun(const WUC::Compositor& compositor,
+                                                    const std::vector<AgentLoopKeyFrame>& keyFrames,
+                                                    std::chrono::milliseconds duration,
+                                                    const wchar_t* target)
+    {
+        // The loop's recipe (linear, landing on its last key frame), with the repeat taken off it.
+        auto animation = AgentMakeScalarLoop(compositor, keyFrames, duration, std::chrono::milliseconds{ 0 }, target);
+        animation.IterationBehavior(WUC::AnimationIterationBehavior::Count);
+        animation.IterationCount(1);
+        return animation;
+    }
+
     AgentOpacityLoop::AgentOpacityLoop(const winrt::Windows::UI::Xaml::UIElement& anchor,
                                        winrt::Windows::UI::Xaml::UIElement element,
                                        std::vector<AgentLoopKeyFrame> keyFrames,
@@ -303,6 +317,41 @@ namespace winrt::TerminalApp::implementation
         // and XAML then writes that same value back into UIElement.Opacity (no change). A loop that already
         // ended (XAML cancelled it, or Stop ran twice) answers S_FALSE, which is not an error.
         _element.StopAnimation(_animation);
+    }
+
+    AgentOpacityRun::AgentOpacityRun(const winrt::Windows::UI::Xaml::UIElement& anchor,
+                                     winrt::Windows::UI::Xaml::UIElement element,
+                                     std::vector<AgentLoopKeyFrame> keyFrames,
+                                     std::chrono::milliseconds duration) :
+        _anchor{ anchor ? winrt::make_weak(anchor) : winrt::weak_ref<winrt::Windows::UI::Xaml::UIElement>{} },
+        _element{ std::move(element) },
+        _keyFrames{ std::move(keyFrames) },
+        _duration{ duration }
+    {
+    }
+
+    void AgentOpacityRun::Start()
+    {
+        if (!_element)
+        {
+            return; // inert
+        }
+        if (!_animation)
+        {
+            _animation = AgentMakeScalarRun(CompositorForWeakAnchor(_anchor, L"AgentOpacityRun"), _keyFrames, _duration, L"Opacity");
+        }
+        // XAML keeps drawing an element whose still Opacity is 0 while its Opacity is animated (AgentOpacityLoop::Start), which
+        // is what lets an overlay rest invisible and be seen only while it plays.
+        _element.StartAnimation(_animation);
+    }
+
+    void AgentOpacityRun::Stop()
+    {
+        if (!_element || !_animation)
+        {
+            return; // inert, or never started: nothing plays
+        }
+        _element.StopAnimation(_animation); // S_FALSE, not an error, once the play is over
     }
 
     AgentOpacityLoop AgentMakeCacheWarmGlow(const winrt::Windows::UI::Xaml::UIElement& anchor, winrt::Windows::UI::Xaml::UIElement glow)

@@ -89,7 +89,8 @@ model's answer and its list of sessions instead of the session cards; the summar
   holds, in three steps — open, open and closed, only closed —, the closed ones loaded as the list scrolls; and its hover
   panel: the view, the history's count and the text's extra scopes — §2r, §2w), **Search** (shows and hides the filter box and
   the row under it, §2w), the **funnel** (the filters, §2l), **+** (the launcher, §2e) and, by the terminal, **‹ ›** (Back and
-  Forward, §2w). The `⋯` menu holds **Scroll to the selected tab** (`⌖`, §2a), **Card scope ▸** (LOCAL /
+  Forward, §2w). The `⋯` menu holds **Scroll to the selected tab** (`⌖`: the card of the tab on screen is always in view, §2a,
+  §2x), **Card scope ▸** (LOCAL /
   GLOBAL, §2), **Card order ▸** (§2), then the strip that shows or hides each of those buttons and what ‹ › go to (§2w), then
   **Dock on the right / left** (`⇄`) and
   **Collapse the side panel**, which gives the panel's whole column back to the terminal. What is left is a
@@ -307,47 +308,42 @@ model's answer and its list of sessions instead of the session cards; the summar
   `StartBringIntoView` can't reach them), including the tab you are already on, whose strip you
   may have scrolled away.
 
-### 2a. The `⌖` toggle — selecting a tab scrolls the list to its card
+### 2a. The `⌖` toggle — the card of the tab on screen is always in view
 
-The `⋯` menu's **Scroll to the selected tab** item (`⌖`, a check item — checked while it is on; §2i) makes
-**selecting a tab scroll the card list until that tab's card is on screen**. It is a GLOBAL preference,
-`AppSettings::sidePanelScrollToSelectedTab`, **ON by default**.
+The `⋯` menu's **Scroll to the selected tab** item (`⌖`, a check item — checked while it is on; §2i) switches everything §2x
+describes: **selecting a tab takes the card list to that tab's card**, the card lights up, and while you stay in the tab it
+sticks to the edge of the list when it leaves the view. It is a GLOBAL preference, `AppSettings::sidePanelTabCardInView`, **ON by
+default**. §2x says what you see; this section says when the list moves, and when it does not. (2026-12-26, NOT BUILT yet: until
+then the item was a plain scroll that stopped at the nearest edge.)
 
-- **What scrolls it.** A tab selection — the one funnel (`_OnTabSelectionChanged` →
-  `_ApplyAgentTabSelection` → `_SyncManagerSelectionToTab`, so a tab click, Ctrl+Tab, `switchToTab`,
-  a card double-click's jump and a close successor all count) calls `_SidePanelRevealTabCard(id)`,
-  even when the panel already had that card selected (you peeked it, scrolled away, then picked its
-  tab). And a terminal touch that ENDS a peek (`_SidePanelFollowFocusedTab` moving the selection back
-  to your tab — §3) scrolls back to your tab's card; a terminal touch that changes nothing never
-  scrolls, so clicking into the terminal can't snap back a list you scrolled by hand. Focus that a
-  closing menu, dialog or overlay hands back to the terminal is no touch (§3, 2026-10-24): a card
-  menu's action leaves the list where it was.
-- **What never scrolls it.** A list update (updates follow every fleet change and would fight your
-  own scrolling), a card click (the card is already where you clicked it), a Manager-side selection (the
+- **What moves it.** A tab selection — the one funnel (`_OnTabSelectionChanged` → `_ApplyAgentTabSelection` →
+  `_SyncManagerSelectionToTab`, so a tab click, Ctrl+Tab, `switchToTab`, ‹ ›, a notification, a launch and a close successor all
+  count) calls `_SidePanelRevealTabCard(id)`, even when the panel already had that card selected (you peeked it, scrolled away,
+  then picked its tab). And a click on the stuck card (§2x).
+- **What never moves it.** A list update (updates follow every fleet change and would fight your own scrolling), a card click (the
+  card is already where you clicked it), a double-click on a card (it changes the tab, but the card is under your pointer), the
+  end of a peek (§3: a click into the terminal leaves a list you scrolled by hand where it is), a Manager-side selection (the
   lens push), and the Agent Manager page itself (no tab is selected there).
-- **Minimal and one-shot.** The scroll is `UpdateLayout()` + `StartBringIntoView()` on the card — the
-  Manager board's own `BringSelectedIntoView` recipe — so a card already fully visible never moves
-  and a far one stops at the nearest edge. Keyboard focus never leaves the terminal. A session whose
-  row has no card (it lies outside the realized rows, §2f) first gets the rows around it realized, and
-  the card is then reached in ONE jump, without the scroll animation.
-- **An owed reveal.** `_SidePanelRevealTabCard` records the id (`_sidePanelRevealPendingId`) and
-  queues ONE coalesced Low-priority tick (`_SidePanelQueueReveal` → `_SidePanelRevealPendingNow`), so
-  rapid Ctrl+Tab cycling folds into one scroll to the LAST tab, and the tick measures the list after
-  whatever list update / content swap ran first. The debt is consumed by the first tick that finds the session
-  **listed** (its row realized first when it has no card, §2f), and survives until then: a just-launched session's card (it lands on the NEXT
-  update — `_SidePanelRebuildCards` re-queues), a collapsed panel (the expand re-queues), a card the
-  filter hides (paid when the filter admits it).
-- **Cancelling it.** A card click (the user's own pick outranks a pending scroll — cleared in
-  `_SidePanelSelectSession` when `driveManagerLens`), selecting a tab with no card (pwsh / cmd /
-  external), and turning the toggle off (here, or by another window's broadcast) all drop the debt,
-  so a stale reveal can never yank the list to a tab you have already left.
-- **Persistence + reach.** The click is a freshest-disk RMW of that ONE field (the dock flip's recipe) plus a
-  LIVE `BroadcastSettingsChanged` of the struct just read from disk — never this window's copy, which
-  can be stale on other out-of-cog fields — so every open window adopts it at once
-  (`_ApplyBroadcastSettings` → `_SidePanelApplySettings`, which drops an owed reveal when it turned off; each
-  window's `⋯` menu reads the new check at its next open).
-  Turning it ON scrolls straight to the focused tab's card when that card is the selected one (a live
-  peek of another card is left alone).
+- **An owed scroll.** `_SidePanelRevealTabCard` records the id (`_sidePanelRevealPendingId`) and queues ONE coalesced Low-priority
+  tick (`_SidePanelQueueReveal` → `_SidePanelRevealPendingNow` → `_SidePanelRevealTabCardNow`), so rapid Ctrl+Tab cycling folds
+  into one scroll to the LAST tab, and the tick measures the list after whatever list update / content swap ran first. The debt is
+  paid by the first tick that finds the session **listed**, and survives until then: a just-launched session's card lands on the
+  NEXT update (`_SidePanelRebuildCards` re-queues), a collapsed panel and a list the AI view covers pay it when they are back. A
+  card that the typed text or a filter hides owes no scroll: it stands on top of the list (§2x).
+- **Cancelling it.** A card click (the user's own pick outranks a pending scroll — cleared in `_SidePanelSelectSession` when
+  `driveManagerLens`), selecting a tab with no card (pwsh / cmd / external), the Agent Manager page, the step to a list of closed
+  sessions only (§2w), and turning the toggle off (here, or by another window's broadcast) all drop the debt, so a stale scroll
+  can never yank the list to a tab you have already left.
+- **Persistence + reach.** The click is a freshest-disk RMW of that ONE field (the dock flip's recipe) plus a LIVE
+  `BroadcastSettingsChanged` of the struct just read from disk — never this window's copy, which can be stale on other out-of-cog
+  fields — so every open window adopts it at once (`_ApplyBroadcastSettings` → `_SidePanelApplySettings` →
+  `_SidePanelTabCardApplySetting`: off drops an owed scroll, the light and the stuck card; each window's `⋯` menu reads the new
+  check at its next open). Turning it ON goes to the focused tab's card at once when that card is the selected one; during a live
+  peek of another card the list stays, and the tab's card shows at the edge if it is out of view.
+- **⚠ The setting is a new one, not the old scroll's** (`sidePanelScrollToSelectedTab`): an OFF stored for that one says nothing
+  about this one, and the profile that asked for §2x held such an OFF. So the old key is not read, the new one starts ON, and the
+  old one stays in the file for an older build (PERSISTENCE.md §17).
+- **A PIN's scroll** (§2j) is another debt, paid by the same tick: the older, smallest scroll, whatever this toggle says.
 
 ### 2b. Bookmark tags — ribbons in the title bar's top-right corner
 
@@ -939,10 +935,11 @@ flight (inertia, a thumb drag) is never disturbed.
   scroll pass writes no model (the realized cards already show their rows'). A mismatch or a throw resets the list
   to empty and marks it dirty, as in §2c (logged `[sidepanel] card list … pass ended out of step …` /
   `[exc] _SidePanelRunRealizePass`).
-- **The ⌖ reveal** (§2a) of a row without a card first realizes the rows around it (`RowsAroundRow`: both
-  viewports a minimum scroll can end in — the row at the top edge or at the bottom edge — plus the FAR margin),
-  then scrolls with `StartBringIntoView` WITHOUT the animation: an animated scroll across hundreds of rows would
-  realize and drop cards at every offset on its way. The plan after that scroll keeps the range, so the reveal
+- **A scroll to a row without a card** first realizes the rows around it (`RowsAroundRow`: both
+  viewports a minimum scroll can end in — the row at the top edge or at the bottom edge — plus the FAR margin).
+  A pin's (§2j) then goes there with `StartBringIntoView` WITHOUT the animation: an animated scroll across hundreds
+  of rows would realize and drop cards at every offset on its way. A tab change's (§2x) hops to within a view of its goal and
+  glides the rest, over rows that already have their cards. The plan after such a scroll keeps the range, so it
   needs no second pass (tested).
 - **What it changes elsewhere:** the selection restyle, the hover ring, the tag strip and the "Sum" switch act on
   the realized cards; a row realized later gets its look (selected or not) from its first, full apply. UI
@@ -962,7 +959,7 @@ flight (inertia, a thumb drag) is never disturbed.
   - The cards look as before: the border, the band's corners, the ring on hover and selection, the tag ribbons
     hung from the band's top edge.
   - In the 556-tab window's GLOBAL list, a wheel scroll, a thumb drag and a scroll by keyboard show no blank band
-    and no jump; ⌖ reaches a far tab's card in one jump; a sort or filter change lands on the right cards; with
+    and no jump; a tab change reaches a far tab's card with one hop and a short glide (§2x); a sort or filter change lands on the right cards; with
     "Sum" off a card scrolled into view shows its rich card on hover.
   - `tools/leakhunt/xamltree.py nodes` on a dump: no node on a side-panel card (production had 2 per card); the
     UI thread's frame walk (`stacksnap sample` + `uiclass.py`) far below ~250 ms/s.
@@ -1376,7 +1373,8 @@ ItemStatus words. The app units passed `cl /Zs` against a clean build's PCH, wit
   one: double-click resumes it as a new tab here; right-click shows the closed-session menu. A session never opened in
   Agentmaster: the click opens its transcript.
 - Esc during a request stops it; ⊘ clears this view and a Sessions page's AI list too.
-- AI off: the cards come back current (a session launched meanwhile is listed), ⌖ scrolls to the focused tab's card.
+- AI off: the cards come back current (a session launched meanwhile is listed), and the list goes to the focused tab's card if the
+  tab was changed meanwhile (§2a).
 - A restart with AI mode on: the window opens on the last list with no claude.exe started (no `process up` line until a
   click into the box); the cards of sessions the registry does not know fill in from disk.
 - The park: after a request, hooks.log says `parks in 120 min`; with a Sessions page showing the AI search, no side-panel
@@ -1453,7 +1451,7 @@ Docked RIGHT (the mirror; the menu hangs from `⋯`'s right edge):
 - **The items**, top to bottom in the user's order, each with its symbol LEFT of its text (the item's icon slot; Segoe UI
   Symbol, the font the panel's glyph buttons draw from, so `⇄`, `⌖` and `«` are the symbols the buttons wore; `⧉` and `⇅`
   are new):
-  1. **Scroll to the selected tab** (`⌖`) — a check item, checked while the GLOBAL setting is on (§2a).
+  1. **Scroll to the selected tab** (`⌖`) — a check item, checked while the GLOBAL setting is on (§2a, §2x).
   2. **Card scope: LOCAL / GLOBAL ▸** (`⧉`) — two check entries, the current one checked (`_SidePanelSetScope`, per
      window, §2).
   3. **Card order: <the order> ▸** (`⇅`) — the five orders in the board cycle's sequence, the current one checked, each with
@@ -1553,7 +1551,7 @@ Docked RIGHT (the mirror; the menu hangs from `⋯`'s right edge):
   still starts LOCAL.
 - Card order ▸ NEWEST / OLDEST / A–Z: the cards re-sort at once, the Triage Board follows, settings.json `boardSort` changes,
   another window's list re-sorts (the broadcast); each order's tip says what it sorts by.
-- Scroll to the selected tab: settings.json `sidePanelScrollToSelectedTab` flips, every open window follows (its menu shows
+- Scroll to the selected tab: settings.json `sidePanelTabCardInView` (§2a) flips, every open window follows (its menu shows
   the check at the next open).
 - Dock on the right: the panel moves, the line becomes `+ Sum ⋯` against the window's right edge, the item then reads
   "Dock on the left", the collapse symbol becomes `»`, and the menu now hangs from `⋯`'s right edge. Dock on the left
@@ -1832,9 +1830,10 @@ with mockups of the card):
   window's list updates at once, past the drain's 500 ms throttle (the tag edit's way, `_SidePanelNoteTagsChanged`).
   An unpin writes 0. One `[nav] sidepanel pin-to-top <sid8>` / `[nav] sidepanel unpin <sid8>` line.
 - **The list shows where the card went.** A pin from the session cards owes the list a reveal of the card at its new
-  place, the top — the ⌖ reveal of §2a, with a FORCED debt (`_sidePanelRevealForced`) that is paid whatever the ⌖
+  place, the top — a debt paid by §2a's tick, but a FORCED one (`_sidePanelRevealForced`) that is paid whatever the ⌖
   setting says, because it answers the user's own pin. The tick runs after the update, realizes the top rows when they
-  had no cards (§2f) and jumps without the scroll animation. A tab selection's own reveal or a card click replaces or
+  had no cards (§2f) and jumps without the scroll animation, by the smallest way: it is not a tab change's scroll (§2x), and
+  nothing lights up. A tab selection's own scroll or a card click replaces or
   drops it; ⌖ turning off (here or by a broadcast) keeps it. An unpin owes no scroll: the card drops back into the order
   while the user looks at the pins.
 - **The band** (`_SidePanelApplyCardPin`, beside `_SidePanelApplyCardTags`): `[ title * ][ tag strip Auto ][ pushpin
@@ -4266,6 +4265,143 @@ e2e driver's new helpers and SP-23, SP-24, SP-25 (flows/02-side-panel.md; `needs
 - ‹ › as in TAB_TRAIL.md §6; a right-click on one opens its list there.
 - hooks.log: the lines above and no `[exc]`.
 
+### 2x. The card of the tab on screen is always in view — a tab change glides the list to it, and it sticks to the edge it leaves by (2026-12-26, NOT BUILT yet)
+
+The user's request of 2026-12-26: *"When user changes the selected tab, the cards in sidemenu needs to scroll to the selected to
+have it in view. suggest how as html questions"*. Four questions, each asked with a working mockup of the panel:
+
+| Question | Their answer | The others offered |
+|---|---|---|
+| Where the tab's card stops | **A third down, if needed** — "Out of view: the list glides and stops with the card a third of the way down, its neighbors in sight. Already in view: nothing moves." | always a third down · the nearest edge, as `⌖` did · first in view |
+| How the list gets there, and how the eye finds the card | **Glide, then a glow** — "A short glide shows which way the list went, then the card lights up for a second, also when the list did not have to move." | a glide · a jump and a glow · a jump |
+| While you stay in the tab, its card can leave the view (a prompt you send moves it to the top) | **Stick it to the edge** — "The list never moves by itself. The card stays stuck to the edge it left by, so it is always in sight, and takes one card's room there." | the list follows the card · it follows, with a button to go back · it stays, as it did |
+| What the list shows when a filter hides the card | **Its card on top**, *"as its sticked to the edge without filter or search. and dont say 'your tab ...'"* | the card kept in the list, a dashed ring round it · a line that says why, with a Show button · nothing, as it did |
+
+So ONE stuck card serves the last two: it looks the same at an edge and on top, and no text says whose tab it is.
+
+```
+ The tab changed                        Its card left the view                 The typed text or a filter hides it
+┌──────────────────────────────────┐   ┌──────────────────────────────────┐   ┌──────────────────────────────────┐
+│ ┌ card ────────────────────────┐ │   │ ┌ the tab's card ────────────▲─┐ │   │ ┌ the tab's card ──────────────┐ │
+│ └──────────────────────────────┘ │   │ └──────────────────────────────┘ │   │ └──────────────────────────────┘ │
+│ ╔ the tab's card ══════════════╗ │   │ ░░░░░░░░░░ its shadow ░░░░░░░░░░ │   │ ░░░░░░░░░░ its shadow ░░░░░░░░░░ │
+│ ╚══════════════════════════════╝ │   │ ┌ card ────────────────────────┐ │   │ ┌ card: the first one listed ──┐ │
+│ ┌ card ────────────────────────┐ │   │ └──────────────────────────────┘ │   │ └──────────────────────────────┘ │
+│ └──────────────────────────────┘ │   │ ┌ card ────────────────────────┐ │   │ ┌ card ────────────────────────┐ │
+└──────────────────────────────────┘   └──────────────────────────────────┘   └──────────────────────────────────┘
+ a third of the view above it, lit      over the list's edge; ▲ or ▼ is the     in a room of its own above the first
+ for a second                           way to its place: a click goes there    card, without an arrow
+```
+
+#### A tab change
+
+`_SidePanelRevealTabCardNow` pays the scroll that §2a owes; where to is `PlanSidePanelTabCardScroll`.
+
+- **Out of view:** the list glides until a third of the view is above the card. A card that is cut off by more than 2 DIPs counts as
+  out of view. Near the list's ends the card stands higher or lower than a third: the first card stays the first. The glide is the
+  ScrollViewer's own animated scroll (`ChangeView`), so it moves like every other scroll in Windows.
+- **Far away** (more than 1.3 views): the list first HOPS to 0.8 of a view before its goal, on the side it comes from, and glides the
+  rest. The way it went still shows, and no glide has to pass, and build, hundreds of cards. The rows around the goal get their
+  cards before the hop (§2f), so no empty stretch is ever on screen. ⚠ The hop and the glide are two ticks: a jump takes effect at
+  the next layout, and an animated scroll asked for before that would start from the old place.
+- **In view:** nothing moves.
+- **Then the card lights up**, in all three cases: a white ring of 2 DIPs on its edge and a shine that falls 24 DIPs inward from it.
+  It is there at once, stays full for 0.4 s and is gone after 1.25 s: a composition animation of one overlay's opacity
+  (`SidePanelMakeCardGlow`, `AgentOpacityRun`), which also ends on the right value when it is cut short. It waits for the glide to
+  end: at the goal, or, when the user took the wheel meanwhile, once the list stood still for 200 ms
+  (`NextSidePanelTabCardGlideStep`). With Windows' animations off it stands still for a second.
+- **A double-click on a card in the list changes the tab and nothing else:** the card is under the pointer, so nothing moves and
+  nothing lights up (`_SidePanelTabCardNoteJump`; it answers for the one tab change it brings, within 5 s).
+
+#### The stuck card
+
+A second card of the session, made by the list card's own builder and wired by the list card's own handlers
+(`_SidePanelBuildCardSkeleton`, `_SidePanelWireCardHandlers`, the view's `tabCard`), and fed with the model of the session's row. So
+its status icon with every motion, its ribbons, note, queue mark and pushpin, its hover and its right-click menu are the card's.
+What is its own:
+
+- **Where it is** (`SidePanelTabCardPlaceFor`, asked at every scroll step, list update and layout): at the edge its row is past; on
+  top of the list when the typed text or a filter keeps the card out; nowhere while the card itself shows whole.
+- **It lies OVER the list**, on a strip in the list's color, and casts a shadow of 18 DIPs on the cards beside it; without the
+  shadow it would read as the next card in line. At an edge it takes no room: it covers the card under it, and no row moves. On
+  top a room of one row is made for it above the first card (the ScrollViewer's top `Padding`), so it covers none.
+- **The arrow**, ▲ or ▼ at the right end of its band, says which way its place in the list is. A **click** selects the session, like
+  a click on any card, and goes there the way a tab change does. On top there is no arrow and the click only selects: a card that
+  is hidden has no place in the list.
+- **Its tooltip** is the card's, with another last paragraph: which way its place is and what a click does, or that the typed text
+  or a filter hides it. Nothing else explains the card, by the user's comment.
+- **The wheel over it turns the list, and the scroll bar lies over it:** its frame hangs inside the cards ScrollViewer's own
+  template, right after the `ScrollContentPresenter` (`_SidePanelTabCardEnsureHost`, looked up at every appearance; a template
+  without that part puts it over the ScrollViewer instead, where the wheel does not reach the list).
+- **There is none** with ⌖ off, on the Agent Manager page and in a tab without a session, on a collapsed panel and under the AI view,
+  in the list of closed sessions only (§2w: a view, not a filter), and in a list less than two cards tall, which it would mostly
+  cover.
+
+#### What keeps it quiet
+
+- **Between a list update and its layout the stuck card neither comes nor goes.** Until then a row's place is its number times the
+  row height, which taller cards above it (an emoji title's) put a few DIPs off: enough to part "whole" from "cut off", so the
+  stuck card would flash at every update.
+- **A double-click on a listed card while a hidden card stands on top:** the new tab's card is in the list, so the room on top is not
+  needed any more, but it stays until the pointer has left the list. Taken away at once, every card would jump up by one row
+  under the pointer. From one hidden card to the next the room stays as well.
+- **After a click on the stuck card** a press on a list card within the double-click time is ignored: the list has moved under the
+  pointer, and it is the second press of a double-click that was meant for the stuck card.
+- **A tab that goes on with another session** (a `/clear`, a `/resume`, a `/handover-here`, the bind of a typed claude) is followed by
+  the next list update without a scroll (`_SidePanelTabCardFollowTab`): the tab did not change. A window that opens does not glide
+  either; the stuck card shows if the restored tab's card is out of view.
+
+#### The rules, what is saved, the logs
+
+**The rules are pure** (`AgentMaster/SidePanelTabCard.h`): `SidePanelTabCardSideOf` (does a row show whole, and which way is it if
+not) serves both the scroll and the stuck card, so a card the list was just taken to can never also stand at an edge. The page reads
+the ScrollViewer, moves it and draws (`TerminalPage::_SidePanelTabCard*`, over one `AgentSidePanelTabCard` per window).
+
+**Saved:** the switch alone, `AppSettings::sidePanelTabCardInView` (§2a, §4). Each window keeps the card of its own tab.
+
+**UI Automation** (E2E_TESTING.md §6.3): the stuck card's title is `am.side.tabcard.<key>`, with a list card's ItemStatus; its arrow
+`am.side.tabcard.arrow` is named "Its place is further up" / "Its place is further down" and is out of the tree on top of the list;
+its note glyph and queue mark are `am.side.tabcard.note.<key>` and `am.side.tabcard.queue.<key>`. The light has no element.
+
+**In hooks.log**, a line per tab change: `[sidepanel] tab card <sid8>: row 3, 0 -> 98 (window <w8>)` (the row, and the glide's two
+offsets in DIPs), `… row 31, 1366 -> 1846 after a hop` (from where the hop landed), `… row 2 is in view`, `… hidden by the text or a
+filter, so on top of the list`; `… in one jump` when the hop had no effect. A click on the stuck card: `[nav] sidepanel tab card -> its place <sid8>`; the switch: `[nav] sidepanel scroll-to-tab ->
+on|off`, and `scroll-to-tab=` in the panel's build line.
+
+**Cost.** At rest nothing runs. A scroll step costs one row lookup (a remembered row, nearly always right) and a few comparisons; a
+list update one string comparison per session that the text or a filter drops. The stuck card is one card more per window, built the
+first time it is needed and kept; its rounded shapes are childless like every card's, so it adds no composition node. The light is
+one overlay for a second, with a node of its own while its opacity moves. A 120 ms clock ends the glide and the light; it runs only
+while one of them is under way, and `~TerminalPage` stops it.
+
+**Written, NOT run** (nothing was compiled, no test was started): `TestSidePanelTabCard` (`tests_sidepanel.cpp`: the slack at both
+edges, the rest a third down, the list's ends, lists lower than a card, the hop and the glide after it, every place of the stuck card,
+the glide's end, and 40,000 random tab changes held against the list's own planner — no scroll for a card in view, always one for a
+card that is not, never a stuck card beside a card that shows whole, never a row without a card where a hop lands), the key in
+`tests_persistence.cpp`, and SP-03's e2e test (`test_side_panel.py::test_the_tabs_card_stays_in_view`, `needs_fix("SP-F9")`). What
+did run is a copy of the rules in Python: it gave every number the unit test expects.
+
+**Check after the build** (PURGE: `TerminalPage.h` and `SessionModels.h` changed their data members):
+- Change tabs in every way (the strip, Ctrl+Tab, ‹ ›, a notification): the list glides, the card stands a third of the way down with
+  cards above and below it, and lights up once. A tab whose card is in view: only the light. The keyboard stays in the terminal.
+- In a GLOBAL list of 1,000+ cards, a tab at the far end: a hop, a short glide, no empty stretch, no pause in a terminal that is
+  writing (`[ui-latency]`).
+- Double-click a card: its tab comes up; the list stays as it is, and nothing lights up.
+- Scroll the tab's card out of view with the wheel, the scroll bar and a finger: it sticks to the edge as its row passes it, without
+  a flash and without moving a card; back in view, it is gone. The shadow falls on the list's side; the arrow reads on a light and
+  on a dark band; the scroll bar is over the card; the wheel over the card turns the list.
+- With MOST RECENT, scroll down and send a prompt from the tab: the list stays, the card sticks to the top edge with ▲. A click on it:
+  the list goes to its place, and the card there lights up. A right-click: the card's menu; Rename and Tags open at the stuck card.
+- Type a text that hides the tab's card, then pick a filter that does: the card stands on top, one row above the first card, no
+  arrow, no words; empty the box: it is gone and the first card is back at the top. Change to another hidden tab meanwhile: the
+  cards below do not move. Double-click a listed card: they stay until the pointer leaves the list.
+- `/clear` in the tab: the stuck card goes on with the new conversation, the list stays. A shell's tab and the Agent Manager page:
+  no stuck card. Closed ▸ only closed sessions: none. A panel dragged so low that less than two cards show: none.
+- `⋯` ▸ Scroll to the selected tab off, with two windows open: no scroll, no light and no stuck card in either; on: the list goes to
+  the tab's card at once. The first start of this build: it is on, whatever the old scroll's switch said.
+- Windows' animations off: the list still gets there, and the light stands still for a second.
+- hooks.log: the lines above and no `[exc]`.
+
 ## 3. BOTTOM — the selected session's summary (a fill-hosted AgentTabOverlay)
 
 The bottom area hosts a REAL `AgentTabOverlay` whose summary panel is switched into the new
@@ -4353,7 +4489,9 @@ when you deliberately peek another.** Two inputs drive the one selection (`_side
   hooked to `TabContent`'s `PointerPressed` (`AddHandler`, `handledEventsToo` — `TermControl`
   marks its presses Handled) plus its bubbling `GotFocus`. The panel's OWN controls live in a
   SIBLING `ContentArea` column (not under `TabContent`), so touching cards / search / the summary
-  never fires these — only touching the terminal does, which is exactly what ends a peek.
+  never fires these — only touching the terminal does, which is exactly what ends a peek. The card
+  list stays where it is (2026-12-26, NOT BUILT yet; it scrolled to the focused tab's card before): when that
+  card is out of view it is stuck to the list's edge (§2x).
 - **Focus that is HANDED BACK is not a touch** (2026-10-24, NOT BUILT yet; the user's two reports
   that day: "Move to Idle/Done" in the 5th card's menu selected the TOP card and jumped the list to
   the top, and closing the menu WITHOUT a choice jumped it too). A card's context menu takes
@@ -4428,7 +4566,7 @@ below).
 | summary area hidden (**Sum** off, §2d) | `WindowRecord::sidePanelSummaryHidden` (-1 = unset; written only when set; a non-bool value reads unset) | `AppSettings::sidePanelSummaryHidden` (false = **shown, the default** — the pre-toggle layout) |
 | dock side | — | `AppSettings::sidePanelOnLeft` (true = **left, the default**; false = right) |
 | card scope (LOCAL/GLOBAL) | `WindowRecord::sidePanelGlobal` (absent = LOCAL; written only when GLOBAL) | — **none by design**: every new window starts LOCAL |
-| `⌖` scroll to the selected tab (§2a) | — | `AppSettings::sidePanelScrollToSelectedTab` (true = **ON, the default**; absent key = ON) — a GLOBAL preference, broadcast live to every open window |
+| `⌖` scroll to the selected tab: the card of the tab on screen is always in view (§2a, §2x) | — | `AppSettings::sidePanelTabCardInView` (true = **ON, the default**; absent key = ON) — a GLOBAL preference, broadcast live to every open window. The older scroll's key, `sidePanelScrollToSelectedTab`, is not read (§2a) |
 | the filter box's **AI** toggle (§2h) | `WindowRecord::sidePanelAiMode` (-1 = unset; written only when set; a non-bool value reads unset) | `AppSettings::sidePanelAiMode` (false = **the session cards, the default**) |
 | the header's **Closed** button (§2r) and its third view (§2w) | `WindowRecord::sidePanelHistory` + `sidePanelHistoryOnly` (-1 = unset; written only when set; a non-bool value reads unset; the second is read only beside the first) | `AppSettings::sidePanelHistory` + `sidePanelHistoryOnly` (false = **the open cards alone, the default**; the two always written together) |
 | the header's **Search** button (§2w) | `WindowRecord::sidePanelSearchHidden` (-1 = unset; written only when set; a non-bool value reads unset) | `AppSettings::sidePanelSearchHidden` (false = **the filter box shown, the default**) |
@@ -4496,9 +4634,10 @@ below).
   re-read only when `SessionTagsEpoch` moved or for a card new to the list, with `tag-colors.json`
   read once per epoch and only when a rendered card is tagged (§2b); hover and selection restyle from
   the card's own model, with no registry read per pointer event.
-- The `⌖` reveal is one coalesced Low-priority tick per tab selection (a map lookup + one
-  `UpdateLayout` + `StartBringIntoView` when owed; nothing at all when not), never a per-update
-  re-scroll, and never a focus move — the terminal keeps typing focus.
+- The card of the tab on screen (§2a, §2x): one coalesced Low-priority tick per tab selection (a second one after a hop), never a
+  per-update re-scroll, and never a focus move — the terminal keeps typing focus. The glide is the ScrollViewer's own, the light
+  a composition animation that ends by itself; one 120 ms clock runs only while one of them is under way. The stuck card is one
+  card per window, its place a few comparisons per scroll step.
 - Layout mutations from layout-driven triggers (ContentArea/root SizeChanged) go through
   coalesced dispatcher ticks with change-gated writes (the E_LAYOUTCYCLE lesson); pointer-drag
   applies synchronously (input, not layout).
@@ -4549,6 +4688,16 @@ below).
 
 ## 6. Files
 
+- **The card of the tab on screen (§2a, §2x):** `AgentMaster/SidePanelTabCard.h` (new, pure: is a row in view, where a tab change
+  takes the list, where the stuck card is, when a glide is over), `AgentAmbientAnimation.{h,cpp}` (`AgentOpacityRun`: an opacity
+  animation that runs once), `AgentMaster/SessionModels.h` + `Persistence.cpp` (`sidePanelTabCardInView`), `TerminalPage.h` (the
+  state's pointer, the card view's `tabCard` and `bandEndInset`, the declarations with their contracts),
+  `TerminalPage.AgentSidePanel.cpp` (`AgentSidePanelTabCard`, `_SidePanelRevealTabCard`, `_SidePanelRevealTabCardNow`,
+  `_SidePanelTabCard*`, `SidePanelMakeCardGlow`; the hooks in the list update, the realize tick, the cards' ViewChanged, the card
+  handlers, the collapse, the AI view and the indicators' tick), `TerminalPage.AgentEngine.cpp` (the selection funnel, the
+  preserve, the destructor), `AgentManagerContent.Settings.cpp` (the preserve), `TerminalAppLib.vcxproj` (the header),
+  `tests/tests_sidepanel.cpp` (`TestSidePanelTabCard`), `tests/tests_persistence.cpp`, `tests/m5_tests.{h,cpp}`,
+  `tests/run-m5-tests.bat`, `e2e/amdriver/ui/sidepanel.py` (`tab_card`), `e2e/suites/test_side_panel.py` (SP-03, SP-10).
 - **By Queue (§2l):** `AgentMaster/SidePanelQueue.h` (new, pure: the numbers, the statuses, their words and signs, a session's queue
   facts, the card's mark and its tooltip), `AgentMaster/QueueGlance.h` (new, pure: a queue at a glance, on hold or on its way and why),
   `AgentMaster/SessionModels.h` (`QueueGlance`, `SessionInfo::queueGlance`, the record's four masks), `AgentMaster/SessionRegistry.{h,cpp}`

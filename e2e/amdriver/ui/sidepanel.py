@@ -149,6 +149,17 @@ holding a button per header button, 'am.side.buttons.<trail | sum | closed | sea
 'hidden'; a click takes the button off the line of every window, or puts it back, and the menu stays open:
 toggle_header_item) and 'am.side.arrows' ▸ ('.trail' the tab you were at, '.neighbor' the tab on the left or right). ⋯ itself
 cannot be hidden, so it is the panel's anchor (_anchor); + was before, and the user can hide it now.
+
+THE CARD OF THE TAB ON SCREEN (SIDE_PANEL.md §2x; a build of 2026-12-26 or later — NOT BUILT on that day): a tab change takes the
+list to the new tab's card. A card out of view comes to rest a third of the way down; for one that shows whole nothing moves; and
+the card lights up for a second (no element says so). While the tab stays, a card that leaves the view STANDS IN at the edge it
+left by, and one that the typed text or a filter keeps out of the list stands on top of it, in a room one card high: a second card
+of the same look in the same ScrollViewer, after the rows. Its title's text is am.side.tabcard.<key>, with a list card's
+ItemStatus, and its arrow am.side.tabcard.arrow is named by the way its place is (absent on top). tab_card reads it; cards, titles
+and card leave it out, so they stay what the LIST holds. The ⋯ menu's ⌖ item switches all of it: settings.json
+`sidePanelTabCardInView`, on unless it is false (an older build saves `sidePanelScrollToSelectedTab`, and its list stops at the
+nearest edge). hooks.log says where a tab change took the list: '[sidepanel] tab card <key>: row 3, 0 -> 123', '… row 2 is in
+view', '… hidden by the text or a filter, so on top of the list'.
 """
 from __future__ import annotations
 
@@ -171,6 +182,15 @@ GLYPH_IDS = {"⌖": "am.side.scrollToTab", "⇄": "am.side.dock", "«": "am.side
 they are named by what they do instead. The header's collapse chevron points toward the docked edge (« docked left)."""
 CARD_ID_PREFIX = "am.side.card."
 """The AutomationId prefix of a card's title text (the session id's first 8 characters follow)."""
+TAB_CARD_ID_PREFIX = "am.side.tabcard."
+"""The stand-in for the card of the tab on screen (SIDE_PANEL.md §2x; a build of 2026-12-26 or later): `<prefix><key>` its title's
+text, `<prefix>arrow` its arrow, `<prefix>note.<key>` and `<prefix>queue.<key>` its note glyph and its queue mark. Out of the tree
+while the card itself shows whole in the list."""
+TAB_CARD_ARROW_ID = TAB_CARD_ID_PREFIX + "arrow"
+"""The arrow at the right end of the stand-in's band: it says which way the card's place in the list is, and so where a click goes.
+Absent while the stand-in is on top of the list: a card that is hidden has no place in it."""
+TAB_CARD_PLACES = {"Its place is further up": "top", "Its place is further down": "bottom"}
+"""The arrow's accessible names -> the edge of the list the stand-in is at."""
 STRIP_ID = "am.side.expand"
 """The collapsed panel's way back by AutomationId: the strip's chevron (» docked left, « docked right) until 2026-11-19,
 the whole leather card on a build of 2026-11-20 or later (SIDE_PANEL.md §2q)."""
@@ -345,6 +365,30 @@ class PanelCard:
         """
         x, y, w, h = self.title_el.rect
         inputs.move(x + 8, y + h // 2)
+
+
+@dataclass
+class TabCard(PanelCard):
+    """The stand-in for the card of the tab on screen (SIDE_PANEL.md §2x): that card again, outside the list's rows.
+
+    Its gestures are a list card's, but a click also takes the list to the card's place (not while it stands on top of the list,
+    where the card has none).
+
+    Attributes:
+        place: Where it stands: "top" or "bottom", the edge of the list its own row is past, or "on top", above the first row,
+            while the typed text or a filter keeps the card out of the list.
+    """
+
+    place: str = ""
+
+    @property
+    def session_key(self) -> str:
+        """The session's key (its id's first 8 characters), read off the title's AutomationId.
+
+        Returns:
+            The key.
+        """
+        return self.title_el.automation_id[len(TAB_CARD_ID_PREFIX):]
 
 
 class SidePanel:
@@ -1065,16 +1109,54 @@ class SidePanel:
 
     # ---- the cards --------------------------------------------------------------------------------
 
-    def cards(self) -> list[PanelCard]:
-        """The visible cards, top to bottom.
+    def _card_texts(self) -> tuple[list[uia.Element], list[uia.Element]]:
+        """The texts in the cards' ScrollViewer, the list's own apart from the stand-in's (SIDE_PANEL.md §2x).
+
+        The stand-in hangs in the same ScrollViewer, after the rows. Its texts begin with its title's, the first one with an id of
+        TAB_CARD_ID_PREFIX, and go on until a list card's title follows or the tree ends.
 
         Returns:
-            The cards (realized ones only: the list is virtualized).
+            (the list's texts, the stand-in's), each in tree order; ([], []) while the panel is collapsed.
         """
         view = self.cards_view()
+        own: list[uia.Element] = []
+        stand_in: list[uia.Element] = []
         if view is None:
-            return []
-        texts = [el for _, el in view.walk(max_depth=8) if el.role == "text" and el.name]
+            return own, stand_in
+        in_stand_in = False
+        for _, el in view.walk(max_depth=8):
+            if el.role != "text" or not el.name:
+                continue
+            if el.automation_id.startswith(TAB_CARD_ID_PREFIX):
+                in_stand_in = True
+            elif el.automation_id.startswith(CARD_ID_PREFIX):
+                in_stand_in = False
+            (stand_in if in_stand_in else own).append(el)
+        return own, stand_in
+
+    def tab_card(self) -> Optional[TabCard]:
+        """The stand-in for the card of the tab on screen (SIDE_PANEL.md §2x; a build of 2026-12-26 or later).
+
+        Returns:
+            The card, its `place` saying where it stands. None while the tab's own card shows whole in the list, while the tab on
+            screen has no session, with ⌖ off, and on an older build.
+        """
+        _, texts = self._card_texts()
+        if not texts:
+            return None
+        arrow = next((el for el in texts if el.automation_id == TAB_CARD_ARROW_ID), None)
+        state = next((el.name for el in texts if el.name in STATE_WORDS), "")
+        place = "on top" if arrow is None else TAB_CARD_PLACES.get(arrow.name, "")
+        return TabCard(texts[0], texts[0].name, state, [el.name for el in texts if el is not arrow], place)
+
+    def cards(self) -> list[PanelCard]:
+        """The visible cards of the list, top to bottom.
+
+        Returns:
+            The cards (realized ones only: the list is virtualized). The stand-in for the tab's card is not one of them
+            (tab_card).
+        """
+        texts, _ = self._card_texts()
         cards: list[PanelCard] = []
         for i, el in enumerate(texts):
             if el.name in STATE_WORDS and i > 0:

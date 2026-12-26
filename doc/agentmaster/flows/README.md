@@ -274,7 +274,9 @@ session's queue and whether they go by themselves or stand still, and that the l
 circle on the counts line and the right-click menus filter by it (SP-26; SIDE_PANEL.md §2l *By Queue*; no test written yet) ·
 every New Session Here… and Fork session… opens a dialog, with no submenu of models: the title — the user's own, or one of
 three the AI suggests, ⟳ for new ones —, an optional first message that the session starts with, the model and the preset; the
-fork dialog also holds the question about an unfinished turn (TCM-14, INT-06 phase 5; AI_TITLES.md §14).
+fork dialog also holds the question about an unfinished turn (TCM-14, INT-06 phase 5; AI_TITLES.md §14) · the side panel always
+shows the card of the tab on screen: a tab change glides the list to it and lights it up, it sticks to the edge it leaves by, and
+it stands on top of the list while the typed text or a filter hides it (SP-03; SIDE_PANEL.md §2x).
 
 **The regression base** — older behaviors the recent releases build on, covered because every new feature leans on
 them: the /handover family (HND-01, HND-03, HND-04, HND-05, HND-07, HND-08), the Sessions browser (SES-01, SES-02,
@@ -443,11 +445,12 @@ stalled the app's UI thread) — reruns `pqr6`–`pqr8`.
 | MGR-07 | phases 1–6 (`needs_fix`: a build with MGR-K1's fix) | `…::test_a_launch_from_the_page_stays_on_the_page`, `…::test_a_plus_card_launch_follows_where_the_user_looks` |
 | SP-01 | phases 1, 3, 4 | `test_side_panel.py::test_panel_lists_this_windows_sessions` |
 | SP-02 | phases 1–5 | `…::test_follow_peek_and_jump`, `…::test_card_context_menu` |
+| SP-03 | phases 1–6 (`needs_fix`: a build with the card of the tab on screen always in view — SP-F9; written 2026-12-26, never run; the light is pixels only; phase 5 types a text and picks no filter) | `…::test_the_tabs_card_stays_in_view` |
 | SP-04 | phases 1–2 (phase 2: no rich card on a card's hover — SP-K2, a feature since 2026-10-24) | `…::test_sum_off_lets_the_cards_fill_the_panel`, `…::test_sum_off_card_hover_opens_no_rich_card` |
 | SP-05 | phases 1, 3, 4, 5, E3 (phase 5: `needs_fix`, a build with the launcher panel — TAB-12; its SP-K1 test of the card's old hover menu was replaced 2026-11-14) | `…::test_plus_launcher_card`, `…::test_plus_card_launch_has_no_hover_menu_and_takes_one_click` |
 | TAB-12 | phases 1–6 (`needs_fix`: a build with the launcher, 2026-11-14; written then, never run) | `test_launcher.py::test_strip_plus_opens_the_launcher_on_the_focused_tab`, `…::test_ctrl_shift_t_opens_the_launcher`, `…::test_kind_chip_opens_a_shell_and_is_remembered` |
 | SP-06 | phases 3–5 (through the ⋯ menu on a build that has it, the 0.8.x buttons otherwise) | `…::test_collapse_and_dock`, `…::test_panel_state_survives_a_restart` |
-| SP-10 | phases 1–7, E4 (`needs_fix`: a build with the ⋯ menu's 2026-11-04 shape — the mirrored line, the menu on ⋯'s outer edge, the dock below the separator — SP-F1; a 2026-11-03 build fails phases 1, 2 and 6; since 2026-11-20 phase 2's list ends with Settings, SP-F5, so a build before that fails phase 2; since 2026-11-24 Sessions… stands right above Settings, SP-F7, so a build before that fails phase 2 too; since 2026-12-25 the line has eight buttons and the menu the strip, ‹ › go to and the Keep awake row, SP-F8, so a build before that fails phases 1 and 2) | `…::test_more_menu_holds_the_header_controls` |
+| SP-10 | phases 1–7, E4 (`needs_fix`: a build with the ⋯ menu's 2026-11-04 shape — the mirrored line, the menu on ⋯'s outer edge, the dock below the separator — SP-F1; a 2026-11-03 build fails phases 1, 2 and 6; since 2026-11-20 phase 2's list ends with Settings, SP-F5, so a build before that fails phase 2; since 2026-11-24 Sessions… stands right above Settings, SP-F7, so a build before that fails phase 2 too; since 2026-12-25 the line has eight buttons and the menu the strip, ‹ › go to and the Keep awake row, SP-F8, so a build before that fails phases 1 and 2; since 2026-12-26 phase 5 reads ⌖ by its new key, SP-F9, so a build before that fails it) | `…::test_more_menu_holds_the_header_controls` |
 | SP-19 | phases 1–5 (`needs_fix`: a build with ⋯ ▸ Settings over the tab — SP-F5; written 2026-11-20, never run; phase 3's Tab cycling and phase 5's kept field edit are not automated) | `…::test_more_menu_settings_opens_over_the_tab` |
 | SP-20 | phases 1–3 (`needs_fix`: a build with ⋯ ▸ Sessions…, the tab row ▾ menu's item copied right above Settings — SP-F7; written 2026-11-24, never run; phase 1's 3 s tip and the hooks.log lines are not checked) | `…::test_more_menu_sessions_opens_the_browser` |
 | SP-23 | phases 1–5 (`needs_fix`: a build with the header in pictures — SP-F8; written 2026-12-25, never run; the window's own record in phase 3 is not read) | `…::test_search_button_hides_the_box_and_keeps_filtering` |
@@ -531,7 +534,7 @@ stalled the app's UI thread) — reruns `pqr6`–`pqr8`.
 | INS-09 | IS-97, IS-98 (`WindowsTerminal.exe` with and without a running app) — the install lane | `install/test_install_coexistence.py::test_the_old_name_forwards` |
 
 Not automated yet in these areas: MGR-05 phase 5
-(folder scope; phase 2 waits for a build with A11Y-K1's fix — 0.8.0 shows the tab's selection pill to no reader), MGR-06, SP-03, SP-07 (hundreds of sessions), SP-04
+(folder scope; phase 2 waits for a build with A11Y-K1's fix — 0.8.0 shows the tab's selection pill to no reader), MGR-06, SP-03 phases 7–8 and its edge cases, SP-07 (hundreds of sessions), SP-04
 phase 3–4, SP-05 E1, E4–E8, SP-06 phases 1–2 (splitter drags), TCM-01 phase 4 (an adopted shell claude),
 TAB-01 E1–E3, E5, E6 (the focused tab — MGR-03 phase 3 —,
 a turn cut off, an adopted session, a delivery in flight, the strip's place), TAB-02 E2, TAB-03 E2–E4 and E6, TAB-04

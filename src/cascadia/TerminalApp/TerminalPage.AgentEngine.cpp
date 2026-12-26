@@ -788,6 +788,9 @@ namespace winrt::TerminalApp::implementation
         // panel's) and cancel a content search still reading transcripts (its worker sees the generation move and stops before
         // its next range). Noexcept, each UI-affine call guarded inside; harmless when the panel never built.
         _SidePanelHistoryShutdown();
+        // Agentmaster (the card of the tab on screen, SIDE_PANEL.md §2x): stop its clock, which runs only while the list glides to
+        // that card or the card is lit. Noexcept, the UI-affine call guarded inside; harmless when the panel never built.
+        _SidePanelTabCardShutdown();
         // Agentmaster (the collapsed side panel's self-hiding strip, SIDE_PANEL.md §2m): stop its cursor watch (UI-affine — the
         // same guard as the timers above). Unstopped would be harmless too: its tick reaches the page only through a weak
         // reference and stops itself through the sender once the page is gone.
@@ -3121,12 +3124,12 @@ namespace winrt::TerminalApp::implementation
                     // (_SidePanelToggleHeaderItem), never this form — and never learned by the Manager content's copy that the
                     // board-sort cycle carries here, so without this line the next sort click would bring the buttons back.
                     s.sidePanelHiddenButtons = disk.sidePanelHiddenButtons;
-                    // ...and the header's ⌖ scroll-to-tab toggle, written by its own RMW. It matters most
+                    // ...and the ⋯ menu's ⌖ "Scroll to the selected tab" (SIDE_PANEL.md §2x), written by its own RMW. It matters most
                     // HERE: the board-sort cycle reaches this sink too, carrying the Manager content's
                     // _appSettings, which never learns of THIS window's own flip (the toggle lives on the
                     // page; the content only hears other windows' broadcasts) — without this line, the next
                     // sort click in this window would silently turn the toggle back.
-                    s.sidePanelScrollToSelectedTab = disk.sidePanelScrollToSelectedTab;
+                    s.sidePanelTabCardInView = disk.sidePanelTabCardInView;
                     // ...and the funnel panel's expanded sections (SIDE_PANEL.md §2l "The sections remember"): written only by a
                     // section header's own RMW (_SidePanelToggleFilterSection), never this form — and, like the ⌖ toggle, never
                     // learned by the Manager content's copy that the board-sort cycle carries here.
@@ -3405,8 +3408,9 @@ namespace winrt::TerminalApp::implementation
     // tree row + its Auto Testing). Equivalent to a single-click on the session's board card. Called from
     // the one post-startup tab-switch funnel (_OnTabSelectionChanged), so a user click, Ctrl+Tab, or a
     // switchToTab action all follow through here. The SIDE PANEL follows too: its selected card + summary
-    // move to this session, and — with its ⌖ scroll-to-tab toggle ON — its card list scrolls to the card
-    // (a shell tab, which has no card, instead cancels a scroll still owed to the previous tab).
+    // move to this session, and — with its ⌖ scroll-to-tab toggle ON — its card list glides to the card and
+    // lights it up (SIDE_PANEL.md §2x). A shell tab and the Agent Manager page have no card: they cancel a
+    // scroll still owed to the previous tab, and the stand-in for its card goes.
     void TerminalPage::_SyncManagerSelectionToTab(const TerminalApp::Tab& tab)
     {
         // Only once startup/restore is done: during _RestoreWindowTabs the focused tab is re-selected,
@@ -3421,6 +3425,9 @@ namespace winrt::TerminalApp::implementation
         // Manager selection untouched.
         if (!tab)
         {
+            // Side panel (⌖ scroll-to-tab): with no tab on screen there is no card to keep in view, so the stand-in for the
+            // card of the tab just left goes, and a scroll still owed to it is cancelled. The selection stays.
+            _SidePanelRevealTabCard(std::wstring{});
             return;
         }
         const auto id = _ClaudeSessionForTab(tab);
@@ -3428,7 +3435,7 @@ namespace winrt::TerminalApp::implementation
         {
             // Side panel (⌖ scroll-to-tab): this tab has no card — cancel a scroll still owed to the tab
             // just LEFT (its card may not have rendered yet), so it can't fire later and scroll the list to
-            // a tab you are no longer on.
+            // a tab you are no longer on; the stand-in for that card goes too.
             _SidePanelRevealTabCard(std::wstring{});
             return; // not a managed Claude/Codex session tab -> nothing to select
         }
@@ -3447,10 +3454,11 @@ namespace winrt::TerminalApp::implementation
         // the summary below). driveManagerLens=false — the lens was just driven above, and the
         // side panel's same-id early-out breaks any echo.
         _SidePanelSelectSession(id, /*driveManagerLens*/ false);
-        // Side panel (⌖ scroll-to-tab, default ON): SELECTING a tab scrolls the card list to its card.
-        // Called even when the selection above was a same-id no-op (you peeked this very card, scrolled
+        // Side panel (⌖ scroll-to-tab, default ON, SIDE_PANEL.md §2x): SELECTING a tab takes the card list to
+        // its card. Called even when the selection above was a same-id no-op (you peeked this very card, scrolled
         // away, then picked its tab) — a tab selection is always an explicit "show me this one". Deferred
-        // + coalesced inside; a card already fully on screen never moves; a no-op with the toggle OFF.
+        // + coalesced inside. A card already in view only lights up, and one that was just double-clicked in the
+        // list not even that. With the toggle OFF the list only remembers whose tab it is.
         _SidePanelRevealTabCard(id);
     }
 

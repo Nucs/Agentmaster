@@ -198,6 +198,145 @@ def test_card_menu_close_line_closes_the_cards_tab(am, s2):
 
 
 @pytest.mark.p1
+@pytest.mark.flow("SP-03")
+@pytest.mark.needs_fix("SP-F9")
+@pytest.mark.am_settings(sidePanelSplitFraction=0.25, boardSort="newest")
+def test_the_tabs_card_stays_in_view(am):
+    """SP-03 phases 1–6 (SP-F9, the user's request of 2026-12-26: "When user changes the selected tab, the cards in sidemenu needs
+    to scroll to the selected to have it in view", and their four picks; SIDE_PANEL.md §2x; written 2026-12-26, never run): a tab
+    change takes the list to the new tab's card, which comes to rest a third of the way down; a card that already shows whole
+    moves nothing; a card scrolled out of view stands in at the edge it left by, and a click on it goes back to its place; a
+    double-click on a card moves nothing; a card that the typed text hides stands on top of the list; ⌖ off ends all of it, and ⌖
+    on takes the list to the tab's card at once. (The light on the card has no element: UI Automation cannot say it came on.)
+
+    Six sessions under NEWEST, so t6's card is the first and t1's the last and no turn re-sorts them, in a list between three and
+    four cards tall: the settings give the cards a quarter of the panel.
+
+    Args:
+        am: The app.
+    """
+    w = am.window
+    panel = w.side_panel
+    hooks = am.profile.hooks
+    sessions = {f"t{n}": am.launch(f"t{n}", prompt=None) for n in range(1, 7)}
+
+    def rows() -> dict[str, int]:
+        """Where the cards on screen are.
+
+        Returns:
+            Each card's title -> how far below the list's top edge its title starts, in px.
+        """
+        top = panel.cards_view().rect[1]
+        return {c.title: c.title_el.rect[1] - top for c in panel.cards() if c.title_el.visible}
+
+    def at_rest() -> dict[str, int]:
+        """Wait until the list stands still: no card moved for 0.7 s, which is longer than a glide takes to start.
+
+        Returns:
+            rows() then.
+        Raises:
+            WaitTimeout: When it kept moving.
+        """
+        seen, since = rows(), time.monotonic()
+
+        def still() -> bool:
+            """One look at the list.
+
+            Returns:
+                True once nothing has moved for 0.7 s.
+            """
+            nonlocal seen, since
+            now = rows()
+            if now != seen:
+                seen, since = now, time.monotonic()
+            return time.monotonic() - since >= 0.7
+
+        wait_until(still, 10, what="the card list at rest", describe=rows)
+        return seen
+
+    def tab_card_line(title: str, words: str, since: int) -> None:
+        """Wait for the app's line about one tab change.
+
+        Args:
+            title: The session whose tab was selected.
+            words: A regex of what the line says about its card.
+            since: A hooks.log mark taken before the change.
+        Returns:
+            None.
+        Raises:
+            WaitTimeout: When it never came.
+        """
+        hooks.wait(rf"\[sidepanel\] tab card {sessions[title].short}: {words}", since=since)
+
+    wait_until(lambda: list(rows())[:2] == ["t6", "t5"], 10, what="the newest cards first", describe=rows)
+    seen = at_rest()
+    lead, stride = seen["t6"], seen["t5"] - seen["t6"]  # where a title starts in its row, and how high a row is
+    view_h = panel.cards_view().rect[3]
+    assert 3.0 <= view_h / stride <= 3.9, ("the phases below need a list between 3 and 3.9 cards tall", view_h, stride)
+
+    # 1. The fourth card is below the view: the list glides until it stands a third of the way down.
+    mark = hooks.mark()
+    w.tabs.select("t3")
+    tab_card_line("t3", r"row 3, 0 -> \d+", mark)
+    seen = at_rest()
+    assert abs(seen["t3"] - lead - view_h / 3) <= 3, (seen, lead, view_h)
+    assert panel.tab_card() is None
+
+    # 2. The card above it shows whole: nothing moves.
+    mark = hooks.mark()
+    w.tabs.select("t4")
+    tab_card_line("t4", "row 2 is in view", mark)
+    hold_true(lambda: rows() == seen, 1.5, what="the list where it was", describe=rows)
+
+    # 3. The wheel takes the list to its end and t4's card past the top edge: it stands in there, and the list stays where the
+    #    user put it. A click on it goes back to its place.
+    inputs.scroll(*panel.cards_view().center, 10)
+    stuck = wait_until(panel.tab_card, 5, what="t4's card at the list's edge", describe=rows)
+    assert (stuck.title, stuck.place, stuck.session_key) == ("t4", "top", sessions["t4"].short), (stuck.title, stuck.place)
+    assert stuck.selected
+    seen = at_rest()
+    hold_true(lambda: rows() == seen, 1.5, what="the list where the user put it", describe=rows)
+    mark = hooks.mark()
+    panel.tab_card().click()
+    hooks.wait(rf"\[nav\] sidepanel tab card -> its place {sessions['t4'].short}", since=mark)
+    seen = at_rest()
+    assert abs(seen["t4"] - lead - view_h / 3) <= 3, (seen, lead, view_h)
+    assert panel.tab_card() is None and w.tabs.selected().title == "t4"
+
+    # 4. A double-click on a card opens its tab and moves nothing: the card is under the pointer.
+    mark = hooks.mark()
+    panel.card("t5").double_click()
+    w.tabs.wait_selected("t5")
+    hold_true(lambda: rows() == seen and panel.tab_card() is None, 1.5, what="the list under the pointer", describe=rows)
+    assert not hooks.find(r"\[sidepanel\] tab card ", since=mark)
+
+    # 5. The typed text hides t5's card: it stands on top of the list, in a room one card high; without the text it is a card of
+    #    the list again.
+    panel.filter_box().click()
+    inputs.type_text("t2")
+    wait_until(lambda: panel.titles() == ["t2"], 5, what="the list narrowed to t2", describe=panel.titles)
+    stuck = wait_until(panel.tab_card, 5, what="t5's card on top of the list")
+    assert (stuck.title, stuck.place) == ("t5", "on top"), (stuck.title, stuck.place)
+    wait_until(lambda: abs(panel.card("t2").title_el.rect[1] - panel.tab_card().title_el.rect[1] - stride) <= 3, 5,
+               what="t2's card one row below it", describe=lambda: (panel.tab_card(), rows()))
+    inputs.keys("ctrl+a")
+    inputs.keys("delete")
+    wait_until(lambda: panel.tab_card() is None and "t5" in rows(), 5, what="t5's card back in the list", describe=rows)
+
+    # 6. ⌖ off: t1's card is below the view, and neither the list nor a card says so. On again: the list goes there at once.
+    panel.choose_more(MORE_ITEM_IDS["scroll"])
+    wait_until(lambda: am.profile.settings().get("sidePanelTabCardInView") is False, 5, what="⌖ off in settings.json")
+    seen = at_rest()
+    mark = hooks.mark()
+    w.tabs.select("t1")
+    hold_true(lambda: rows() == seen and panel.tab_card() is None, 2.0, what="nothing moves with ⌖ off", describe=rows)
+    assert not hooks.find(r"\[sidepanel\] tab card ", since=mark)
+    panel.choose_more(MORE_ITEM_IDS["scroll"])
+    tab_card_line("t1", r"row 5, \d+ -> \d+", mark)
+    assert "t1" in at_rest() and panel.tab_card() is None
+
+
+@pytest.mark.p1
 @pytest.mark.flow("SP-04")
 def test_sum_off_lets_the_cards_fill_the_panel(am, s1):
     """SP-04 phase 1: Sum off removes the summary; Sum on brings it back.
@@ -409,7 +548,8 @@ def test_more_menu_holds_the_header_controls(am, s2):
     does) with Sessions… right above it (a build of 2026-11-24 or later: SP-F7 — an older build fails phase 2 on it too;
     SP-20 tests what it does), and the strip of the line's buttons with what ‹ › go to above the dock (a build of 2026-12-25
     or later: SP-F8 — an older build fails phases 1 and 2 on them; SP-25 tests what they do), each showing the current state
-    in its text or its check; Esc closes it and changes nothing;
+    in its text or its check; Esc closes it and changes nothing; ⌖ is read by the key a build of 2026-12-26 or later saves it
+    under (SP-F9: SP-03 tests what it does — an older build fails phase 5 on it);
     each item does what its button did — the scope (the count line), the order (the cards and settings.json), ⌖
     (settings.json and the check), the dock (the panel's side, the line's mirror, the menu's edge and the item's words),
     the collapse (the strip).
@@ -428,7 +568,7 @@ def test_more_menu_holds_the_header_controls(am, s2):
     stored_order = settings.get("boardSort", "recent")
     order_word = {token: word for word, token in ORDER_TOKENS.items()}.get(
         stored_order, "MOST ACTIVE" if stored_order == "pid" else "MOST RECENT")
-    scroll_on = settings.get("sidePanelScrollToSelectedTab", True)
+    scroll_on = settings.get("sidePanelTabCardInView", True)
     assert panel.dock_side() == "left"
 
     # 1. The header line, docked left: ⋯ and the other tools from the window's edge, ‹ › at the terminal's end — no other
@@ -488,7 +628,7 @@ def test_more_menu_holds_the_header_controls(am, s2):
     # 6. ⌖: each pick flips the saved setting, and the next open shows the new check.
     for want in (not scroll_on, scroll_on):
         panel.choose_more(MORE_ITEM_IDS["scroll"])
-        wait_until(lambda want_on=want: am.profile.settings().get("sidePanelScrollToSelectedTab", True) == want_on, 5,
+        wait_until(lambda want_on=want: am.profile.settings().get("sidePanelTabCardInView", True) == want_on, 5,
                    what=f"scroll-to-tab {'on' if want else 'off'} in settings.json")
         menu = panel.open_more_menu()
         assert panel.more_item(menu, MORE_ITEM_IDS["scroll"]).el.toggle_state == (1 if want else 0)

@@ -3812,18 +3812,20 @@ namespace Agentmaster
         // once by the cog's choice box and the ⋯ menu's "‹ › go to" (one writer, TerminalPage::_SetTabArrowsNeighbor: a
         // freshest-disk read-modify-write, then a broadcast), so BOTH cog-Save preserve blocks restore it from disk.
         bool tabArrowsNeighbor{ false };
-        // Agentmaster (SIDE PANEL): the header's ⌖ "scroll to the selected tab" toggle. ON (the DEFAULT)
-        // == selecting a tab scrolls the panel's card list until THAT tab's card is on screen (a card that
-        // is already fully visible stays put; one scroll per selection, never a re-scroll on every list
-        // rebuild — so it can't fight you while you scroll the list yourself). OFF == the list keeps
-        // whatever scroll position you left it at, the pre-toggle behavior. A GLOBAL behavior preference,
-        // NOT a new-window default like the four above: there is no per-window copy, and the toggle's own
-        // freshest-disk RMW broadcasts it so every open window follows at once. Written OUTSIDE the cog
-        // form, so BOTH cog-Save preserve blocks restore it from disk (like the four above).
-        // ⚠ The default reaches only a settings.json that LACKS the key (AppSettingsFromJson's absent-key
-        // fallback is ON as well — the two must agree, or a pre-toggle file and a missing file would
-        // behave differently); a stored false is the user's explicit OFF and always wins.
-        bool sidePanelScrollToSelectedTab{ true };
+        // Agentmaster (SIDE_PANEL.md §2x; the user's request of 2026-12-26, "When user changes the selected tab, the cards in
+        // sidemenu needs to scroll to the selected to have it in view"): the ⋯ menu's ⌖ "Scroll to the selected tab". ON (the
+        // DEFAULT) == the card of the tab on screen is always in sight: a tab change glides the card list to it when it is out of
+        // view, and lights it up; while the tab stays on screen the list never moves by itself, and a stand-in for the card sticks
+        // to the edge it left by, or stands on top when the typed text or a filter hides it. OFF == the list and its cards stay
+        // where they are. A GLOBAL behavior preference, NOT a new-window default like the ones above: there is no per-window
+        // copy, and the item's own freshest-disk RMW broadcasts it so every open window follows at once. Written OUTSIDE the
+        // cog form, so BOTH cog-Save preserve blocks restore it from disk.
+        // ⚠ On purpose not its predecessor's key (`sidePanelScrollToSelectedTab`, a plain scroll to the nearest edge): an OFF
+        // stored for that one says nothing about this one. No loader reads it, so it stays in the file for an older build.
+        // ⚠ The default reaches only a settings.json that LACKS the key (AppSettingsFromJson's absent-key fallback is ON as
+        // well — the two must agree, or an older file and a missing file would behave differently); a stored false is the
+        // user's explicit OFF and always wins.
+        bool sidePanelTabCardInView{ true };
         // Agentmaster (SIDE_PANEL.md §2l "The sections remember"; the user's request of 2026-12-04, "make the expandable items in
         // the sidemenu's filter remember their collapsed/expanded state across all windows so if i open active it stays open for
         // all windows", and "make Active within expanded by default"): which SECTIONS of the funnel's filter panel are expanded —

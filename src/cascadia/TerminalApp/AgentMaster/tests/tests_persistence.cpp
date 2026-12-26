@@ -1067,9 +1067,9 @@ void TestAppSettings()
         in.sidePanelHistoryOnly = true; // non-default (default false) — the Closed button's third view, "only closed" (SIDE_PANEL.md §2w)
         in.sidePanelSearchHidden = true; // non-default (default false = the filter box shown) — the Search button (SIDE_PANEL.md §2w)
         in.sidePanelHiddenButtons = L"sum FutureButton closed"; // non-default (default "" = every button) — a newer build's word and the words' order must come back as they stand
-        // The side panel header's scroll-to-tab toggle (a GLOBAL preference, not a new-window default):
+        // The side panel's "Scroll to the selected tab" (SIDE_PANEL.md §2x; a GLOBAL preference, not a new-window default):
         // an explicit OFF must survive the round-trip (the default is ON).
-        in.sidePanelScrollToSelectedTab = false;
+        in.sidePanelTabCardInView = false;
         const auto out = DeserializeAppSettings(SerializeAppSettings(in));
         CHECK(out.skipPermissions == false, "settings skipPermissions round-trip");
         CHECK(out.shimSkipPermissions == false, "settings shimSkipPermissions round-trip");
@@ -1202,7 +1202,7 @@ void TestAppSettings()
         CHECK(out.sidePanelHistoryScopes == (kSidePanelHistoryScopePrompts | kSidePanelHistoryScopeFuzzy), "settings sidePanelHistoryScopes round-trip (through their tokens)");
         CHECK(out.sidePanelHistoryOnly == true && out.sidePanelSearchHidden == true, "settings sidePanelHistoryOnly / sidePanelSearchHidden round-trip (the third view and the hidden filter box stored as the new-window defaults)");
         CHECK(out.sidePanelHiddenButtons == L"sum FutureButton closed", "settings sidePanelHiddenButtons round-trip as they stand (a word this build does not know, and the order, kept)");
-        CHECK(out.sidePanelScrollToSelectedTab == false, "settings sidePanelScrollToSelectedTab round-trip (the scroll-to-tab toggle's explicit OFF stored + honored)");
+        CHECK(out.sidePanelTabCardInView == false, "settings sidePanelTabCardInView round-trip (the scroll-to-tab item's explicit OFF stored + honored)");
     }
 
     // Agentmaster (launch-model picker): launchModels gates its default on key PRESENCE — an
@@ -1258,18 +1258,24 @@ void TestAppSettings()
         CHECK(right.sidePanelOnLeft == false, "settings sidePanelOnLeft PRESENT false == an explicit dock RIGHT -> kept (never migrated to the LEFT default)");
     }
 
-    // Agentmaster (SIDE PANEL): the header's scroll-to-tab toggle defaults ON on BOTH load paths, like the
+    // Agentmaster (SIDE_PANEL.md §2x): the side panel's "Scroll to the selected tab" defaults ON on BOTH load paths, like the
     // dock side above: the struct default (a missing/corrupt file, the empty/garbage block below) AND the
-    // absent-key fallback (a VALID settings.json from before the toggle existed, which only this block
+    // absent-key fallback (a VALID settings.json from before the key existed, which only this block
     // reaches). If the two disagreed, upgrading would silently turn the feature off for every existing
     // install. A PRESENT false is the user's explicit OFF and must be kept.
     {
-        const auto preToggle = DeserializeAppSettings(L"{\"version\":1,\"settings\":{\"model\":\"opus\",\"sidePanelOnLeft\":false}}");
-        CHECK(preToggle.model == L"opus" && preToggle.sidePanelScrollToSelectedTab == true, "settings sidePanelScrollToSelectedTab ABSENT key (a pre-toggle settings.json) -> ON (the default)");
-        const auto off = DeserializeAppSettings(L"{\"version\":1,\"settings\":{\"sidePanelScrollToSelectedTab\":false}}");
-        CHECK(off.sidePanelScrollToSelectedTab == false, "settings sidePanelScrollToSelectedTab PRESENT false == the user's explicit OFF -> kept");
-        const auto on = DeserializeAppSettings(L"{\"version\":1,\"settings\":{\"sidePanelScrollToSelectedTab\":true}}");
-        CHECK(on.sidePanelScrollToSelectedTab == true, "settings sidePanelScrollToSelectedTab PRESENT true -> ON");
+        const auto preKey = DeserializeAppSettings(L"{\"version\":1,\"settings\":{\"model\":\"opus\",\"sidePanelOnLeft\":false}}");
+        CHECK(preKey.model == L"opus" && preKey.sidePanelTabCardInView == true, "settings sidePanelTabCardInView ABSENT key (an older settings.json) -> ON (the default)");
+        const auto off = DeserializeAppSettings(L"{\"version\":1,\"settings\":{\"sidePanelTabCardInView\":false}}");
+        CHECK(off.sidePanelTabCardInView == false, "settings sidePanelTabCardInView PRESENT false == the user's explicit OFF -> kept");
+        const auto on = DeserializeAppSettings(L"{\"version\":1,\"settings\":{\"sidePanelTabCardInView\":true}}");
+        CHECK(on.sidePanelTabCardInView == true, "settings sidePanelTabCardInView PRESENT true -> ON");
+        // The key it replaced switched a plain scroll to the nearest edge. An OFF stored for that is no answer to this one, and
+        // the two never mix: neither reads or decides the other.
+        const auto oldOff = DeserializeAppSettings(L"{\"version\":1,\"settings\":{\"sidePanelScrollToSelectedTab\":false}}");
+        CHECK(oldOff.sidePanelTabCardInView == true, "settings sidePanelTabCardInView: an OFF stored under the older sidePanelScrollToSelectedTab is not read -> ON");
+        const auto both = DeserializeAppSettings(L"{\"version\":1,\"settings\":{\"sidePanelScrollToSelectedTab\":true,\"sidePanelTabCardInView\":false}}");
+        CHECK(both.sidePanelTabCardInView == false, "settings sidePanelTabCardInView: its own OFF wins over the older key's ON");
     }
 
     // Agentmaster (SIDE_PANEL.md §2l "The sections remember"; the user's request of 2026-12-04): the funnel panel's expanded
@@ -1417,7 +1423,7 @@ void TestAppSettings()
         CHECK(out.sidePanelHistoryScopes == 0u, "settings sidePanelHistoryScopes default 0 (names, folders, branches, ids only) on empty");
         CHECK(out.sidePanelHistoryOnly == false && out.sidePanelSearchHidden == false && out.sidePanelHiddenButtons.empty(),
               "settings sidePanelHistoryOnly / sidePanelSearchHidden / sidePanelHiddenButtons default to open and closed, the box shown, every button on the line on empty");
-        CHECK(out.sidePanelScrollToSelectedTab == true, "settings sidePanelScrollToSelectedTab default true (scroll-to-tab ON) on empty");
+        CHECK(out.sidePanelTabCardInView == true, "settings sidePanelTabCardInView default true (scroll-to-tab ON) on empty");
         CHECK(out.sidePanelFilterSections == SidePanelFacetBit(SidePanelFacet::Active), "settings sidePanelFilterSections default Active within open on empty");
         const auto out2 = DeserializeAppSettings(L"not json");
         CHECK(out2.skipPermissions == true && out2.confirmBeforeKill == true, "settings defaults on garbage");

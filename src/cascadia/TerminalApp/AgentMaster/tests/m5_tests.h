@@ -386,6 +386,12 @@ void TestSidePanelQueue();
 // nothing and survive every click), every button's column for all 64 sets of hidden buttons in both docks, the panel's narrowest
 // width, the strip's arrow keys, and the Search button's blue dot, status and tooltip (tests_sidepanel.cpp)
 void TestSidePanelHeader();
+// SidePanelTabCard.h (SIDE_PANEL.md §2x): the card of the TAB ON SCREEN is always in view — the user's "When user changes the
+// selected tab, the cards in sidemenu needs to scroll to the selected to have it in view" (2026-12-26) and their four picks: when
+// a row shows whole, where a tab change takes the list (a third of the way down, a hop first for a card far away), where the
+// stand-in card is (the edge the card left by; on top when the text or a filter hides it) and when a glide is over; and a sweep
+// over random lists against the list's own planner (tests_sidepanel.cpp)
+void TestSidePanelTabCard();
 // SidePanelStripReveal.h (SIDE_PANEL.md §2m, §2q): the collapsed card's AUTO-HIDE — the user's "The strip should autohide. If
 // mouse comes close by 40pixels the strips appears" (2026-11-12), kept for the 12 x 40 DIP leather card of 2026-11-20 with
 // their reach of 25 DIPs: the geometry (25 DIPs from the card = 37 from the docked edge, inclusive, any height, both docks,

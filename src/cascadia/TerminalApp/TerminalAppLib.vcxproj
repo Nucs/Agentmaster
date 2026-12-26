@@ -442,6 +442,11 @@
          docks, which of them the user hid (the words settings.json holds), how narrow the panel may get, and what the Search
          button says about the filters it hides (pure, header-only; TestSidePanelHeader). Drawn by AgentSidePanelIcons.h. -->
     <ClInclude Include="AgentMaster\SidePanelHeader.h" />
+    <!-- Agentmaster (SIDE_PANEL.md section 2x): the card of the TAB ON SCREEN - when a card shows whole, where a tab change
+         takes the list (a third of the way down, hopping to a card far away first), where the stand-in card is while the
+         card itself is out of view or hidden by a filter, and when a glide is over (pure, header-only;
+         TestSidePanelTabCard). -->
+    <ClInclude Include="AgentMaster\SidePanelTabCard.h" />
     <!-- Agentmaster (SIDE_PANEL.md section 2o): the side panel's floating RENAME CARD - what its commit hands the one rename seam:
          the trim every rename path applies, the box's copy of a title (its line breaks as the TextBox's lone CR), the
          line-break-blind comparison, and the verdict (blank or untouched renames nothing) (pure, header-only;

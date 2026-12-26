@@ -47,6 +47,8 @@ REM and the "Sess" toggle's closed-session history (SIDE_PANEL.md 2r - SidePanel
 REM SessionSearch.cpp's matchers and its facts Persistence.cpp's NormDirKey, both already in this suite),
 REM and the funnel's queue filters (SIDE_PANEL.md 2l "By Queue" - SidePanelQueue.h + QueueGlance.h, header-only; they are held to
 REM Scheduler.h's DecideAdvance and to the registry's copies, both already in this suite).
+REM and where the card of the tab on screen is, and where a tab change takes the list (SIDE_PANEL.md 2x - SidePanelTabCard.h,
+REM header-only; its sweep asks VirtualListWindow.h which cards exist).
 REM tests_taskbar.cpp: the taskbar unread badge (NOTIFICATIONS.md section 8) and the unread frame on a window's taskbar preview
 REM (section 9, TaskbarThumbnail.h); gdi32.lib comes in through both headers' #pragma comment.
 REM tests_turns.cpp + TranscriptTurns.cpp: the Copy > Transcript levels; the fixtures + goldens it reads are in turns\ (beside the exe).

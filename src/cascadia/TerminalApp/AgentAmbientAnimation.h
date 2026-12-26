@@ -10,7 +10,8 @@
 // Since SIDE_PANEL.md §2g the side panel's cards carry the tab's whole status icon (AgentStatusGlyph), so the
 // crown and the ring's blink run on those cards too — through these same classes, with the same parameters.
 // A session's TITLE pulses too while the AI writes a new one for it (AgentTitlePulse, AI_TITLES.md §13), on its tab, its
-// side-panel cards and its Sessions row.
+// side-panel cards and its Sessions row. One motion here plays ONCE instead of looping: the light on the side panel's card
+// after a tab change (AgentOpacityRun, SIDE_PANEL.md §2x).
 //
 // WHY: XAML draws a frame on EVERY display refresh while ANY storyboard runs, and each frame walks the
 // window's whole composition tree on the UI thread. On the 555-tab release (0.6.8.15, measured 2026-10-04,
@@ -22,7 +23,7 @@
 //
 // THREE PATHS, picked per property by what XAML does with it (read in the WinUI source — FacadeAnimationHelper,
 // FacadeStorage, PropertySetListener and UIElement.cpp, the code behind UIElement::StartAnimation):
-//   - OPACITY of a XAML element (AgentOpacityLoop): UIElement::StartAnimation with Target "Opacity" (the RS5
+//   - OPACITY of a XAML element (AgentOpacityLoop, AgentOpacityRun): UIElement::StartAnimation with Target "Opacity" (the RS5
 //     "XAML property animation"). XAML attaches NO per-frame listener to Opacity — it only follows properties
 //     that move hit-testing — and it marks the element as opacity-animating, so it keeps rendering an element
 //     whose static Opacity is 0 (it culls such an element otherwise, which is why a hand-out visual animation
@@ -119,6 +120,22 @@ namespace winrt::TerminalApp::implementation
                                                                                std::chrono::milliseconds delay,
                                                                                const wchar_t* target);
 
+    // Build a LINEAR key-frame animation of one scalar property that plays ONCE: AgentMakeScalarLoop's recipe without the
+    // repeat and the delay. For a motion that answers an event (a card lights up after a tab change); anything that lasts as
+    // long as a state is a loop.
+    //   - It ends, and a stop leaves the property, on its LAST key frame, so that must be the property's still value.
+    // Parameters:
+    //   compositor - the compositor of the thread that will start it (AgentCompositorOf).
+    //   keyFrames  - at least two; progress strictly increasing from 0 to 1.
+    //   duration   - how long it plays; at least 1 ms.
+    //   target     - AgentMakeScalarLoop's: "Opacity" for UIElement::StartAnimation, nullptr for a visual or a property set.
+    // Returns: the animation, not started.
+    // Throws winrt::hresult_error when Composition refuses a value (a progress outside [0, 1], a zero duration).
+    winrt::Windows::UI::Composition::ScalarKeyFrameAnimation AgentMakeScalarRun(const winrt::Windows::UI::Composition::Compositor& compositor,
+                                                                              const std::vector<AgentLoopKeyFrame>& keyFrames,
+                                                                              std::chrono::milliseconds duration,
+                                                                              const wchar_t* target);
+
     // An endless Opacity loop on ONE XAML element, run by XAML's own composition path
     // (UIElement::StartAnimation, Target "Opacity"). The OWNER decides when it runs (a header: the
     // RENDERING.md §4c gates; a card: Loaded / Unloaded); this class only starts and stops it. The animation
@@ -171,6 +188,47 @@ namespace winrt::TerminalApp::implementation
         std::chrono::milliseconds _cycle{ 0 };
         std::chrono::milliseconds _delay{ 0 };
         // The animation, built on the first Start(); StopAnimation needs the same Target, so it is kept.
+        winrt::Windows::UI::Composition::ScalarKeyFrameAnimation _animation{ nullptr };
+    };
+
+    // ONE play of an Opacity motion on ONE XAML element: AgentOpacityLoop's one-shot sibling, on the same path, with the same
+    // rule for its element. It says nothing when it is over (that would take a composition batch per play): an owner that has
+    // to clean up keeps its own time, and may do so late, since the element rests on its still Opacity from the end on.
+    // ⚠ Start() it once the element is in the live tree (its Loaded), like every motion here (AgentTitlePulse, the cards'
+    // status icon). ⚠ Anything that sets the element's Opacity meanwhile cancels it (see AgentOpacityLoop).
+    class AgentOpacityRun
+    {
+    public:
+        // An inert run: Start() / Stop() do nothing until a real one is assigned over it.
+        AgentOpacityRun() = default;
+
+        // Parameters:
+        //   anchor    - an element of the same UI thread that is NOT `element` (see AgentCompositorOf); held WEAKLY.
+        //   element   - the element whose Opacity moves.
+        //   keyFrames - the motion; its LAST value must equal the element's still Opacity. Its first one need not: the motion
+        //               may begin with a step.
+        //   duration  - how long it plays (>= 1 ms).
+        AgentOpacityRun(const winrt::Windows::UI::Xaml::UIElement& anchor,
+                        winrt::Windows::UI::Xaml::UIElement element,
+                        std::vector<AgentLoopKeyFrame> keyFrames,
+                        std::chrono::milliseconds duration);
+
+        // Play it, from the start: a play under way begins again.
+        // Throws winrt::hresult_error when XAML or Composition refuses (a torn-down element), or E_ABORT when the anchor is gone
+        // before the first start AND the thread has no cached compositor (AgentOpacityLoop::Start).
+        void Start();
+
+        // End it now: the element lands on the last key frame. A play that is over, or never began, is a no-op.
+        // Throws winrt::hresult_error when XAML refuses (a torn-down element).
+        void Stop();
+
+    private:
+        // As in AgentOpacityLoop: who supplies the compositor (weak), the element that moves (null for an inert run), what it
+        // plays until the animation exists, and the animation, built by the first Start().
+        winrt::weak_ref<winrt::Windows::UI::Xaml::UIElement> _anchor;
+        winrt::Windows::UI::Xaml::UIElement _element{ nullptr };
+        std::vector<AgentLoopKeyFrame> _keyFrames;
+        std::chrono::milliseconds _duration{ 0 };
         winrt::Windows::UI::Composition::ScalarKeyFrameAnimation _animation{ nullptr };
     };
 

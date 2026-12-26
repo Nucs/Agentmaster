@@ -109,6 +109,9 @@ namespace Agentmaster
     // shows or hides. Both OPAQUE, for the same reason and with the same warning as the two above.
     enum class SidePanelClosedView : uint8_t;
     enum class SidePanelHeaderItem : uint8_t;
+    // Agentmaster (SIDE_PANEL.md §2x): SidePanelTabCard.h — where the stand-in for the card of the tab on screen is drawn.
+    // Opaque as well, with the same warning.
+    enum class SidePanelTabCardPlace : uint8_t;
 }
 
 namespace winrt::TerminalApp::implementation
@@ -265,6 +268,10 @@ namespace winrt::TerminalApp::implementation
     // the list's order with their card models, the open sessions the extra scopes matched (complete in
     // TerminalPage.AgentSidePanel.cpp; shared immutably between the worker that built it and the UI thread).
     struct AgentSidePanelHistoryResult;
+    // Agentmaster (SIDE_PANEL.md §2x): the card of the TAB ON SCREEN — whose it is, the stand-in drawn for it while its own card
+    // is out of view or hidden by a filter, and the one scroll and the one light a tab change brings. Completed in
+    // TerminalPage.AgentSidePanel.cpp and held through a shared_ptr, like the history's state above.
+    struct AgentSidePanelTabCard;
 
     // Agentmaster (SIDE_PANEL.md §2c): ONE side-panel card — the elements an in-place update writes to, and
     // the model they show right now. Created by TerminalPage::_SidePanelCreateCardView when its row is
@@ -336,6 +343,13 @@ namespace winrt::TerminalApp::implementation
         // Cleared (detached) when the summary comes back, and shut down before the card leaves the list — a
         // ToolTip still attached to a dropped element is the islands leak class AgentTipHelpers.h describes.
         std::shared_ptr<AgentSessionToolTipHost> tipHost;
+        // SIDE_PANEL.md §2x: this card is the STAND-IN for the card of the tab on screen, not a card of the list. A session can
+        // have both at once, so everything kept under a card's session id asks which of the two is meant: the lookups
+        // (_SidePanelCardViewOf), the rich tooltip's surface key, the automation ids. Set once, before the handlers are wired.
+        bool tabCard{ false };
+        // The room its arrow takes at the right end of the title band, DIPs: part of the margin of whatever the band shows
+        // (SidePanelBandMargin), so a long title, the tags and the pushpin end before the arrow. 0 on every list card.
+        double bandEndInset{ 0.0 };
     };
 
     // Agentmaster (SIDE_PANEL.md §2h — the side panel's AI SEARCH): ONE card of the model's list — the side panel's own card
@@ -1319,10 +1333,11 @@ namespace winrt::TerminalApp::implementation
         bool _sidePanelLayoutQueued{ false }; // a coalesced _SidePanelApplyLayout tick is queued (_SidePanelQueueLayout) — later triggers fold into it
         // The ⌖ scroll-to-tab REVEAL, one-shot per tab selection: the session whose card the list still owes a
         // scroll ("" == none owed). Set by _SidePanelRevealTabCard, consumed by the first reveal tick that finds
-        // the card RENDERED — it deliberately survives a card that doesn't exist yet (a just-launched session
-        // whose card lands on the next rebuild, a collapsed panel, a card the filter hides), so the NEXT rebuild
-        // or the expand pays it. Cleared by a card click (the user's own pick outranks it), by selecting a tab
-        // with no card, and by turning the toggle off — a stale one would yank the list somewhere you've left.
+        // the session's row, or learns that the typed text or a filter hides its card (the stand-in on top of the
+        // list then takes the light: SIDE_PANEL.md §2x). It deliberately survives a session that is not listed yet
+        // (a just-launched one, a collapsed panel), so the NEXT rebuild or the expand pays it. Cleared by a card
+        // click (the user's own pick outranks it), by selecting a tab with no card, and by turning the toggle off —
+        // a stale one would yank the list somewhere you've left.
         std::wstring _sidePanelRevealPendingId;
         bool _sidePanelRevealQueued{ false }; // a coalesced reveal tick is queued (_SidePanelQueueReveal) — rapid Ctrl+Tab cycling folds into ONE scroll, to the LAST tab
         // SIDE_PANEL.md §2j: the owed reveal is a PIN's (_SidePanelSetPinned: the card just moved to the top of the list, and the
@@ -1330,6 +1345,9 @@ namespace winrt::TerminalApp::implementation
         // Set together with _sidePanelRevealPendingId; cleared whenever that debt is consumed or replaced (a tab selection's own
         // reveal, or its drop, replaces a pin's: the user moved on).
         bool _sidePanelRevealForced{ false };
+        // Agentmaster (SIDE_PANEL.md §2x): the card of the tab on screen — its session, its stand-in, the glide and the light
+        // under way (complete in TerminalPage.AgentSidePanel.cpp); made by _InitAgentSidePanel, null before it.
+        std::shared_ptr<AgentSidePanelTabCard> _sidePanelTabCard;
         uint64_t _sidePanelLastRebuildMs{ 0 }; // GetTickCount64 of the last card rebuild (the min-gap throttle anchor)
         uint64_t _sidePanelNextTimingMs{ 0 }; // next GetTickCount64 at/after which the in-place timing-text refresh runs (~30s cadence)
         // --- The header's "+" LAUNCHER (SIDE_PANEL.md §2e) ---
@@ -5241,7 +5259,8 @@ namespace winrt::TerminalApp::implementation
         // (WindowRecord::sidePanel*) and every LAYOUT adjustment also RMWs the GLOBAL AppSettings
         // defaults so the last window to adjust seeds new windows — the card scope is the exception
         // (per-window only, no global default: a new window always starts LOCAL). The ⋯ menu's ⌖ item
-        // (GLOBAL, default ON) makes selecting a tab scroll the list to that tab's card. The header line is six tools
+        // (GLOBAL, default ON) keeps the card of the tab on screen in sight (SIDE_PANEL.md §2x): a tab change glides the list to
+        // it, and a stand-in sticks to the list's edge while it is out of view. The header line is six tools
         // from the window's edge in — ⋯, Sum, Closed, Search, the funnel, + — and ‹ › by the terminal, each a picture the
         // user can hide (SIDE_PANEL.md §2w): the ⋯ menu holds ⌖, the card scope, the card order, the strip that shows and
         // hides those buttons, then the dock flip and the collapse (§2i).
@@ -5287,9 +5306,10 @@ namespace winrt::TerminalApp::implementation
         // reset and marked dirty. No parameters; returns nothing.
         void _SidePanelOnCardsViewChanged();
         // Coalesce a realized-range re-check onto ONE Low-priority dispatcher tick: after the ScrollViewer's SizeChanged
-        // (a taller viewport needs more rows — a layout-driven trigger, so never handled synchronously), and after a pass
+        // (a taller viewport needs more rows — a layout-driven trigger, so never handled synchronously), after a pass
         // that built cards (their heights are known only after the next layout pass: the follow-up measures them and
-        // corrects the stride and the spacers). A no-op while collapsed or already queued. Never throws: a dispatcher
+        // corrects the stride and the spacers), and after a list update while a tab's card is kept in view (SIDE_PANEL.md §2x:
+        // the tick then judges that card by its new, laid-out place). A no-op while collapsed or already queued. Never throws: a dispatcher
         // that is gone is logged and the latch re-armed. No parameters; returns nothing.
         void _SidePanelQueueRealize();
         // Run ONE realize pass outside a list update — a scroll, a size change, the post-layout measure, a reveal —
@@ -5334,15 +5354,16 @@ namespace winrt::TerminalApp::implementation
         //     (GetWithoutQueue -> ServerCacheStillWarm): warmth ENDS on a clock, which nothing pushes — the same poll
         //     the tab strip runs (_ScanCacheWarmTabs) on the same ~2.5 s tick. Rows without a card keep the value of the
         //     last list update (every update recomputes all rows; a row a scroll realizes is re-read on the next tick).
-        // Both patch the stored row model AND its realized card, so a row realized later shows the patched value.
+        // Both patch the stored row model AND its realized card, so a row realized later shows the patched value. The stand-in for
+        // the card of the tab on screen (SIDE_PANEL.md §2x) is patched last, also when no row is listed at all.
         // `rereadCacheWarm`: true from the periodic tick, false from the unread and the retitle notifications. No-op before the panel is
-        // built, while a realize pass runs (it is marked dirty instead) or with no rows. UI thread only. Never throws: a
+        // built or while a realize pass runs (it is marked dirty instead). UI thread only. Never throws: a
         // failure is logged (Rule #18) and the list reset + marked dirty, like every other card-list edit.
         void _SidePanelRefreshIndicators(bool rereadCacheWarm);
         winrt::fire_and_forget _SidePanelPeriodicTick(); // liveness-probe rider (SCANNER thread; self-marshals like _ScanCacheWarmTabs — a terminate-netted fire_and_forget over the awaitable Impl): run the deferred dirty rebuild + the ~30s in-place timing-text refresh (no rebuild churn for a clock tick)
         winrt::Windows::Foundation::IAsyncAction _SidePanelPeriodicTickImpl(); // the awaitable body (resume_foreground first) so an exception propagates to _SidePanelPeriodicTick's catch instead of std::terminate
         void _SidePanelSelectSession(const std::wstring& id, bool driveManagerLens); // select a card (highlight + bind the summary below); driveManagerLens==true (a card click) also drives AgentManagerContent::SelectSession so the Manager lens follows — false for calls that ORIGINATE from the lens/tab funnel (re-entrancy guard: an already-selected id is a no-op)
-        void _SidePanelFollowFocusedTab(); // the PEEK-vs-FOLLOW rule: snap the side panel (card highlight + bottom summary) back to the FOCUSED terminal tab's session, ENDING any card "peek". Hooked to TabContent's PointerPressed (handledEventsToo — the click-back-to-work gesture) + bubbling GotFocus in _InitAgentSidePanel; gated on StartupState::Initialized (never clobber the restore-time selection) + a managed focused tab (Manager/pwsh/cmd/external resolve empty -> keep the current peek); driveManagerLens=false, so ONLY the side panel moves (the Manager board/tree/Auto-Testing keeps its deliberate selection). Cheap at rest — the same-id early-out in _SidePanelSelectSession makes the common "already on the focused tab" case free
+        void _SidePanelFollowFocusedTab(); // the PEEK-vs-FOLLOW rule: snap the side panel (card highlight + bottom summary) back to the FOCUSED terminal tab's session, ENDING any card "peek". Hooked to TabContent's PointerPressed (handledEventsToo — the click-back-to-work gesture) + bubbling GotFocus in _InitAgentSidePanel; gated on StartupState::Initialized (never clobber the restore-time selection) + a managed focused tab (Manager/pwsh/cmd/external resolve empty -> keep the current peek); driveManagerLens=false, so ONLY the side panel's selection moves (the Manager board/tree/Auto-Testing keeps its deliberate selection) — never the card list, which only a tab change scrolls (SIDE_PANEL.md §2x). Cheap at rest — the same-id early-out in _SidePanelSelectSession makes the common "already on the focused tab" case free
         void _SidePanelBindSummary(const std::wstring& id); // point the bottom area's fill-hosted AgentTabOverlay summary at `id` (empty id -> release it + show the hint); same-id rebinds just kick RefreshSummaryContent. Agentmaster (UI_THREAD.md §20i item 6): ONE summary-only overlay per window — made at the first bind, REBOUND (AgentTabOverlay::RebindSummary) at every later one, so a tab switch no longer builds and destroys a whole overlay
         // Agentmaster (UI_THREAD.md §20i item 6): the view of the side panel's summary right now — Unseen while the panel is not
         // built, collapsed, has its summary area off ("Sum") or lies under the Sessions page (the rule _TabRowNoRevealEnds uses
@@ -5361,7 +5382,7 @@ namespace winrt::TerminalApp::implementation
         //   sid     — the session it summarizes now.
         // Throws std::bad_alloc only (the std::function copies).
         void _SidePanelWireSummaryHandlers(implementation::AgentTabOverlay& overlay, const std::wstring& sid);
-        void _SidePanelApplySettings(); // adopt GLOBAL settings changes (cog Save / cross-window broadcast): dock side live, an owed ⌖ reveal dropped when ⌖ turned off, wrap/truncate/previous + color-mode pushed into the summary overlay, then a forced rebuild (the new order); the ⋯ menu reads every setting at its next open
+        void _SidePanelApplySettings(); // adopt GLOBAL settings changes (cog Save / cross-window broadcast): dock side live, ⌖ (an owed reveal and the stand-in dropped when it turned off: _SidePanelTabCardApplySetting), wrap/truncate/previous + color-mode pushed into the summary overlay, then a forced rebuild (the new order); the ⋯ menu reads every setting at its next open
         void _SidePanelPersistDefaults(bool width, bool split, bool collapsed, bool summaryHidden = false, bool aiMode = false, bool history = false, bool historyScopes = false, bool searchHidden = false); // the "last one to adjust sets the default" half: freshest-disk RMW of ONLY the flagged AppSettings sidePanel* fields (granular, so a width drag never exports this window's collapse or summary state), keeping _appSettings in step; `history` = what the Closed button lists (both its fields), `historyScopes` = its hover panel's scopes (SIDE_PANEL.md §2r), `searchHidden` = the Search button (§2w)
         void _SidePanelToggleSummary(); // the "Sum" header toggle: show / hide the summary area (and its splitter); hidden switches every card to the RICH session tooltip beside the panel, shown back to the classic floating tip + the bound summary. Persists per window (record autosave) AND as the new-window default (RMW). Never throws: a failed card switch is logged per card (Rule #18)
         void _SidePanelUpdateSumButton(); // pin the "Sum" toggle's IsChecked to !_sidePanelSummaryHidden (after a click and at build) — the member is the truth, the ToggleButton's self-flip is not
@@ -5527,12 +5548,12 @@ namespace winrt::TerminalApp::implementation
         void _SidePanelToggleHistoryScope(uint32_t bit) noexcept; // a scope row's click: flip that scope, persist (this window + the default), refresh the rows, re-query (and start / cancel the content search). Never throws
         void _SidePanelApplyCardTipMode(AgentSidePanelCardView& view, const std::wstring& id, bool rebuildTags, const ::Agentmaster::SessionInfo* lean); // switch ONE card to the tooltip mode the summary state asks for: hidden -> silence its floating tips (card, timing, "+N") and arm its rich tooltip host; shown -> clear the host and give the floating tips back. `rebuildTags` re-makes the tag strip (its "+N" tip follows the mode); `lean` is the card's lean session row for the arm-build (null -> a GetWithoutQueue). Never throws (logged)
         void _SidePanelArmCardToolTip(AgentSidePanelCardView& view, const std::wstring& id, const ::Agentmaster::SessionInfo* lean); // create the card's AgentSessionToolTipHost (placement beside the panel), wire its hover/wheel hooks once, and arm-build the header-only card (no transcript analyze) so ToolTipService has a hosted tooltip before the first hover. Throws what the host/XAML throws (callers contain it)
-        void _UpdateSidePanelCardToolTip(const std::wstring& id, bool swapWhileOpen = false, bool kickSummary = true, const ::Agentmaster::SessionInfo* lean = nullptr); // the side-panel CARD surface of the rich session tooltip: resolve the session (lean row, else GetWithoutQueue), clear on gone/archived, else the SHARED _PushSessionToolTipCard with key SidePanelToolTipKey(id), the card model's resolved tags, and the room beside the panel as the width. A no-op unless the summary is hidden and the card has a host. Throws what the push throws (callers contain it)
-        void _OnSidePanelCardToolTipHover(const std::wstring& id); // the card host's PointerEntered callback: the hover-time build (fresh state + "ago", kicks the mtime-gated summary load) and, for a hover that starts CLOSED, the scroll reset to the top of the body — the tab's own hover recipe
-        bool _ScrollSidePanelCardToolTip(const std::wstring& id, int wheelDelta, AgentToolTipWheelSource source); // the card host's wheel callback, for a notch over the side-panel card (source Owner, src=card) or over its open rich card (source Card, src=card-tip): scroll the OPEN card's body (_ScrollSessionToolTipBody); false (body fits / no card / not hidden mode) leaves an Owner notch to the cards list's own ScrollViewer. Never sets _tooltipWheelClaimed (that flag belongs to the tab row's belt). Throws std::bad_alloc formatting the log line only (the host's handlers contain it)
+        void _UpdateSidePanelCardToolTip(const std::wstring& id, bool swapWhileOpen = false, bool kickSummary = true, const ::Agentmaster::SessionInfo* lean = nullptr, bool tabCard = false); // `tabCard`: the stand-in's (SIDE_PANEL.md §2x) instead of the list card's; the side-panel CARD surface of the rich session tooltip: resolve the session (lean row, else GetWithoutQueue), clear on gone/archived, else the SHARED _PushSessionToolTipCard with key SidePanelToolTipKey(id), the card model's resolved tags, and the room beside the panel as the width. A no-op unless the summary is hidden and the card has a host. Throws what the push throws (callers contain it)
+        void _OnSidePanelCardToolTipHover(const std::wstring& id, bool tabCard); // `tabCard`: as above; the card host's PointerEntered callback: the hover-time build (fresh state + "ago", kicks the mtime-gated summary load) and, for a hover that starts CLOSED, the scroll reset to the top of the body — the tab's own hover recipe
+        bool _ScrollSidePanelCardToolTip(const std::wstring& id, int wheelDelta, AgentToolTipWheelSource source, bool tabCard); // `tabCard`: as above; the card host's wheel callback, for a notch over the side-panel card (source Owner, src=card) or over its open rich card (source Card, src=card-tip): scroll the OPEN card's body (_ScrollSessionToolTipBody); false (body fits / no card / not hidden mode) leaves an Owner notch to the cards list's own ScrollViewer. Never sets _tooltipWheelClaimed (that flag belongs to the tab row's belt). Throws std::bad_alloc formatting the log line only (the host's handlers contain it)
         std::optional<AgentSessionToolTipPlacement> _SidePanelCardToolTipPlacement(const winrt::Windows::UI::Xaml::FrameworkElement& card); // the card host's placement provider: Right of the panel (docked left) / Left of it (docked right) — a PlacementRect spanning the whole panel + its splitter in the card's coordinate space, so the card opens just past the panel's edge, vertically on the hovered card. nullopt while the card / panel has no size. Never throws (a failed transform is logged, nullopt)
         double _SidePanelCardToolTipRoomWidth(); // the px the terminal side has for the card beside the panel (content area - panel - splitter - the framework's 20px gap - a margin); 0 when unmeasured (the push then uses the flat 660). Never throws
-        void _SidePanelSuspendCardToolTip(const std::wstring& id); // a tag ribbon / "+N" of this card is hovered: DETACH its rich tooltip (the framework closes it — no IsOpen write) so it never floats beside the panel under the tag hover panel; the next hover over the card's body re-attaches it (the push's !Attached condition). A no-op in the classic mode
+        void _SidePanelSuspendCardToolTip(const std::wstring& id); // a tag ribbon / "+N" of this card is hovered: DETACH its rich tooltip (the framework closes it — no IsOpen write) so it never floats beside the panel under the tag hover panel; the next hover over the card's body re-attaches it (the push's !Attached condition). A no-op in the classic mode. Both cards of the session, when the tab on screen's stand-in (SIDE_PANEL.md §2x) has one too
         void _SidePanelDropCardToolTip(AgentSidePanelCardView& view, const std::wstring& id); // before a card leaves the list (remove / reset): shut its tooltip host down (detach + drop callbacks — a ToolTip left attached to a dropped element is the islands leak class) and forget its surface-keyed signature + scroll state. Never throws
         void _SidePanelToggleCollapsed(); // collapse to the floating, self-hiding leather card / expand back; persists per window (record autosave) AND as the global default (RMW)
         // --- The collapsed card's AUTO-HIDE (SIDE_PANEL.md §2m, §2q) ---
@@ -6494,10 +6515,119 @@ namespace winrt::TerminalApp::implementation
         //   returns - nothing; a no-op before the panel is built and when the list is already on that scope.
         //   throws  - bad_alloc from the log line only (the menu command contains it).
         void _SidePanelSetScope(bool global);
-        void _SidePanelToggleScrollToTab(); // the ⋯ menu's ⌖ item: flip the GLOBAL AppSettings::sidePanelScrollToSelectedTab (freshest-disk RMW of that one field) + BROADCAST it so every open window follows at once; turning it ON scrolls to the focused tab's card right away, OFF drops any reveal still owed
-        void _SidePanelRevealTabCard(const std::wstring& id); // the selected TAB now shows session `id`: when the ⌖ toggle is ON, owe the card list a one-shot scroll to that card (coalesced + deferred to a clean tick); an empty id (a shell tab — no card) or the toggle OFF drops any reveal still owed
+        void _SidePanelToggleScrollToTab(); // the ⋯ menu's ⌖ item: flip the GLOBAL AppSettings::sidePanelTabCardInView (freshest-disk RMW of that one field) + BROADCAST it so every open window follows at once; turning it ON takes the list to the card of the tab on screen right away, OFF drops any reveal still owed and puts the stand-in away (SIDE_PANEL.md §2x)
+        void _SidePanelRevealTabCard(const std::wstring& id); // the tab on screen CHANGED and now shows session `id` ("" = it has none, or the Agent Manager page shows): remember whose card the list has to keep in view (SIDE_PANEL.md §2x) and, with the ⌖ toggle ON, owe the list a one-shot scroll to it (coalesced + deferred to a clean tick) — unless the change came from a double-click on that very card in the list: it is under the pointer, and the list stays still. With no session or the toggle OFF, any reveal still owed is dropped and the stand-in goes
         void _SidePanelQueueReveal(); // coalesce the owed reveal onto ONE Low-priority dispatcher tick (after the rebuild/layout that may have just created the card); a no-op while collapsed or when nothing is owed — the expand path / next rebuild re-queues
-        void _SidePanelRevealPendingNow(); // the reveal tick's body: if the owed session is a LISTED row, realize the rows around it (a row outside the realized range has no card yet — SIDE_PANEL.md §2f), UpdateLayout + StartBringIntoView its card (minimal scroll — a fully visible card never moves) and consume the debt; a session not listed yet keeps it owed. Never throws (XAML failures are logged, Rule #18) and never moves keyboard focus
+        void _SidePanelRevealPendingNow(); // the reveal tick's body. A tab change's reveal goes to _SidePanelRevealTabCardNow; a PIN's (SIDE_PANEL.md §2j) is paid here: if the pinned session is a LISTED row, realize the rows around it (a row outside the realized range has no card yet — SIDE_PANEL.md §2f), UpdateLayout + StartBringIntoView its card (minimal scroll) and consume the debt; a session not listed yet keeps it owed. Never throws (XAML failures are logged, Rule #18) and never moves keyboard focus
+        // --- The card of the tab on screen (SIDE_PANEL.md §2x; the user's request of 2026-12-26: "When user changes the selected
+        // tab, the cards in sidemenu needs to scroll to the selected to have it in view") ---
+        // A tab change takes the list to the new tab's card: only when it is out of view, to a third of the way down, in a short
+        // glide, and the card then lights up. While the tab stays on screen the list never moves by itself; a STAND-IN for the
+        // card shows wherever the card itself does not: at the edge of the list it left by, or on top of the list when the typed
+        // text or a filter hides it. The rules are AgentMaster/SidePanelTabCard.h's (pure); these members read the list, move it
+        // and draw. UI thread only; each noexcept one logs what it catches (Rule #18) and leaves the list as it is.
+        //
+        // The session of the tab on screen: "" for a tab without one (a shell, a claude not bound yet), while the Agent Manager
+        // page shows, and until the startup's restore is done (it selects tabs of its own, as _SyncManagerSelectionToTab knows).
+        //   throws - std::bad_alloc only.
+        std::wstring _SidePanelSessionOnScreen();
+        // Bring the remembered session in step with the tab on screen, for a tab that moved on to another session IN PLACE (a
+        // /clear, a /resume, a claude bound to a waiting tab): no tab changed, so the list does not scroll, but a scroll still
+        // owed to the old session is owed to the new one. Asked by every list update; not a tab change's path.
+        //   returns - the session the list update has to look for; "" with the ⌖ toggle off (nothing is looked for then).
+        //   throws  - std::bad_alloc only.
+        std::wstring _SidePanelTabCardFollowTab();
+        // The live view of one of a session's two cards.
+        //   id      - the session.
+        //   tabCard - true for the stand-in, false for the card in the list.
+        //   returns - the view, or null when that card does not exist now. Valid until the next list pass or stand-in change:
+        //             never keep it past the call that asked.
+        AgentSidePanelCardView* _SidePanelCardViewOf(const std::wstring& id, bool tabCard) noexcept;
+        // The list row of the tab on screen's card; SIZE_MAX when it has none. Cheap enough for every scroll step: the row it
+        // was found at last is looked at first.
+        size_t _SidePanelTabCardRow() noexcept;
+        // Where that row lies in the list's content: its top and its height, DIPs. Read from the card's own layout slot when it
+        // has a card that was laid out (a card can be a little taller than its row: an emoji in its title), else worked out from
+        // the row's number.
+        //   row    - _SidePanelTabCardRow's answer, never SIZE_MAX.
+        //   throws - winrt::hresult_error when XAML refuses the read (a torn-down tree).
+        std::pair<double, double> _SidePanelTabCardRowSpan(size_t row);
+        // Judge where the stand-in belongs now, and put it there, move it or take it away. The ONE place that decides it: called
+        // after everything that can move the card's row, the view over the list, or what the card shows.
+        //   modelChanged - what the card shows may have changed (a list update, an indicator, a tab change). False for a scroll
+        //                  step, which then touches no text and no brush while the stand-in stays where it is.
+        // On a failure the stand-in is dropped whole; the next call builds a new one.
+        void _SidePanelTabCardUpdate(bool modelChanged) noexcept;
+        // Draw the stand-in at `place` (never None) with what `model` shows, building it when there is none for this session.
+        //   throws - winrt::hresult_error when XAML refuses an edit, std::bad_alloc (_SidePanelTabCardUpdate contains both).
+        void _SidePanelTabCardShow(::Agentmaster::SidePanelTabCardPlace place, const AgentSidePanelCardModel& model, bool modelChanged);
+        // Take the stand-in off the screen but keep it: the same tab's card comes and goes as the user scrolls. Its tooltips are
+        // closed (an element that vanishes under the pointer need not raise PointerExited) and its status icon holds still.
+        //   throws - winrt::hresult_error when XAML refuses an edit.
+        void _SidePanelTabCardHide();
+        // Drop the stand-in's card for good, with everything a list card lets go of when it leaves the list (its tooltips, its
+        // status icon's motions, its title's pulse). For another session (a card is never re-keyed) and after a failure.
+        void _SidePanelTabCardDropView() noexcept;
+        // Make the stand-in's frame once and see that it hangs in the right parent: INSIDE the ScrollViewer's template, right
+        // over the presenter that shows the list. There a wheel over the stand-in bubbles through the ScrollViewer and scrolls
+        // the list, and the scroll bar stays on top of it. A template without a presenter of that name (none known) hangs it over
+        // the ScrollViewer instead, where the wheel does nothing.
+        //   throws - winrt::hresult_error when XAML refuses an element or an edit.
+        void _SidePanelTabCardEnsureHost();
+        // Write the room on top of the list: one row high while the stand-in stands there (or its room is held), else none. It is
+        // the ScrollViewer's top padding, which shortens the view without moving the rows' offsets.
+        //   throws - winrt::hresult_error when XAML refuses the write.
+        void _SidePanelTabCardApplyRoom();
+        // The pointer left the list: a room held only so that a double-clicked card stayed under it is given back.
+        void _SidePanelTabCardReleaseRoom() noexcept;
+        // The ⌖ toggle was read afresh (flipped here, or adopted from a settings broadcast): off drops the scroll still owed — not a
+        // PIN's (SIDE_PANEL.md §2j), which is no tab selection the setting governs —, the light and the stand-in; on shows the
+        // stand-in when the card is out of view. The list itself does not move.
+        void _SidePanelTabCardApplySetting() noexcept;
+        // The end of a list update: the rows may have moved, and what they moved is not laid out yet.
+        void _SidePanelTabCardListUpdated() noexcept;
+        // The list has been laid out since the last pass that asked for it: judge the stand-in by the real places, and try again a
+        // scroll that met a list without a size.
+        void _SidePanelTabCardLaidOut() noexcept;
+        // The stand-in's half of _SidePanelRefreshIndicators: that patches the listed rows, and the crown only of those that have a
+        // card, while the stand-in can show a session that has neither.
+        //   rereadCacheWarm - as there.
+        void _SidePanelTabCardRefreshIndicators(bool rereadCacheWarm) noexcept;
+        // The list scrolled: judge the stand-in again, and light the card up when this was the end of the glide to it.
+        //   settled - the ScrollViewer says the scroll has come to rest (not ViewChanged's IsIntermediate).
+        void _SidePanelTabCardOnViewChanged(bool settled) noexcept;
+        // Pay a tab change's owed scroll (see _SidePanelRevealPendingNow): find the row — asking the list for one update when it
+        // has not looked for this session yet —, then leave the list alone, glide, or hop and glide on the next tick, as
+        // ::Agentmaster::PlanSidePanelTabCardScroll says. The debt is consumed before the list moves, so a refused scroll is lost,
+        // not retried for ever; a session the list does not know yet keeps it.
+        void _SidePanelRevealTabCardNow() noexcept;
+        // Light up the card of the tab on screen, once: its stand-in while that shows, else the card in the list (without either,
+        // nothing). A light still playing is replaced.
+        void _SidePanelTabCardGlow() noexcept;
+        // Start the light's motion — from the overlay's Loaded: an animation started on an element outside the live tree is lost.
+        // With Windows' animations off it stands still for a second instead.
+        //   overlay - the element that loaded; ignored unless it is the light on now.
+        void _SidePanelTabCardRunGlow(const winrt::Windows::Foundation::IInspectable& overlay) noexcept;
+        // Take the light off its card, played out or not. A no-op without one.
+        void _SidePanelTabCardEndGlow() noexcept;
+        // Run the slow clock that ends a glide nobody reported the end of, and the light. It stops itself when neither is left.
+        //   throws - winrt::hresult_error when XAML refuses the timer.
+        void _SidePanelTabCardStartClock();
+        // The clock's tick.
+        void _SidePanelTabCardTick() noexcept;
+        // The stand-in was clicked (its session is selected already): the list goes to the card's place, as for a tab change. The
+        // stand-in on top of the list has no place to go to: the click only selects.
+        //   id - the session of the stand-in that was clicked.
+        void _SidePanelTabCardClick(const std::wstring& id) noexcept;
+        // A card in the list was double-clicked: if the tab change that follows is to that session, the list stays still.
+        //   id       - the card's session.
+        //   byFinger - a touch, which leaves no pointer over the card: a room on top of the list is not held for it.
+        //   throws   - std::bad_alloc only.
+        void _SidePanelTabCardNoteJump(const std::wstring& id, bool byFinger);
+        // Was the stand-in clicked within the double-click time? The list has moved since, so the second press of a double click
+        // meant for it lands on some other card, which must not act on it.
+        bool _SidePanelTabCardJustClicked() const noexcept;
+        void _SidePanelTabCardShutdown() noexcept; // stop the clock (from ~TerminalPage; a teardown off the UI thread is caught and logged)
         std::unordered_set<std::wstring> _HostedSessionIds() const; // the ids of the managed sessions whose tab lives in THIS window (the live _claudeTabs entries) — the ONE "is this session here?" predicate the Explorer Tree's LOCAL scope provider (_WireAgentManagerContent) AND the side panel's LOCAL card list share, so the two surfaces can never disagree; defined in TerminalPage.AgentSidePanel.cpp
         AgentSidePanelCardView _SidePanelCreateCardView(const std::wstring& id); // build ONE card's empty skeleton (_SidePanelBuildCardSkeleton) and wire its select / activate / hover / the shared lazy context menu (anchored on the card, so its Tags item opens under it); the caller fills it with _SidePanelApplyCardModel(fresh=true) and inserts it
         // Agentmaster (SIDE_PANEL.md §2c / §2h): the elements every side panel card has, with NO handler wired — the card grid
@@ -6514,8 +6644,9 @@ namespace winrt::TerminalApp::implementation
         AgentSidePanelCardView _SidePanelBuildCardSkeleton(const std::wstring& id, std::wstring_view automationIdPrefix);
         // Agentmaster (SIDE_PANEL.md §2c): wire a SESSION card's gestures on its skeleton — the hover ring, click = select,
         // double-click = activate, right-click = the shared lazy session menu — each resolving the card through
-        // _sidePanelCardViews at event time (a dropped or replaced card is ignored), never by capture.
-        //   v  - the card (its root Grid owns the handlers).
+        // _SidePanelCardViewOf at event time (a dropped or replaced card is ignored), never by capture. The stand-in for the
+        // card of the tab on screen (SIDE_PANEL.md §2x) is wired here too; its click also takes the list to the card's place.
+        //   v  - the card (its root Grid owns the handlers); v.tabCard is read here, once.
         //   id - the card's session.
         //   throws - winrt::hresult_error when XAML refuses a registration; the list update's catch resets the list.
         void _SidePanelWireCardHandlers(AgentSidePanelCardView& v, const std::wstring& id);

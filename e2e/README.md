@@ -232,8 +232,9 @@ since=mark)`), then the UI.
   (2026-12-25, `test_launch_dialogs.py`; flows/23 TCM-14); TCM-F4 = asked again for a title, ⟳ goes on in the same conversation
   and Rename Automatically takes the next title of the same answer (2026-12-25,
   `test_launch_dialogs.py::test_refresh_goes_on_in_the_same_conversation`,
-  `test_tab_menu.py::test_rename_automatically_again_takes_the_next_title`; flows/23 TCM-12, TCM-14; the TCM and SP-F tests are
-  all written, not run yet). A test of
+  `test_tab_menu.py::test_rename_automatically_again_takes_the_next_title`; flows/23 TCM-12, TCM-14); SP-F9 = the card of the tab
+  on screen is always in view in the side panel (2026-12-26, `test_side_panel.py::test_the_tabs_card_stays_in_view`; flows/02
+  SP-03; the TCM and SP-F tests are all written, not run yet). A test of
   what comes AFTER such a launch uses `launchdialogs.fork_from` / `new_session_from`, which do the old submenu or the new
   dialog, whichever the build has. An existing test whose exact list the feature extends accepts every form meanwhile
   (`test_tab_menu.py::test_menu_fits_the_tab`, `DEACTIVATE_IDLE` / `DEACTIVATE_WAITING`;

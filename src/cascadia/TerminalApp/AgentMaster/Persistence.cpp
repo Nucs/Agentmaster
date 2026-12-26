@@ -1132,8 +1132,9 @@ namespace Agentmaster
         // button shown), so a newer build's button survives a save here. And what a click on ‹ › does (TAB_TRAIL.md) — GLOBAL.
         o.Set(L"sidePanelHiddenButtons", json::Value::MkStr(s.sidePanelHiddenButtons));
         o.Set(L"tabArrowsNeighbor", json::Value::MkBool(s.tabArrowsNeighbor));
-        // The header ⌖ toggle — a GLOBAL behavior preference (no per-window copy), not a new-window default.
-        o.Set(L"sidePanelScrollToSelectedTab", json::Value::MkBool(s.sidePanelScrollToSelectedTab));
+        // The ⋯ menu's ⌖ "Scroll to the selected tab" (SIDE_PANEL.md §2x) — a GLOBAL behavior preference (no per-window copy), not a
+        // new-window default.
+        o.Set(L"sidePanelTabCardInView", json::Value::MkBool(s.sidePanelTabCardInView));
         // The funnel panel's expanded sections (SIDE_PANEL.md §2l "The sections remember") — GLOBAL, written as the sections'
         // tokens ("state tag active"; "" = every section folded), never the mask's number.
         o.Set(L"sidePanelFilterSections", json::Value::MkStr(SidePanelFilterSectionTokens(s.sidePanelFilterSections)));
@@ -1524,10 +1525,11 @@ namespace Agentmaster
             s.sidePanelHiddenButtons = v.StrAt(L"sidePanelHiddenButtons");
             // A click on ‹ › (TAB_TRAIL.md "What a click on ‹ › does"): absent => along the trail, the behavior before the setting.
             s.tabArrowsNeighbor = v.BoolAt(L"tabArrowsNeighbor", false);
-            // The ⌖ scroll-to-selected-tab toggle: absent => ON, the SAME value as the struct default, so a
-            // settings.json from before the toggle existed behaves exactly like a missing file. A PRESENT
-            // false is the user's explicit OFF and wins.
-            s.sidePanelScrollToSelectedTab = v.BoolAt(L"sidePanelScrollToSelectedTab", true);
+            // ⌖ "Scroll to the selected tab" (SIDE_PANEL.md §2x): absent => ON, the SAME value as the struct default, so a
+            // settings.json from before the key existed behaves exactly like a missing file. A PRESENT
+            // false is the user's explicit OFF and wins. ⚠ Its predecessor's key, sidePanelScrollToSelectedTab, is NOT read: an
+            // OFF stored there was about a plain scroll to the nearest edge. Unread, it is kept in the file (PERSISTENCE.md §17).
+            s.sidePanelTabCardInView = v.BoolAt(L"sidePanelTabCardInView", true);
             // The funnel panel's expanded sections (SIDE_PANEL.md §2l "The sections remember"): ABSENT (a file from before the
             // setting) => the default, Active within open — the SAME value as the struct default, so a pre-setting file and a
             // missing file behave alike; PRESENT => its tokens, read leniently (an unknown token is skipped), and a present ""

@@ -186,6 +186,18 @@
 // every circle's tooltip (each click case, the paused row's note, the closed circle's word on the header's Closed), name and
 // status. And the QUEUE's circle (the user's pick of 2026-12-25), last on the line: it answers to By Queue's numbers alone -
 // ringed with all three of Queued, plain with some, dimmed by "0" alone, never by a state -, its count and its texts.
+//
+// TestSidePanelTabCard pins where the card of the TAB ON SCREEN is (AgentMaster/SidePanelTabCard.h, SIDE_PANEL.md section 2x;
+// the user's request of 2026-12-26, "When user changes the selected tab, the cards in sidemenu needs to scroll to the selected
+// to have it in view", and their four picks): when a row shows whole (the slack at both edges, a view smaller than a row, no
+// size, no numbers); where a tab change takes the list - a card in view leaves it alone, one out of view rests a third of the
+// way down, the first and the last cards against the list's ends, a low list never cutting the card off, a far card hopped to
+// from the side the list comes from; where the stand-in card is - at the edge its row left by, on top when the text or a filter
+// hides it, nowhere for a session not listed yet, a hidden list, the setting off or a list under two rows, its own room never
+// making it blink; and when a glide is over - at the goal only, a hop's late event never, a refused animation answered by one
+// jump, the user's own scrolling waited out. Then a seeded sweep over random lists: after every plan the card shows whole and no
+// stand-in is left, the plan asked again after a hop is a plain glide to the same place, and the view a hop lands in has every
+// card, in the real planner (VirtualListWindow.h).
 
 #include "m5_tests.h"
 
@@ -203,6 +215,7 @@
 #include "../SidePanelPins.h" // Pin to Top: pinned cards first, the newest pin on top, the pin stamp, the re-home carry (TestSidePanelPins)
 #include "../SidePanelQueue.h" // By Queue: the numbers, the statuses, a session's queue facts, the card's mark and its tooltip (TestSidePanelQueue)
 #include "../SidePanelStats.h" // the stats row under the filter box: the per-state counts, the circles, the count's words, every circle's texts (TestSidePanelStats)
+#include "../SidePanelTabCard.h" // the card of the tab on screen: when it shows whole, where a tab change takes the list, where its stand-in is (TestSidePanelTabCard)
 #include "../SidePanelStripReveal.h" // the collapsed card's auto-hide: when the pointer is near it, and the card's next state (TestSidePanelStripReveal)
 #include "../SidePanelCardReach.h" // the collapsed card's reach: the day count, the 5-day line, the zone around the card (TestSidePanelCardReach)
 #include "../SidePanelLeatherCard.h" // the collapsed card's look and place: the leathers, the tones, the thread's path, the grain (TestSidePanelLeatherCard)
@@ -7236,5 +7249,207 @@ void TestSidePanelHeader()
         CHECK(SidePanelSearchTip(true, false).starts_with(L"Show the search box") && SidePanelSearchTip(true, false).find(L"dot") == std::wstring_view::npos,
               "search button tip: while it is hidden, what a click brings back - and no word of a dot that is not there");
         CHECK(SidePanelSearchTip(true, true).starts_with(L"Show the search box") && SidePanelSearchTip(true, true).find(L"blue dot") != std::wstring_view::npos, "search button tip: the dot explained while it shows");
+    }
+}
+
+namespace
+{
+    // One scroll plan: whether the list moves, whether it hops first, and the offsets, compared to a thousandth of a DIP (a
+    // third of a view is not a round number). Prints what came back when it differs.
+    //   got   - the plan under test.
+    //   move  - whether the list has to move.
+    //   hop   - whether it hops first.
+    //   hopTo - where it hops to; not looked at without `hop`.
+    //   to    - where it comes to rest.
+    //   what  - the case's label (the CHECK message).
+    void ExpectScroll(const SidePanelTabCardScroll& got, bool move, bool hop, double hopTo, double to, const char* what)
+    {
+        const bool ok = got.move == move && got.hop == hop && (!hop || std::fabs(got.hopTo - hopTo) < 0.001) && std::fabs(got.to - to) < 0.001;
+        if (!ok)
+        {
+            std::wprintf(L"    got move=%d hop=%d hopTo=%g to=%g, want move=%d hop=%d hopTo=%g to=%g\n", got.move ? 1 : 0, got.hop ? 1 : 0, got.hopTo, got.to, move ? 1 : 0, hop ? 1 : 0, hopTo, to);
+        }
+        CHECK(ok, what);
+    }
+}
+
+void TestSidePanelTabCard()
+{
+    std::wprintf(L"The card of the tab on screen (SidePanelTabCard.h, SIDE_PANEL.md section 2x):\n");
+
+    using Side = SidePanelTabCardSide;
+    using Place = SidePanelTabCardPlace;
+    using Step = SidePanelTabCardGlideStep;
+
+    // The worked examples: the card list's own stride, a view of ten cards, a list of a hundred (so it scrolls 5,940 DIPs).
+    const double row = 66.0;
+    const double view = 660.0;
+    const double scrollable = 100.0 * row - view;
+    const double nan = std::nan("");
+    const double inf = HUGE_VAL;
+
+    // --- does a row show whole, and if not, which way is it ---
+    {
+        CHECK(SidePanelTabCardSideOf(1300.0, row, 1000.0, view) == Side::InView, "side: a row in the middle of the view shows whole");
+        CHECK(SidePanelTabCardSideOf(998.0, row, 1000.0, view) == Side::InView && SidePanelTabCardSideOf(997.9, row, 1000.0, view) == Side::Above,
+              "side: 2 DIPs may be cut off at the top (the card's margin); more, and it is above");
+        CHECK(SidePanelTabCardSideOf(1596.0, row, 1000.0, view) == Side::InView && SidePanelTabCardSideOf(1596.1, row, 1000.0, view) == Side::Below,
+              "side: 2 DIPs may be cut off at the bottom; more, and it is below");
+        CHECK(SidePanelTabCardSideOf(0.0, row, 1000.0, view) == Side::Above && SidePanelTabCardSideOf(6534.0, row, 1000.0, view) == Side::Below, "side: the list's first and last rows, both out of view");
+        CHECK(SidePanelTabCardSideOf(1000.0, row, 1000.0, 40.0) == Side::Below && SidePanelTabCardSideOf(990.0, row, 1000.0, 40.0) == Side::Above,
+              "side: a row that sticks out at both edges of a very low view goes by its top");
+        CHECK(SidePanelTabCardSideOf(0.0, row, 1000.0, 0.0) == Side::InView && SidePanelTabCardSideOf(0.0, 0.0, 1000.0, view) == Side::InView, "side: a view or a row without a height is not judged");
+        CHECK(SidePanelTabCardSideOf(nan, row, 1000.0, view) == Side::InView && SidePanelTabCardSideOf(inf, row, 1000.0, view) == Side::InView &&
+                  SidePanelTabCardSideOf(0.0, row, nan, view) == Side::InView && SidePanelTabCardSideOf(0.0, row, 1000.0, inf) == Side::InView,
+              "side: nor is anything that is not a number");
+    }
+
+    // --- where a tab change takes the list ---
+    {
+        ExpectScroll(PlanSidePanelTabCardScroll(5.0 * row, row, 100.0, view, scrollable), false, false, 0.0, 100.0, "scroll: a card that shows whole leaves the list alone");
+        ExpectScroll(PlanSidePanelTabCardScroll(10.0 * row, row, 0.0, view, scrollable), true, false, 0.0, 440.0, "scroll: a card just below the view comes to rest a third of the way down");
+        ExpectScroll(PlanSidePanelTabCardScroll(29.0 * row, row, 2000.0, view, scrollable), true, false, 0.0, 1694.0, "scroll: a card just above the view comes to rest at the same place");
+        ExpectScroll(PlanSidePanelTabCardScroll(50.0 * row, row, 0.0, view, scrollable), true, true, 2552.0, 3080.0, "scroll: a card far below is hopped to from above, and the list glides the last 528 DIPs");
+        ExpectScroll(PlanSidePanelTabCardScroll(30.0 * row, row, 3080.0, view, scrollable), true, true, 2288.0, 1760.0, "scroll: a card far above is hopped to from below");
+        ExpectScroll(PlanSidePanelTabCardScroll(0.0, row, 300.0, view, scrollable), true, false, 0.0, 0.0, "scroll: the first card goes back to the very top");
+        ExpectScroll(PlanSidePanelTabCardScroll(0.0, row, 3080.0, view, scrollable), true, true, 528.0, 0.0, "scroll: ... from far away too");
+        ExpectScroll(PlanSidePanelTabCardScroll(99.0 * row, row, 0.0, view, scrollable), true, true, 5412.0, 5940.0, "scroll: the last card rests as high as the list's end lets it");
+        ExpectScroll(PlanSidePanelTabCardScroll(99.0 * row, row, 5940.0, view, scrollable), false, false, 0.0, 5940.0, "scroll: at the list's end the last card shows whole");
+
+        // The hop is over: asked again from there, the plan is a plain glide to the same place.
+        ExpectScroll(PlanSidePanelTabCardScroll(50.0 * row, row, 2552.0, view, scrollable), true, false, 0.0, 3080.0, "scroll: after the hop down, a plain glide");
+        ExpectScroll(PlanSidePanelTabCardScroll(30.0 * row, row, 2288.0, view, scrollable), true, false, 0.0, 1760.0, "scroll: after the hop up, a plain glide");
+        ExpectScroll(PlanSidePanelTabCardScroll(0.0, row, 528.0, view, scrollable), true, false, 0.0, 0.0, "scroll: after the hop to the list's top, a plain glide");
+        ExpectScroll(PlanSidePanelTabCardScroll(99.0 * row, row, 5412.0, view, scrollable), true, false, 0.0, 5940.0, "scroll: after the hop to its end, a plain glide");
+
+        // How far a glide may be: 1.3 views, 780 DIPs in a view of 600.
+        ExpectScroll(PlanSidePanelTabCardScroll(979.0, row, 0.0, 600.0, 6000.0), true, false, 0.0, 779.0, "scroll: 779 DIPs in a view of 600 is still one glide");
+        ExpectScroll(PlanSidePanelTabCardScroll(981.0, row, 0.0, 600.0, 6000.0), true, true, 301.0, 781.0, "scroll: 781 hops first");
+
+        // A list so low that a third of it above the card would push the card out at the bottom.
+        ExpectScroll(PlanSidePanelTabCardScroll(660.0, row, 600.0, 80.0, 6520.0), true, false, 0.0, 646.0, "scroll: in a view of 80 only 14 DIPs fit above the card");
+        ExpectScroll(PlanSidePanelTabCardScroll(660.0, row, 640.0, 50.0, 6550.0), true, false, 0.0, 660.0, "scroll: in a view lower than a card its top is what shows");
+
+        // A list that cannot scroll stays where it is, whatever it says about itself.
+        ExpectScroll(PlanSidePanelTabCardScroll(660.0, row, 0.0, view, 0.0), false, false, 0.0, 0.0, "scroll: nowhere to go");
+        ExpectScroll(PlanSidePanelTabCardScroll(660.0, row, 0.0, view, nan), false, false, 0.0, 0.0, "scroll: an extent that is not a number counts as nowhere to go");
+        ExpectScroll(PlanSidePanelTabCardScroll(660.0, row, 0.0, view, -5.0), false, false, 0.0, 0.0, "scroll: so does a negative one");
+    }
+
+    // --- where the stand-in card is ---
+    {
+        SidePanelTabCardFacts seen; // the tab's card at rest, a third of the way down
+        seen.on = true;
+        seen.listShown = true;
+        seen.listed = true;
+        seen.rowTop = 50.0 * row;
+        seen.rowHeight = row;
+        seen.offset = 3080.0;
+        seen.viewport = view;
+        seen.listHeight = view;
+        const auto with = [&seen](const auto& change) {
+            auto facts = seen;
+            change(facts);
+            return SidePanelTabCardPlaceFor(facts);
+        };
+        CHECK(SidePanelTabCardPlaceFor(SidePanelTabCardFacts{}) == Place::None, "stand-in: none for the empty facts");
+        CHECK(SidePanelTabCardPlaceFor(seen) == Place::None, "stand-in: none while the card itself shows whole");
+        CHECK(with([](auto& f) { f.offset = 5000.0; }) == Place::Top && with([](auto& f) { f.offset = 0.0; }) == Place::Bottom, "stand-in: at the edge the card left by");
+        CHECK(with([](auto& f) { f.offset = 0.0; f.on = false; }) == Place::None, "stand-in: none with the setting off, or for a tab without a session");
+        CHECK(with([](auto& f) { f.offset = 0.0; f.listShown = false; }) == Place::None, "stand-in: none while the list is not on screen");
+        CHECK(with([](auto& f) { f.listed = false; }) == Place::None, "stand-in: none for a session the list has not heard of");
+        CHECK(with([](auto& f) { f.listed = false; f.leftOut = true; }) == Place::OnTop, "stand-in: on top when the typed text or a filter hides the card");
+        CHECK(with([](auto& f) { f.leftOut = true; }) == Place::None && with([](auto& f) { f.leftOut = true; f.offset = 0.0; }) == Place::Bottom, "stand-in: a card with a row is judged by its row");
+
+        // Two rows is the least the list must be, by its whole height: the room for a card on top takes a row off the view.
+        CHECK(with([](auto& f) { f.offset = 0.0; f.listHeight = 132.0; }) == Place::Bottom && with([](auto& f) { f.offset = 0.0; f.listHeight = 131.0; }) == Place::None, "stand-in: none in a list lower than two cards");
+        CHECK(with([](auto& f) { f.listed = false; f.leftOut = true; f.listHeight = 132.0; f.viewport = 66.0; }) == Place::OnTop, "stand-in: the room it takes on top never makes the list too low for it");
+        CHECK(with([&](auto& f) { f.offset = 0.0; f.listHeight = nan; }) == Place::None && with([](auto& f) { f.offset = 0.0; f.rowHeight = 0.0; }) == Place::None, "stand-in: none before the list has a size");
+    }
+
+    // --- when a glide is over ---
+    {
+        SidePanelTabCardGlide glide; // from the hop's landing to the goal, asked at 1,000 ms
+        glide.from = 2552.0;
+        glide.to = 3080.0;
+        glide.askedMs = 1000;
+        CHECK(NextSidePanelTabCardGlideStep(glide, 3080.0, 1400, true) == Step::Over && NextSidePanelTabCardGlideStep(glide, 3079.2, 1400, true) == Step::Over, "glide: over once the list settles at its goal, a rounded offset included");
+        CHECK(NextSidePanelTabCardGlideStep(glide, 3080.0, 1400, false) == Step::Over, "glide: the clock sees it there too");
+        CHECK(NextSidePanelTabCardGlideStep(glide, 3078.0, 1400, true) == Step::Wait, "glide: not over two DIPs short of the goal");
+        CHECK(NextSidePanelTabCardGlideStep(glide, 2552.0, 1010, true) == Step::Wait && NextSidePanelTabCardGlideStep(glide, 2552.0, 2500, true) == Step::Wait, "glide: the hop's own settled event, however late, ends nothing");
+        CHECK(NextSidePanelTabCardGlideStep(glide, 2552.0, 1899, false) == Step::Wait && NextSidePanelTabCardGlideStep(glide, 2552.0, 1900, false) == Step::Jump, "glide: a list that has not moved after 900 ms is sent there without one");
+        glide.jumped = true;
+        CHECK(NextSidePanelTabCardGlideStep(glide, 2552.0, 1900, false) == Step::Over, "glide: ... once; a list that will not move either way is not asked again");
+        glide.jumped = false;
+        glide.movedMs = 1701;
+        CHECK(NextSidePanelTabCardGlideStep(glide, 2900.0, 1900, false) == Step::Wait, "glide: a list that is still moving elsewhere is waited for");
+        glide.movedMs = 1700;
+        CHECK(NextSidePanelTabCardGlideStep(glide, 2900.0, 1900, false) == Step::Over, "glide: over once it has stood still for 200 ms, wherever the user took it");
+        CHECK(NextSidePanelTabCardGlideStep(glide, 2900.0, 1800, false) == Step::Wait, "glide: never before it is due, except at the goal");
+    }
+
+    // --- random lists and tab changes: what the page relies on, against the list's own planner ---
+    {
+        SweepRandom random{ 0x7ABCA4D };
+        size_t still = 0;
+        size_t glides = 0;
+        size_t hops = 0;
+        size_t restless = 0; // the list moved although the card showed whole
+        size_t missed = 0; // it did not move although the card did not
+        size_t outside = 0; // an offset the list does not have
+        size_t cut = 0; // the card does not show whole where the list comes to rest
+        size_t twice = 0; // the card shows whole and its stand-in stands beside it
+        size_t tooLong = 0; // a glide of more than 1.3 views
+        size_t otherGoal = 0; // the plan asked again after the hop is not a plain glide to the same place
+        size_t wrongSide = 0; // the hop does not lie between where the list was and its goal
+        size_t blank = 0; // the view a hop lands in has a row without a card
+        for (int list = 0; list < 400; ++list)
+        {
+            const size_t count = 1 + random.NextIndex(1500);
+            const double stride = 37.0 + random.Next(50.0);
+            const double height = stride + random.Next(1400.0); // from a view of one card up
+            const double greatest = (std::max)(0.0, static_cast<double>(count) * stride - height);
+            for (int change = 0; change < 100; ++change)
+            {
+                const size_t index = random.NextIndex(count);
+                const double from = random.Next(greatest);
+                const double top = static_cast<double>(index) * stride;
+                const auto plan = PlanSidePanelTabCardScroll(top, stride, from, height, greatest);
+                const bool whole = SidePanelTabCardSideOf(top, stride, from, height) == Side::InView;
+                still += plan.move ? 0 : 1;
+                glides += plan.move && !plan.hop ? 1 : 0;
+                hops += plan.hop ? 1 : 0;
+                restless += whole && (plan.move || plan.to != from) ? 1 : 0;
+                missed += !whole && !plan.move ? 1 : 0;
+                outside += plan.to < 0.0 || plan.to > greatest || (plan.hop && (plan.hopTo < 0.0 || plan.hopTo > greatest)) ? 1 : 0;
+                cut += SidePanelTabCardSideOf(top, stride, plan.to, height) == Side::InView ? 0 : 1;
+                SidePanelTabCardFacts facts;
+                facts.on = facts.listShown = facts.listed = true;
+                facts.rowTop = top;
+                facts.rowHeight = stride;
+                facts.offset = plan.to;
+                facts.viewport = facts.listHeight = height;
+                twice += SidePanelTabCardPlaceFor(facts) == Place::None ? 0 : 1;
+                tooLong += std::fabs(plan.to - (plan.hop ? plan.hopTo : from)) > 1.3 * height + 0.001 ? 1 : 0;
+                if (plan.hop)
+                {
+                    const auto again = PlanSidePanelTabCardScroll(top, stride, plan.hopTo, height, greatest);
+                    otherGoal += again.move && !again.hop && std::fabs(again.to - plan.to) < 0.001 ? 0 : 1;
+                    wrongSide += (from < plan.hopTo && plan.hopTo < plan.to) || (from > plan.hopTo && plan.hopTo > plan.to) ? 0 : 1;
+                    // The page builds the cards around the row first, then hops.
+                    blank += RowsAroundRow(count, stride, index, height).Covers(RowsInSpan(count, stride, plan.hopTo, plan.hopTo + height)) ? 0 : 1;
+                }
+            }
+        }
+        CHECK(still > 1000 && glides > 1000 && hops > 30000, "sweep: every kind of tab change is well covered");
+        CHECK(restless == 0, "sweep: the list never moves for a card that shows whole");
+        CHECK(missed == 0, "sweep: it always moves for one that does not");
+        CHECK(outside == 0, "sweep: every offset is one the list has");
+        CHECK(cut == 0, "sweep: the card always shows whole where the list comes to rest");
+        CHECK(twice == 0, "sweep: a card the list was taken to never has a stand-in as well");
+        CHECK(tooLong == 0, "sweep: no glide is longer than 1.3 views");
+        CHECK(otherGoal == 0, "sweep: after a hop, one plain glide to the same place");
+        CHECK(wrongSide == 0, "sweep: a hop always lands on the side the list comes from");
+        CHECK(blank == 0, "sweep: the view a hop lands in has every card");
     }
 }

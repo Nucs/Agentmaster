@@ -5,7 +5,7 @@
 **What shipped.** 0.7.9: a panel that belongs to the window, docked LEFT of the terminal (⇄ flips it): the
 session cards (state dot, folder color band, draft dots, timing, tag ribbons, filter box, the board's sort,
 per-window LOCAL / GLOBAL) over the summary of the session you are in; card click = peek; ⌖ scrolls to the
-selected tab's card; **Sum** hides the summary so the cards fill the panel (a card's hover then shows no rich card —
+selected tab's card (a plain scroll until 2026-12-26, below); **Sum** hides the summary so the cards fill the panel (a card's hover then shows no rich card —
 a feature, SP-K2); **+** opens the
 launch row in a card at the click; per-window splitters; « collapses. 0.8.0: the card list is virtualized and
 a card costs no composition node; the **+** card opens with its folder list ready; one click on Launch
@@ -30,7 +30,9 @@ the filters keep filtering (SP-23), and ‹ › by the terminal; Closed steps th
 strip in the ⋯ menu shows or hides each button in every window, and ‹ › go back, or to the tab beside (SP-25). The same day (NOT
 BUILT): the funnel filters by the Prompt Queue, and a card shows how many prompts wait and whether they go (SP-26). And (NOT
 BUILT) the + card takes the session's first message and its title, with titles suggested by the AI, and is the dialog of every
-"Open New Session Here…"; "Fork session…" opens a dialog of its own (SP-05, SP-12, flows/23 TCM-14).
+"Open New Session Here…"; "Fork session…" opens a dialog of its own (SP-05, SP-12, flows/23 TCM-14). 2026-12-26 (NOT BUILT): the
+card of the tab on screen is always in view — a tab change glides the list to it and lights it up, it sticks to the edge it leaves
+by, and it stands on top of the list when the typed text or a filter hides it (SP-03).
 
 ## Lifecycle model
 
@@ -114,7 +116,8 @@ click back into the terminal; double-click jumps to a card's tab.
    Idle; the list does not scroll; the summary shows B. *Do:* right-click B's card again and close the menu WITHOUT a
    choice (Esc; again, a click on the panel's count line). *Expect:* the same each time: B stays selected, the list
    stays. *Do:* click into A's terminal. *Expect:* the peek ends: A's card selected and, with ⌖ on, scrolled into
-   view. *Check:* [LOG] after each close, `[sidepanel] focus came back to the terminal from <origin>, not by a click
+   view (since 2026-12-26, NOT BUILT: the list stays, and A's card is stuck to its top edge — SP-03). *Check:* [LOG] after each
+   close, `[sidepanel] focus came back to the terminal from <origin>, not by a click
    into it: the selection stays on <B8> (the focused tab shows <A8>; …)` — `<origin>` says how the menu handed
    focus back (`nowhere (…)` as read in WinUI's source, or the closed menu's own element); `e2e/suites/
    test_side_panel.py::test_card_menu_keeps_the_peek` (`needs_fix("SP-K3")`).
@@ -192,17 +195,54 @@ click back into the terminal; double-click jumps to a card's tab.
 
 ---
 
-### SP-03 · ⌖ keeps the selected tab's card in view
+### SP-03 · The card of the tab on screen is always in view (⌖)
 
-> **Since** 0.7.9 · **P1** · **Needs** 40+ sessions in one window (mock) · **Spec** SIDE_PANEL.md §2a, §2f
+> **Since** 0.7.9 as a plain scroll to the nearest edge; what is below since 2026-12-26 (NOT BUILT) · **P1** · **Needs** six sessions
+> and a card list 3 to 4 cards tall for phases 1–6, 40+ sessions (mock) for phase 7 · **Spec** SIDE_PANEL.md §2a, §2x, §2f
+
+**Promise.** Changing the tab always leaves its card in sight, and nothing else moves the list. A card out of view is glided to and
+stops a third of the way down, and the card lights up for a second, moved or not; only a double-click on the card itself changes the
+tab without either. While the tab stays, its card sticks to the edge it left by; hidden by the typed text or a filter, it stands on
+top of the list.
 
 **Phases**
-1. **Far card.** *Do:* 40 sessions; select a tab whose card is far below the view. *Expect:* the list jumps
-   (unanimated) so that card is in view; the rows around it exist (virtualized list).
-2. **Toggle off.** *Do:* ⋯ ▸ Scroll to the selected tab (the ⌖ button on 0.8.x; global, broadcast to every
-   window). *Expect:* selecting tabs no longer scrolls the list.
-3. **A new session** (launch) → its card starts at the TOP (MOST ACTIVE / MOST RECENT), so ⌖ does not drag
-   the list to the bottom.
+1. **A card out of view.** *Do:* NEWEST order, the first card's tab on screen; click the tab of the fourth card. *Expect:* the list
+   glides (under half a second) until that card is a third of the way down, whole; it lights up — a white ring and a shine — and is
+   an ordinary selected card again after a second. The keyboard stays in the terminal. *Check:* [LOG] `[sidepanel] tab card <sid8>:
+   row 3, 0 -> <offset> (window <w8>)`.
+2. **A card in view.** *Do:* click the tab of the card above it. *Expect:* the list does not move; the card lights up. *Check:* [LOG]
+   `… row 2 is in view`.
+3. **The card leaves the view.** *Do:* turn the wheel over the list to its end. *Expect:* as the card's row passes the top edge, the
+   card sticks there, over the list, with a shadow below it and ▲ at the right end of its band; no other card moves, and the list
+   stays where the wheel left it. Its hover and its right-click menu are the card's; the wheel over it turns the list. *Do:* click
+   it. *Expect:* the list glides to the card's place, a third of the way down, and the card there lights up; the stuck one is gone;
+   the tab is the same. *Check:* [LOG] `[nav] sidepanel tab card -> its place <sid8>`. Past the bottom edge it is the same with ▼.
+4. **A double-click on a card.** *Do:* double-click another card in view. *Expect:* its tab comes up; the list does not move and
+   nothing lights up. *Check:* no `tab card` line.
+5. **The typed text or a filter hides the card.** *Do:* type a text that leaves another session's card only; then the same with the
+   funnel. *Expect:* the tab's card stands on top, one row above the first card of the list: the stuck card's look, without an arrow
+   and without any words about it. Empty the box / clear the filter: it is gone. *Check:* [LOG] on a tab change meanwhile, `… hidden by
+   the text or a filter, so on top of the list`.
+6. **⌖ off.** *Do:* ⋯ ▸ Scroll to the selected tab. *Expect:* a tab change moves nothing, lights nothing and shows no stuck card, in
+   every window; settings.json `sidePanelTabCardInView` is false. *Do:* pick it again. *Expect:* the list goes to the tab's card at
+   once.
+7. **A far card.** *Do:* 40+ sessions; click the tab whose card is the last. *Expect:* the list hops, then glides about a screen; no
+   empty stretch; the rows around the card exist (virtualized list). *Check:* [LOG] the line says `after a hop`.
+8. **A new session** (launch) → its card is the first (MOST ACTIVE: right under the Running ones; MOST RECENT), and the list goes there.
+
+**Edge cases**
+- **E1 Send a prompt with the list scrolled down** (MOST RECENT) → the card becomes the first; the list stays; the card sticks to the
+  top edge.
+- **E2 A collapsed panel, or the AI view** → a tab change meanwhile is answered when the list is back.
+- **E3 A shell's tab, the Agent Manager page, Closed's third view, a list less than two cards tall** → no stuck card.
+- **E4 `/clear` in the tab** → the stuck card goes on with the new conversation; the list does not move.
+- **E5 A double-click on a listed card while a hidden card is on top** → the cards stay in place until the pointer has left the list,
+  then move up by one row.
+- **E6 The first start of this build** → ⌖ is on, also in a profile where the older scroll was off.
+- **E7 Windows' animations off** → the list still gets there; the light stands still for a second.
+- **E8 Pin to Top** → its own scroll, to the top and with no light (SP-11 E1).
+
+*Tests:* `test_side_panel.py::test_the_tabs_card_stays_in_view` (phases 1–6, `needs_fix("SP-F9")`, not run yet), `TestSidePanelTabCard`.
 
 ---
 
@@ -394,7 +434,8 @@ in Settings ▸ Sessions ▸ AI SEARCH (2 hours by default).
 5. **Shared conversation.** *Do:* open the Sessions page, turn its AI on. *Expect:* its list is the side panel's; a follow-up
    asked on the page replaces the side panel's list too.
 6. **Toggle off.** *Do:* type text without Enter, click **AI**. *Expect:* the text stays and filters the cards at once; the
-   cards are current (a session launched meanwhile is listed); ⌖ scrolls to the focused tab's card. *Check:* [LOG]
+   cards are current (a session launched meanwhile is listed), and the list goes to the focused tab's card if the tab was
+   changed meanwhile (SP-03 E2). *Check:* [LOG]
    `[nav] sidepanel ai off box=N`.
 7. **Persist.** *Do:* close and reopen the window with AI on. *Expect:* it opens in AI mode on the last list and starts no
    claude.exe (no `process up` line until a click into the box).
@@ -460,8 +501,8 @@ of its text and the current state in its text or its check; each item does exact
 4. **Card order.** *Do:* ⋯ ▸ Card order ▸ NEWEST, then OLDEST. *Expect:* the cards re-sort at once (t2 above t1, then t1
    above t2), the Triage Board follows, settings.json `boardSort` reads `newest`, then `oldest`; the next open reads
    `Card order: OLDEST` with OLDEST checked; each entry's tip says what it sorts by.
-5. **Scroll to the selected tab.** *Do:* pick it twice. *Expect:* settings.json `sidePanelScrollToSelectedTab` off, then
-   on; the next open shows the check that matches (every open window follows — SP-03).
+5. **Scroll to the selected tab.** *Do:* pick it twice. *Expect:* settings.json `sidePanelTabCardInView` off, then on (until
+   2026-12-26 the key was `sidePanelScrollToSelectedTab`); the next open shows the check that matches (every open window follows — SP-03).
 6. **Dock.** *Do:* ⋯ ▸ Dock on the right. *Expect:* the panel moves right and the line reads `+ Sum ⋯` against the
    window's right edge (on a 2026-12-25 build the six tools mirrored, `‹ ›` at the line's left end); the next open hangs from ⋯'s
    right edge, reads `Dock on the left`, and the collapse symbol is `»`. *Do:* Dock on the left. *Expect:* back, the line `⋯ Sum +` again.

@@ -16,9 +16,11 @@
 //            Lenses: it also drives the Manager lens), double-click ACTIVATES (jump to the tab,
 //            cross-window), right-click shows THE session context menu — the exact lazily-filled
 //            MenuFlyout the board card / tree row shows (AgentManagerContent::BuildSessionMenuFor).
-//            The ⋯ menu's ⌖ item (GLOBAL AppSettings::sidePanelScrollToSelectedTab, default ON)
-//            makes SELECTING A TAB scroll this list to that tab's card — one scroll per selection,
-//            deferred to a clean tick, never moving a card that is already fully visible.
+//            The ⋯ menu's ⌖ item (GLOBAL AppSettings::sidePanelTabCardInView, default ON) keeps the card
+//            of the TAB ON SCREEN in view (SIDE_PANEL.md §2x): a tab change glides this list to that
+//            card, unless it already shows whole, and lights it up; while the tab stays on screen the
+//            list never moves by itself, and a STAND-IN for the card sticks to the edge it left by, or
+//            stands on top of the list while the typed text or a filter hides it.
 //   "⋯"   (SIDE_PANEL.md §2i) — the header's last button: a menu with the panel's settings and the
 //            collapse (Dock on the left / right · Scroll to the selected tab · Card scope ▸ · Card
 //            order ▸ · Collapse the side panel), rebuilt from the live state at every open.
@@ -122,6 +124,7 @@
 #include "AgentMaster/SidePanelFilters.h" // the funnel's FILTERS: the facets, the matcher, the chips, the record's edits (SIDE_PANEL.md §2l)
 #include "AgentMaster/SidePanelQueue.h" // BY QUEUE: the numbers and statuses, a session's queue facts, the card's mark and its tooltip (SIDE_PANEL.md §2l)
 #include "AgentMaster/SidePanelHeader.h" // the HEADER LINE: where each button stands in both docks, which the user hid, the panel's narrowest width, the Search button's words (SIDE_PANEL.md §2w)
+#include "AgentMaster/SidePanelTabCard.h" // the card of the TAB ON SCREEN: when it shows whole, where a tab change takes the list, where its stand-in is, when a glide is over (SIDE_PANEL.md §2x)
 #include "AgentMaster/SidePanelHistory.h" // the closed sessions: the three views, their scopes, text rule, facts, order, ranges and divider geometry (SIDE_PANEL.md §2r, §2w)
 #include "AgentMaster/SidePanelStats.h" // the STATS ROW under the filter box: the per-state counts, the circles and how each looks, the count's words, every circle's texts (SIDE_PANEL.md §2s)
 #include "AgentMaster/SidePanelStripReveal.h" // SidePanelStripPointerNear / NextSidePanelStripReveal — when the collapsed panel's floating card shows (SIDE_PANEL.md §2m)
@@ -133,6 +136,7 @@
 #include "AgentMaster/SessionTitler.h" // AiRetitlesInProgress / AiRetitleInProgress — the cards whose title pulses while the AI writes a new one (AI_TITLES.md §13)
 
 #include <algorithm>
+#include <array> // the four strengths of a soft shadow, the light's key frames (SIDE_PANEL.md §2x)
 #include <bit> // std::popcount — how many filters a facet mask holds (the build's log line, the [nav] lines; SIDE_PANEL.md §2l)
 #include <chrono> // kCardTipDelay (the Internal.h card-tip hold-back) + the tip helpers' delay overrides
 #include <cmath>
@@ -143,6 +147,7 @@
 #include <shobjidl.h> // IFileOpenDialog — required BY AgentManagerContent.Internal.h's PickProgram helper (per-TU anonymous-namespace copy)
 #include <string_view> // the list update's duplicate-id belt (a set of views into the snapshot's ids)
 #include <unordered_set>
+#include <utility> // std::exchange / std::pair — the light taken off its card, a row's top and height (SIDE_PANEL.md §2x)
 #include <vector>
 
 using namespace winrt::Windows::Foundation;
@@ -309,11 +314,13 @@ namespace
     // separate card elements), so the card's key must never collide with an id: the U+001F prefix is a control
     // character no session id (a GUID, or our minted Codex handle) can contain.
     //   id      — the card's session id.
+    //   tabCard — the stand-in for the card of the tab on screen (SIDE_PANEL.md §2x): that session's card in the list can be
+    //             armed at the same time, on an element of its own, so the stand-in has a key of its own.
     //   returns — the card's surface key.
     //   throws  — std::bad_alloc on allocation failure only.
-    std::wstring SidePanelToolTipKey(const std::wstring& id)
+    std::wstring SidePanelToolTipKey(const std::wstring& id, bool tabCard = false)
     {
-        return std::wstring{ L"\x1F" L"sidepanel:" } + id;
+        return std::wstring{ tabCard ? L"\x1F" L"sidepanel-tab:" : L"\x1F" L"sidepanel:" } + id;
     }
 
     // The SURFACE KEY of a side-panel card's NOTE GLYPH hover card (SESSION_NOTES.md §4c): the key its content signature and
@@ -1397,12 +1404,14 @@ namespace
         return a.kind == b.kind && a.facet == b.facet && a.stateBit == b.stateBit && a.minutes == b.minutes && a.tag == b.tag;
     }
 
-    // The first element named `name` in the visual tree under `root`, depth first — a template part of the filter box.
+    // The first element named `name` in the visual tree under `root`, depth first — a template part of the filter box, or of the
+    // cards' ScrollViewer.
     //   root    - where to look; its own name is not tested.
     //   name    - the x:Name to find.
     //   returns - the element, or null (the template is not applied yet, or it has no such part).
-    //   throws  - what the visual tree calls throw (hresult_error); the one caller contains it.
-    // The tree under a TextBox is a dozen elements, so the walk is cheap.
+    //   throws  - what the visual tree calls throw (hresult_error); the callers contain it.
+    // ⚠ Only for a part that comes early: the tree under a TextBox is a dozen elements, and the ScrollViewer's presenter is the
+    // first leaf of its template, found before the walk enters the list below it.
     FrameworkElement SidePanelFindDescendant(const DependencyObject& root, std::wstring_view name)
     {
         const int count = VisualTreeHelper::GetChildrenCount(root);
@@ -2464,6 +2473,175 @@ namespace winrt::TerminalApp::implementation
         bool hooked{ false }; // the Root() outside-press hook is registered (once per page)
     };
 
+    // The card of the TAB ON SCREEN (SIDE_PANEL.md §2x, TerminalPage::_sidePanelTabCard): whose it is, what the last list update
+    // said about it, the stand-in drawn for it, and the one scroll and the one light a tab change brings. The rules are
+    // AgentMaster/SidePanelTabCard.h's; the members of TerminalPage named _SidePanelTabCard* act on this. UI thread only.
+    struct AgentSidePanelTabCard
+    {
+        // --- whose card ---
+        // The session of the tab on screen: "" for a tab without one and while the Agent Manager page shows. Set by every tab
+        // change, with the ⌖ toggle off too, and read afresh by every list update (_SidePanelTabCardFollowTab).
+        std::wstring id;
+        size_t rowHint{ 0 }; // the row it was found at last, tried first (_SidePanelTabCardRow)
+
+        // --- what the last list update said ---
+        std::wstring judgedId; // the session it looked for. ⚠ The next two speak of THIS session: compare it with `id` first
+        bool leftOut{ false }; // the typed text or a filter keeps its card out of the list
+        AgentSidePanelCardModel leftOutModel; // what that card would show: it has no row, so no row model
+        // The rows were edited and the edits wait for their layout: until then a card's layout slot says where it WAS.
+        bool layoutPending{ false };
+
+        // --- the stand-in ---
+        ::Agentmaster::SidePanelTabCardPlace place{ ::Agentmaster::SidePanelTabCardPlace::None }; // where it is drawn now
+        std::wstring viewId; // the session `view` was built for ("" without one)
+        AgentSidePanelCardView view; // the card, built and written like a list card (no `card` element = none built)
+        TextBlock arrow{ nullptr }; // ▲ / ▼ at the right end of its band: which way its place in the list is
+        // The frame it hangs in, made once: [shadeAbove][strip][shadeBelow], and the panel that holds it now.
+        StackPanel host{ nullptr };
+        Border shadeAbove{ nullptr };
+        Grid strip{ nullptr }; // holds the card, in the list's own color: nothing scrolls past in the gaps around it
+        Border shadeBelow{ nullptr };
+        winrt::Windows::UI::Xaml::Controls::Panel hostParent{ nullptr };
+        double room{ 0.0 }; // the room made for it on top of the list, as last written to the ScrollViewer (DIPs)
+        bool roomHeld{ false }; // the room is kept although nothing stands in it, so that no row moves just now
+
+        // --- where a tab change comes from ---
+        std::wstring jumpedFrom; // the session whose card in the list was double-clicked last ("" = none, or answered)
+        uint64_t jumpedAtMs{ 0 };
+        bool jumpedByFinger{ false };
+        uint64_t clickedMs{ 0 }; // when the stand-in itself was clicked last (0 = never)
+
+        // --- the scroll and the light ---
+        bool hopped{ false }; // the scroll owed now has done its hop: at most one per tab change
+        ::Agentmaster::SidePanelTabCardGlide glide; // the glide under way; read only while glowOwed
+        bool glowOwed{ false }; // the card lights up when that glide is over
+        Grid glow{ nullptr }; // the light on a card now, or null
+        Grid glowCard{ nullptr }; // the card it lies on
+        AgentOpacityRun glowRun; // its motion
+        uint64_t glowEndsMs{ 0 }; // when it is taken off again
+        winrt::Windows::UI::Xaml::DispatcherTimer clock{ nullptr }; // runs only while a light is owed or on (stopped in _SidePanelTabCardShutdown)
+    };
+
+    namespace
+    {
+        // The stand-in's shadow over the cards beside it (DIPs). It says that this card lies ON the list; without it the card
+        // under the edge would read as the next one in line.
+        constexpr double kSidePanelTabCardShadePx = 18.0;
+        constexpr std::array<double, 4> kSidePanelTabCardShade{ 0.53, 0.30, 0.095, 0.0 };
+        // The arrow at the right end of its band, and the room it takes there (DIPs).
+        constexpr double kSidePanelTabCardArrowSizePx = 11.0;
+        constexpr double kSidePanelTabCardArrowRoomPx = 14.0;
+        // The light on a card the list was taken to: a white ring on its edge, and a shine that falls this far inward (DIPs).
+        constexpr double kSidePanelTabCardGlowRingPx = 2.0;
+        constexpr double kSidePanelTabCardGlowDepthPx = 24.0;
+        constexpr std::array<double, 4> kSidePanelTabCardGlowShine{ 0.31, 0.21, 0.09, 0.0 };
+        // Its motion: there at once, full for a third of the time, then fading, fast first (a run interpolates linearly, so the
+        // curve is in the frames). It ends on 0, the overlay's still Opacity (AgentOpacityRun).
+        constexpr std::array<AgentLoopKeyFrame, 6> kSidePanelTabCardGlowKeyFrames{ { { 0.0f, 1.0f }, { 0.35f, 1.0f }, { 0.5125f, 0.62f }, { 0.675f, 0.32f }, { 0.8375f, 0.10f }, { 1.0f, 0.0f } } };
+        constexpr std::chrono::milliseconds kSidePanelTabCardGlowTime{ 1250 };
+        // How long it stands with Windows' animations off (ms), and how long its overlay may take to load before it is given up.
+        constexpr uint64_t kSidePanelTabCardGlowStillMs = 1000;
+        constexpr uint64_t kSidePanelTabCardGlowLoadMs = 1000;
+        // The clock behind the glide and the light. Slow on purpose: it only ends things, nothing is drawn by it.
+        constexpr std::chrono::milliseconds kSidePanelTabCardClock{ 120 };
+        // A double-click on a card changes the tab a moment later. A tab change that comes after this long was another one.
+        constexpr uint64_t kSidePanelTabCardJumpMs = 5000;
+
+        // The band padding of a card, as the MARGIN of whatever its band shows (the band itself has no child to pad): the title
+        // alone, or the band grid. A stand-in's right side also leaves the room of its arrow.
+        //   view    - the card.
+        //   returns - the margin. Never throws.
+        Thickness SidePanelBandMargin(const AgentSidePanelCardView& view) noexcept
+        {
+            return Thickness{ kSidePanelBandPadX, kSidePanelBandPadY, kSidePanelBandPadX + view.bandEndInset, kSidePanelBandPadY };
+        }
+
+        // A brush that lets one color fade out along a line: the stand-in's shadow, and the shine of a card that lights up. Four
+        // stops bend the falloff the way a blur does; a straight ramp would show an edge where it ends.
+        //   color      - the color; its own alpha is not used.
+        //   start, end - the line, in shares of the element's box: strongest at `start`, gone at `end`.
+        //   strengths  - the opacity at each quarter of the way, 0..1, from `start`.
+        //   returns    - the brush.
+        //   throws     - winrt::hresult_error when XAML refuses an object (off the UI thread, a torn-down core).
+        LinearGradientBrush SidePanelFadeBrush(const Color& color, const winrt::Windows::Foundation::Point& start, const winrt::Windows::Foundation::Point& end, const std::array<double, 4>& strengths)
+        {
+            LinearGradientBrush brush{};
+            brush.StartPoint(start);
+            brush.EndPoint(end);
+            for (size_t i = 0; i < strengths.size(); ++i)
+            {
+                GradientStop stop{};
+                stop.Color(ColorHelper::FromArgb(static_cast<uint8_t>(std::lround(strengths[i] * 255.0)), color.R, color.G, color.B));
+                stop.Offset(static_cast<double>(i) / static_cast<double>(strengths.size() - 1));
+                brush.GradientStops().Append(stop);
+            }
+            return brush;
+        }
+
+        // The light laid over a card the list was taken to (the user's pick "Glide, then a glow"): a white ring on the card's
+        // edge and a shine that falls inward from it. Invisible until its Opacity moves, and never hit-testable, so the card
+        // under it takes every press meanwhile.
+        //   returns - the overlay, unparented, for the card's root Grid.
+        //   throws  - winrt::hresult_error when XAML refuses an element.
+        Grid SidePanelMakeCardGlow()
+        {
+            Grid overlay{};
+            overlay.IsHitTestVisible(false);
+            overlay.Opacity(0.0); // the still value the motion ends on (AgentOpacityRun)
+            Border ring{}; // CHILDLESS like every rounded shape of a card (UI_THREAD.md §10h)
+            ring.BorderBrush(SolidColorBrush{ Colors::White() });
+            ring.BorderThickness(ThicknessHelper::FromUniformLength(kSidePanelTabCardGlowRingPx));
+            ring.CornerRadius(CornerRadiusHelper::FromUniformRadius(kSidePanelCardCornerRadius));
+            overlay.Children().Append(ring);
+            Grid shine{}; // inside the ring, so the two never add up on the edge
+            shine.Margin(ThicknessHelper::FromUniformLength(kSidePanelTabCardGlowRingPx));
+            // One fade per side, each from its own edge inward; they overlap in the corners, as the blur they stand for does.
+            const auto side = [&shine](const winrt::Windows::Foundation::Point& from, const winrt::Windows::Foundation::Point& to) {
+                Border fade{};
+                fade.Background(SidePanelFadeBrush(Colors::White(), from, to, kSidePanelTabCardGlowShine));
+                shine.Children().Append(fade);
+                return fade;
+            };
+            const auto top = side({ 0.0f, 0.0f }, { 0.0f, 1.0f });
+            top.Height(kSidePanelTabCardGlowDepthPx);
+            top.VerticalAlignment(VerticalAlignment::Top);
+            const auto bottom = side({ 0.0f, 1.0f }, { 0.0f, 0.0f });
+            bottom.Height(kSidePanelTabCardGlowDepthPx);
+            bottom.VerticalAlignment(VerticalAlignment::Bottom);
+            const auto left = side({ 0.0f, 0.0f }, { 1.0f, 0.0f });
+            left.Width(kSidePanelTabCardGlowDepthPx);
+            left.HorizontalAlignment(HorizontalAlignment::Left);
+            const auto right = side({ 1.0f, 0.0f }, { 0.0f, 0.0f });
+            right.Width(kSidePanelTabCardGlowDepthPx);
+            right.HorizontalAlignment(HorizontalAlignment::Right);
+            overlay.Children().Append(shine);
+            return overlay;
+        }
+
+        // The stand-in's tooltip: the card's own facts, then why it stands here and what a click does, in place of the list
+        // card's last paragraph ("Click to select …"). The user does not want to be told whose card it is ("dont say 'your tab
+        // ...'"), so the words are about the card's place only.
+        //   cardTip - the list card's tooltip text (SidePanelCardModelFor's); its last paragraph is dropped.
+        //   place   - where the stand-in is drawn.
+        //   returns - the text.
+        //   throws  - std::bad_alloc only.
+        std::wstring SidePanelTabCardTip(const std::wstring& cardTip, ::Agentmaster::SidePanelTabCardPlace place)
+        {
+            const std::wstring facts = cardTip.substr(0, cardTip.rfind(L"\n\n")); // no such paragraph: all of it
+            switch (place)
+            {
+            case ::Agentmaster::SidePanelTabCardPlace::OnTop:
+                return facts + L"\n\nIt stands on top of the list because the typed text or a filter hides it.\nClick to select \x00B7 right-click for actions.";
+            case ::Agentmaster::SidePanelTabCardPlace::Bottom:
+                return facts + L"\n\nIts place in the list is further down.\nClick to go there \x00B7 right-click for actions.";
+            case ::Agentmaster::SidePanelTabCardPlace::Top:
+            case ::Agentmaster::SidePanelTabCardPlace::None: // never drawn, so never read
+                break;
+            }
+            return facts + L"\n\nIts place in the list is further up.\nClick to go there \x00B7 right-click for actions.";
+        }
+    }
+
     namespace
     {
         // The divider band's height over the first closed card (DIPs): its words and rule, above the card's own box.
@@ -3039,6 +3217,9 @@ namespace winrt::TerminalApp::implementation
         _sidePanelHistoryScopes = ((_windowRecord.sidePanelHistoryScopes >= 0) ? static_cast<uint32_t>(_windowRecord.sidePanelHistoryScopes) : _appSettings.sidePanelHistoryScopes) &
                                   ::Agentmaster::kSidePanelHistoryAllScopes;
         _sidePanelHistory = std::make_shared<AgentSidePanelHistoryState>();
+        // The card of the tab on screen (SIDE_PANEL.md §2x): made for the page's life, like the history's state. It knows no session
+        // until the startup's restore is done; the first list update after that finds the restored tab's.
+        _sidePanelTabCard = std::make_shared<AgentSidePanelTabCard>();
         // The card-list SCOPE is per-window ONLY: the record's flag (absent == false), never an
         // AppSettings default — the user's contract is that every window starts on ITS OWN tabs
         // (LOCAL), and a fleet-wide (GLOBAL) view is an explicit choice that stays with the window
@@ -3827,10 +4008,22 @@ namespace winrt::TerminalApp::implementation
         // layout pass, so the pass may edit the list synchronously (no blank frame while a wheel scroll runs).
         // Weak page capture and no element capture: the ScrollViewer owns this handler (no element -> handler ->
         // element cycle — the 2026-10-14 leak class).
-        _sidePanelCardsScroll.ViewChanged([weakThis](const IInspectable&, const ScrollViewerViewChangedEventArgs&) {
+        _sidePanelCardsScroll.ViewChanged([weakThis](const IInspectable&, const ScrollViewerViewChangedEventArgs& e) {
             if (const auto self = weakThis.get())
             {
                 self->_SidePanelOnCardsViewChanged();
+                // After the pass: is the card of the tab on screen in view still, and did the glide to it just end (SIDE_PANEL.md
+                // §2x)? noexcept.
+                self->_SidePanelTabCardOnViewChanged(/*settled*/ !e.IsIntermediate());
+            }
+        });
+        // A room on top of the list that is held only for a pointer over the cards (SIDE_PANEL.md §2x) is given back once the
+        // pointer has left. An exit that bubbles up from one card on the way to the next is not that.
+        _sidePanelCardsScroll.PointerExited([weakThis](const IInspectable& sender, const PointerRoutedEventArgs& e) {
+            const auto self = weakThis.get();
+            if (self && self->_sidePanelTabCard && self->_sidePanelTabCard->roomHeld && !PointerStillWithin(sender, e))
+            {
+                self->_SidePanelTabCardReleaseRoom(); // noexcept
             }
         });
         // A taller (or shorter) viewport needs other rows — the "Sum" toggle, a splitter drag, a window resize. A
@@ -4324,7 +4517,7 @@ namespace winrt::TerminalApp::implementation
                                           (_sidePanelHistoryScopes ? L" sess-scopes=" + ::Agentmaster::SidePanelHistoryScopeTokens(_sidePanelHistoryScopes) : std::wstring{}) +
                                           (_sidePanelGlobal ? L" scope=global" : L" scope=local") +
                                           L" filters=" + std::to_wstring(std::popcount(::Agentmaster::SidePanelActiveFacets(_sidePanelFilters, false))) +
-                                          (_appSettings.sidePanelScrollToSelectedTab ? L" scroll-to-tab=on" : L" scroll-to-tab=off") +
+                                          (_appSettings.sidePanelTabCardInView ? L" scroll-to-tab=on" : L" scroll-to-tab=off") +
                                           (_appSettings.sidePanelOnLeft ? L" dock=left\n" : L" dock=right\n"));
     }
 
@@ -4851,6 +5044,7 @@ namespace winrt::TerminalApp::implementation
                 view.glyph->SetHostShown(!_SidePanelCardsHidden());
             }
         }
+        _SidePanelTabCardUpdate(/*modelChanged*/ true); // the stand-in goes and comes with the list (SIDE_PANEL.md §2x); noexcept
         // The AI search's result cards move with the panel itself: shown whenever the expanded panel shows the AI view.
         for (const auto& [resultId, result] : _sidePanelAiResultViews)
         {
@@ -5435,6 +5629,12 @@ namespace winrt::TerminalApp::implementation
             const auto row = byId.find(id);
             _SidePanelApplyCardTipMode(view, id, /*rebuildTags*/ true, row != byId.end() ? row->second : nullptr);
         }
+        // The stand-in (SIDE_PANEL.md §2x), shown or not: it is kept while its tab is on screen, so it must know the mode too.
+        if (_sidePanelTabCard->view.card)
+        {
+            const auto row = byId.find(_sidePanelTabCard->viewId);
+            _SidePanelApplyCardTipMode(_sidePanelTabCard->view, _sidePanelTabCard->viewId, /*rebuildTags*/ true, row != byId.end() ? row->second : nullptr);
+        }
         _ScheduleWindowRecordSave();
         _SidePanelPersistDefaults(/*width*/ false, /*split*/ false, /*collapsed*/ false, /*summaryHidden*/ true);
     }
@@ -5657,17 +5857,18 @@ namespace winrt::TerminalApp::implementation
     }
 
     // The ⋯ menu's ⌖ item (SIDE_PANEL.md §2i): flip the GLOBAL "scroll to the selected tab" preference
-    // (AppSettings::sidePanelScrollToSelectedTab). Persisted as a freshest-disk RMW of that ONE field — the
+    // (AppSettings::sidePanelTabCardInView, SIDE_PANEL.md §2x). Persisted as a freshest-disk RMW of that ONE field — the
     // dock flip's recipe, because another window may have saved other settings since this one loaded, and
     // writing this window's whole copy back would regress them. Then, UNLIKE the dock flip, broadcast LIVE:
     // a behavior switch that kept doing the old thing in the other open windows until their next launch
     // would read as "the toggle is broken". The broadcast carries the struct just READ FROM DISK, never
     // this window's _appSettings — that copy can be stale on other out-of-cog fields (a summary-panel toggle
     // flipped in another window, say) and a receiver adopts a broadcast wholesale (_ApplyBroadcastSettings).
-    // Turning it ON answers "where is my tab's card?" at once — but only when the focused tab's card IS the
-    // highlighted one: a live PEEK of another card is left alone until you touch the terminal or switch tabs
-    // (scrolling away from the card you are reading would be the toggle misbehaving). Turning it OFF drops
-    // any reveal still owed, so nothing scrolls after you asked it not to.
+    // Turning it ON answers "where is my tab's card?" at once: the list goes to it as after a tab change — but only
+    // when the focused tab's card IS the highlighted one: during a live PEEK of another card the list stays (scrolling
+    // away from the card you are reading would be the toggle misbehaving), and only the stand-in appears if the tab's
+    // card is out of view. Turning it OFF drops any reveal still owed, so nothing scrolls after you asked it not to,
+    // and takes the stand-in away.
     // No parameters; returns nothing. Never throws: persistence failures are logged at the WriteAllUtf8
     // chokepoint, and the broadcast is contained here (a window mid-teardown can refuse its dispatcher hop).
     void TerminalPage::_SidePanelToggleScrollToTab()
@@ -5676,18 +5877,18 @@ namespace winrt::TerminalApp::implementation
         {
             return;
         }
-        const bool next = !_appSettings.sidePanelScrollToSelectedTab;
+        const bool next = !_appSettings.sidePanelTabCardInView;
         auto s = ::Agentmaster::LoadAppSettings();
-        s.sidePanelScrollToSelectedTab = next;
+        s.sidePanelTabCardInView = next;
         ::Agentmaster::SaveAppSettings(s);
-        _appSettings.sidePanelScrollToSelectedTab = next;
+        _appSettings.sidePanelTabCardInView = next;
         // Nothing to re-pin: the ⋯ menu's ⌖ check is read from this setting at the menu's next open.
         ::Agentmaster::LogNav(next ? L"sidepanel scroll-to-tab -> on" : L"sidepanel scroll-to-tab -> off");
         try
         {
             // Every OTHER window (the source is excluded): each hops to its own UI thread and adopts it through
-            // _ApplyBroadcastSettings -> _SidePanelApplySettings (an owed reveal dropped when it turned off; its ⋯ menu
-            // shows the new check at its next open).
+            // _ApplyBroadcastSettings -> _SidePanelApplySettings (an owed reveal and the stand-in dropped when it turned
+            // off; its ⋯ menu shows the new check at its next open).
             ::Agentmaster::BroadcastSettingsChanged(s, _windowId);
         }
         catch (...)
@@ -5696,21 +5897,15 @@ namespace winrt::TerminalApp::implementation
             // broadcast or launch. Contained so a click can never escape into the XAML event dispatch.
             ::Agentmaster::AgentLogCaughtException(L"_SidePanelToggleScrollToTab broadcast");
         }
+        _SidePanelTabCardApplySetting(); // off: nothing owed, no stand-in; on: the stand-in, if the card is out of view. noexcept
         if (!next)
         {
-            if (!_sidePanelRevealForced)
-            {
-                _sidePanelRevealPendingId.clear(); // a PIN's reveal stays (SIDE_PANEL.md §2j): the setting governs tab selections only
-            }
             return;
         }
-        if (const auto tab = _GetFocusedTab()) // null on the Agent Manager page — no tab, nothing to reveal
+        // "" on the Agent Manager page and in a shell's tab: nothing to reveal.
+        if (const auto id = _SidePanelSessionOnScreen(); !id.empty() && id == _sidePanelSelectedId)
         {
-            const auto id = _ClaudeSessionForTab(tab);
-            if (!id.empty() && id == _sidePanelSelectedId)
-            {
-                _SidePanelRevealTabCard(id);
-            }
+            _SidePanelRevealTabCard(id);
         }
     }
 
@@ -6140,14 +6335,14 @@ namespace winrt::TerminalApp::implementation
         auto weakThis = get_weak();
         // The state the items are built for, captured by each command so it can tell a still-valid click from a stale one.
         const bool dockedLeft = _appSettings.sidePanelOnLeft;
-        const bool scrollToTabOn = _appSettings.sidePanelScrollToSelectedTab;
+        const bool scrollToTabOn = _appSettings.sidePanelTabCardInView;
 
         // ⌖ — the scroll-to-tab preference, a check item.
         ToggleMenuFlyoutItem scrollToTab{};
         scrollToTab.Text(L"Scroll to the selected tab");
         scrollToTab.IsChecked(scrollToTabOn);
         scrollToTab.Icon(SidePanelMenuGlyph(kSidePanelScrollToTabGlyph));
-        AgentSetTitledTip(scrollToTab, L"Scroll to the selected tab", winrt::hstring{ L"On: selecting a tab scrolls these cards to that tab's card \x2014 a card already on screen stays put. Clicking back into the terminal after peeking at another card scrolls back to your tab's card too.\nOff: the list keeps whatever scroll position you left it at.\nSaved globally \x2014 every open window follows it at once." }, kSidePanelButtonTipDelay); // opens after 3 s of rest
+        AgentSetTitledTip(scrollToTab, L"Scroll to the selected tab", winrt::hstring{ L"On: when you change the tab, the list glides to the new tab's card and the card lights up. A card already in view only lights up; a double-click on a card here moves nothing. While you stay in the tab the list never moves by itself: a card that leaves the view sticks to the edge it left by, and one that the typed text or a filter hides stands on top of the list.\nOff: the list and its cards stay where they are.\nSaved globally \x2014 every open window follows it at once." }, kSidePanelButtonTipDelay); // opens after 3 s of rest
         AgentSetAutomationId(scrollToTab, L"am.side.scrollToTab");
         scrollToTab.Click([weakThis, scrollToTabOn](const IInspectable&, const RoutedEventArgs&) {
             if (const auto self = weakThis.get())
@@ -6155,7 +6350,7 @@ namespace winrt::TerminalApp::implementation
                 self->_SidePanelRunMenuCommand(L"scroll to the selected tab", [scrollToTabOn](TerminalPage& page) {
                     // The item flipped its own check before Click; the setting is the truth. Flip only from the state the
                     // check showed, so another window's change made while the menu was open is not undone.
-                    if (page._appSettings.sidePanelScrollToSelectedTab == scrollToTabOn)
+                    if (page._appSettings.sidePanelTabCardInView == scrollToTabOn)
                     {
                         page._SidePanelToggleScrollToTab();
                     }
@@ -6524,32 +6719,54 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
-    // The selected TAB now shows session `id` (a tab switch, or a terminal touch that ended a peek): when
-    // the ⌖ toggle is ON, owe the card list ONE scroll to that card and queue it. Recording a debt instead
-    // of scrolling on the spot is what makes it reliable: the card may not exist yet (a just-launched
-    // session's card lands on the NEXT rebuild, a collapsed panel shows no list, the filter may hide it),
-    // and a card built this very tick has no size until it is laid out — the first reveal tick that finds
-    // the card RENDERED pays it (_SidePanelRevealPendingNow).
-    // `id`: the selected tab's managed session. EMPTY means "a tab with no card" (pwsh / cmd / external) —
-    //   which, like the toggle being OFF, CANCELS any reveal still owed to the tab you just left: it must
+    // The tab on screen changed, and shows session `id` now ("" = it has none, or the Agent Manager page shows). Whose card
+    // the list has to keep in view is remembered with the ⌖ toggle off too, so turning it on finds it. With it ON the list is
+    // OWED one scroll to that card. Recording a debt instead of scrolling on the spot is what makes it reliable: the card may
+    // not exist yet (a just-launched session's card lands on the NEXT rebuild, a collapsed panel shows no list), and a card
+    // built this very tick has no size until it is laid out — the first reveal tick that finds the session's row pays it
+    // (_SidePanelRevealTabCardNow).
+    // `id`: as above. EMPTY, like the toggle being OFF, CANCELS any reveal still owed to the tab you just left: it must
     //   never fire later and scroll the list to a tab you are no longer on.
-    // Returns nothing. Throws only on allocation failure (the id copy); the queue guards its own dispatch.
+    // Returns nothing. Throws only on allocation failure (the id copies); the queue guards its own dispatch.
     void TerminalPage::_SidePanelRevealTabCard(const std::wstring& id)
     {
+        using Place = ::Agentmaster::SidePanelTabCardPlace;
         if (!_sidePanelBuilt)
         {
             return;
         }
+        auto& tc = *_sidePanelTabCard;
         // A tab selection's debt is never a pin's forced one (SIDE_PANEL.md §2j): whichever way this goes, it replaces or drops a
         // pin's unpaid scroll — the user moved to a tab, and the list follows that (or nothing) now.
         _sidePanelRevealForced = false;
-        if (id.empty() || !_appSettings.sidePanelScrollToSelectedTab)
+        _sidePanelRevealPendingId.clear();
+        // Does this change come from a double-click on this very card in the list? A double-click answers for one tab change,
+        // whichever it is: a change to any other tab first means the user went on.
+        const bool fromItsCard = !id.empty() && tc.jumpedFrom == id && ::GetTickCount64() - tc.jumpedAtMs < kSidePanelTabCardJumpMs;
+        tc.jumpedFrom.clear();
+        const bool hadRoom = tc.place == Place::OnTop || tc.roomHeld; // a room on top of the list, for the tab just left
+        tc.id = id;
+        tc.hopped = false;
+        tc.glowOwed = false; // the light belonged to the tab just left
+        _SidePanelTabCardEndGlow();
+        tc.roomHeld = false;
+        const bool wanted = !id.empty() && _appSettings.sidePanelTabCardInView;
+        if (wanted && fromItsCard)
         {
-            _sidePanelRevealPendingId.clear();
-            return;
+            // The card is under the pointer: the list stays exactly as it is, and nothing has to point the card out. That goes for
+            // the room on top as well — taking it away would pull every card up by one — so it waits until the pointer has left
+            // the list (_SidePanelTabCardReleaseRoom). A finger leaves no pointer behind: nothing to wait for.
+            tc.roomHeld = hadRoom && !tc.jumpedByFinger;
         }
-        _sidePanelRevealPendingId = id; // a newer selection REPLACES an older unpaid debt — only the last tab counts
-        _SidePanelQueueReveal();
+        else if (wanted)
+        {
+            // From one left-out card to the next: the list has to be asked about the new one first (the tick does). The room stays
+            // made until it has answered, or every card would hop up and down once in between.
+            tc.roomHeld = hadRoom && _SidePanelTabCardRow() == SIZE_MAX;
+            _sidePanelRevealPendingId = id; // a newer selection REPLACES an older unpaid debt — only the last tab counts
+        }
+        _SidePanelTabCardUpdate(/*modelChanged*/ true); // at once: the stand-in never shows the tab before
+        _SidePanelQueueReveal(); // a no-op without a debt
     }
 
     // Coalesce the owed reveal onto ONE Low-priority dispatcher tick. LOW on purpose: the tick must run
@@ -6587,7 +6804,8 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
-    // The reveal tick's body: pay the owed scroll when its session is a LISTED row. A row outside the realized range
+    // The reveal tick's body. A tab change's reveal is _SidePanelRevealTabCardNow's (SIDE_PANEL.md §2x). What this function
+    // pays itself is a PIN's (SIDE_PANEL.md §2j), when its session is a LISTED row. A row outside the realized range
     // has no card (SIDE_PANEL.md §2f), so the rows around it are realized first (RowsAroundRow: wherever the minimum
     // scroll leaves the viewport, its rows exist, and the scroll that follows needs no second pass). UpdateLayout
     // then — a card created by the rebuild or the realize pass that preceded this tick has no size until measured,
@@ -6608,9 +6826,14 @@ namespace winrt::TerminalApp::implementation
         {
             return; // collapsed / covered by the AI view: the expand path or the view's close re-queues; nothing owed: a stale tick
         }
-        if (!_appSettings.sidePanelScrollToSelectedTab && !_sidePanelRevealForced)
+        if (!_appSettings.sidePanelTabCardInView && !_sidePanelRevealForced)
         {
             _sidePanelRevealPendingId.clear(); // switched off (here or by a broadcast) after the request was made
+            return;
+        }
+        if (!_sidePanelRevealForced)
+        {
+            _SidePanelRevealTabCardNow(); // noexcept
             return;
         }
         // (A PIN's reveal — _sidePanelRevealForced, SIDE_PANEL.md §2j — is paid with ⌖ off too: it is the answer to the user's
@@ -6654,6 +6877,819 @@ namespace winrt::TerminalApp::implementation
         catch (...)
         {
             ::Agentmaster::AgentLogCaughtException(L"_SidePanelRevealPendingNow");
+        }
+    }
+
+    // ---- The card of the tab on screen (SIDE_PANEL.md §2x) ------------------------------------------------------------
+    // The user's request of 2026-12-26: "When user changes the selected tab, the cards in sidemenu needs to scroll to the
+    // selected to have it in view." Their picks, on working mock-ups: "A third down, if needed" · "Glide, then a glow" · "Stick
+    // it to the edge" · "Its card on top", for the last one "as its sticked to the edge without filter or search" — one stuck
+    // card for both.
+    // HOW: the list is one ScrollViewer over rows of one height (§2f), so a row's number is its place. A tab change owes the
+    // list one scroll, paid on a Low tick by the ScrollViewer's own animated ChangeView, and the card lights up when that is
+    // over. Everything else that moves a row or the view over it (the user's wheel, a list update, a filter, a resize) only
+    // asks where the stand-in belongs now. So the list moves at a tab change and at a click on the stand-in, and at nothing
+    // else of ours.
+    // The contracts are in TerminalPage.h; the comments here say why a step is made the way it is.
+
+    std::wstring TerminalPage::_SidePanelSessionOnScreen()
+    {
+        if (_startupState != StartupState::Initialized)
+        {
+            return {};
+        }
+        const auto tab = _GetFocusedTab(); // null while the Agent Manager page shows
+        return tab ? _ClaudeSessionForTab(tab) : std::wstring{};
+    }
+
+    std::wstring TerminalPage::_SidePanelTabCardFollowTab()
+    {
+        if (!_appSettings.sidePanelTabCardInView)
+        {
+            return {};
+        }
+        auto id = _SidePanelSessionOnScreen();
+        auto& tc = *_sidePanelTabCard;
+        if (tc.id != id)
+        {
+            if (!_sidePanelRevealForced && !tc.id.empty() && _sidePanelRevealPendingId == tc.id)
+            {
+                _sidePanelRevealPendingId = id;
+            }
+            tc.id = id;
+        }
+        return id;
+    }
+
+    AgentSidePanelCardView* TerminalPage::_SidePanelCardViewOf(const std::wstring& id, bool tabCard) noexcept
+    {
+        if (tabCard)
+        {
+            return _sidePanelTabCard && _sidePanelTabCard->view.card && _sidePanelTabCard->viewId == id ? &_sidePanelTabCard->view : nullptr;
+        }
+        const auto it = _sidePanelCardViews.find(id);
+        return it != _sidePanelCardViews.end() ? &it->second : nullptr;
+    }
+
+    size_t TerminalPage::_SidePanelTabCardRow() noexcept
+    {
+        auto& tc = *_sidePanelTabCard;
+        if (tc.id.empty())
+        {
+            return SIZE_MAX;
+        }
+        // The open rows alone: the session of a tab is open, and the closed rows below them can be thousands.
+        const size_t open = (std::min)(_sidePanelOpenRowCount, _sidePanelRowIds.size());
+        if (tc.rowHint < open && _sidePanelRowIds[tc.rowHint] == tc.id)
+        {
+            return tc.rowHint;
+        }
+        const auto end = _sidePanelRowIds.begin() + static_cast<std::ptrdiff_t>(open);
+        const auto row = std::find(_sidePanelRowIds.begin(), end, tc.id);
+        if (row == end)
+        {
+            return SIZE_MAX;
+        }
+        tc.rowHint = static_cast<size_t>(row - _sidePanelRowIds.begin());
+        return tc.rowHint;
+    }
+
+    std::pair<double, double> TerminalPage::_SidePanelTabCardRowSpan(size_t row)
+    {
+        if (!_sidePanelTabCard->layoutPending && row >= _sidePanelRealizedFirst && row < _sidePanelRealizedLast)
+        {
+            if (const auto* const view = _SidePanelCardViewOf(_sidePanelTabCard->id, /*tabCard*/ false); view && view->card)
+            {
+                const auto slot = winrt::Windows::UI::Xaml::Controls::Primitives::LayoutInformation::GetLayoutSlot(view->card);
+                if (slot.Height > 0.0f) // 0: a card that was never laid out
+                {
+                    return { static_cast<double>(slot.Y), static_cast<double>(slot.Height) };
+                }
+            }
+        }
+        const double stride = _sidePanelCardStride > 0.0 ? _sidePanelCardStride : kSidePanelCardDefaultStride;
+        return { static_cast<double>(row) * stride, stride };
+    }
+
+    void TerminalPage::_SidePanelTabCardUpdate(bool modelChanged) noexcept
+    {
+        if (!_sidePanelBuilt || !_sidePanelTabCard || !_sidePanelCardsScroll)
+        {
+            return;
+        }
+        using Place = ::Agentmaster::SidePanelTabCardPlace;
+        auto& tc = *_sidePanelTabCard;
+        try
+        {
+            ::Agentmaster::SidePanelTabCardFacts facts;
+            facts.on = _appSettings.sidePanelTabCardInView && !tc.id.empty();
+            facts.listShown = !_SidePanelCardsHidden();
+            size_t row = SIZE_MAX;
+            if (facts.on && facts.listShown)
+            {
+                row = _SidePanelTabCardRow();
+                facts.listed = row < _sidePanelRowModels.size(); // SIZE_MAX, no row, is past every list
+                facts.leftOut = tc.leftOut && tc.judgedId == tc.id;
+                facts.rowHeight = _sidePanelCardStride > 0.0 ? _sidePanelCardStride : kSidePanelCardDefaultStride;
+                if (facts.listed)
+                {
+                    const auto [top, height] = _SidePanelTabCardRowSpan(row);
+                    facts.rowTop = top;
+                    facts.rowHeight = height;
+                    facts.offset = _sidePanelCardsScroll.VerticalOffset();
+                    facts.viewport = _sidePanelCardsScroll.ViewportHeight();
+                }
+                facts.listHeight = _sidePanelCardsScroll.ActualHeight();
+            }
+            else
+            {
+                tc.roomHeld = false; // it is held for a pointer over the list, and nothing tells when that leaves a list that went away
+            }
+            auto place = ::Agentmaster::SidePanelTabCardPlaceFor(facts);
+            if (tc.layoutPending && facts.listed && row >= _sidePanelRealizedFirst && row < _sidePanelRealizedLast &&
+                (tc.place == Place::None || (tc.place != Place::OnTop && tc.viewId == tc.id)))
+            {
+                // The card is in the list, among rows an update has just edited: where it really is, is known after the next layout,
+                // a moment from now (_SidePanelTabCardLaidOut). Its row's number alone is off by what the taller cards above it add,
+                // a few DIPs that can part "in view" from "cut off", and the stand-in would flash at every update. So nothing comes
+                // or goes until then.
+                place = tc.place;
+            }
+            if (place == Place::None)
+            {
+                _SidePanelTabCardHide();
+            }
+            else
+            {
+                _SidePanelTabCardShow(place, facts.listed ? _sidePanelRowModels[row] : tc.leftOutModel, modelChanged);
+            }
+            tc.place = place; // after the two above, which compare it with where the stand-in was
+            _SidePanelTabCardApplyRoom();
+        }
+        catch (...)
+        {
+            // A card half written is worse than none: it is dropped, and the next scroll step, update or tab change builds one.
+            ::Agentmaster::AgentLogCaughtException(L"_SidePanelTabCardUpdate");
+            _SidePanelTabCardDropView();
+            tc.place = Place::None;
+        }
+    }
+
+    void TerminalPage::_SidePanelTabCardShow(::Agentmaster::SidePanelTabCardPlace place, const AgentSidePanelCardModel& model, bool modelChanged)
+    {
+        using Place = ::Agentmaster::SidePanelTabCardPlace;
+        auto& tc = *_sidePanelTabCard;
+        const bool fresh = !tc.view.card || tc.viewId != tc.id;
+        const bool appears = fresh || tc.place == Place::None;
+        const bool moves = fresh || place != tc.place;
+        if (!appears && !moves && !modelChanged)
+        {
+            return; // a scroll step while it stays at its edge: nearly every call
+        }
+        if (appears)
+        {
+            _SidePanelTabCardEnsureHost();
+        }
+        if (fresh)
+        {
+            _SidePanelTabCardDropView();
+            // The list card's own skeleton and handlers: the stand-in is that card, so it reads, hovers and answers a right-click
+            // like it. Its click also goes to the card's place (_SidePanelWireCardHandlers).
+            tc.view = _SidePanelBuildCardSkeleton(tc.id, L"am.side.tabcard.");
+            tc.view.tabCard = true; // before the wiring, which reads it
+            tc.viewId = tc.id;
+            _SidePanelWireCardHandlers(tc.view, tc.id);
+            tc.arrow = TextBlock{};
+            tc.arrow.FontFamily(winrt::Windows::UI::Xaml::Media::FontFamily{ L"Segoe UI Symbol" });
+            tc.arrow.FontSize(kSidePanelTabCardArrowSizePx);
+            tc.arrow.FontWeight(FontWeights::SemiBold());
+            tc.arrow.HorizontalAlignment(HorizontalAlignment::Right);
+            tc.arrow.VerticalAlignment(VerticalAlignment::Center);
+            tc.arrow.Margin(ThicknessHelper::FromLengths(0, 0, kSidePanelBandPadX, 0));
+            tc.arrow.IsHitTestVisible(false); // a press on it is a press on the card
+            AgentSetAutomationId(tc.arrow, L"am.side.tabcard.arrow");
+            tc.view.bandArea.Children().Append(tc.arrow); // over the band, beside what it shows
+            tc.strip.Children().Append(tc.view.card);
+        }
+        if (moves)
+        {
+            const bool bottom = place == Place::Bottom;
+            tc.host.VerticalAlignment(bottom ? VerticalAlignment::Bottom : VerticalAlignment::Top);
+            tc.shadeAbove.Visibility(bottom ? Visibility::Visible : Visibility::Collapsed); // the shadow falls on the list's side
+            tc.shadeBelow.Visibility(bottom ? Visibility::Collapsed : Visibility::Visible);
+            // The arrow says which way the card's place is, and so which way a click goes. A card that is hidden has no place in
+            // this list, so on top there is none.
+            const bool points = place != Place::OnTop;
+            tc.arrow.Text(bottom ? L"\x25BC" : L"\x25B2");
+            tc.arrow.Visibility(points ? Visibility::Visible : Visibility::Collapsed);
+            AgentSetAccessibleName(tc.arrow, bottom ? L"Its place is further down" : L"Its place is further up");
+            const double inset = points ? kSidePanelTabCardArrowRoomPx : 0.0;
+            if (tc.view.bandEndInset != inset)
+            {
+                tc.view.bandEndInset = inset;
+                const auto margin = SidePanelBandMargin(tc.view);
+                if (tc.view.bandGrid)
+                {
+                    tc.view.bandGrid.Margin(margin);
+                }
+                else
+                {
+                    tc.view.title.Margin(margin);
+                }
+            }
+        }
+        auto shown = model; // a copy: the row keeps its own
+        shown.header.clear(); // a divider belongs to a place in the list
+        shown.tipText = SidePanelTabCardTip(model.tipText, place);
+        if (fresh || shown.darkInk != tc.view.model.darkInk)
+        {
+            tc.arrow.Foreground(shown.darkInk ? Fill(0xFF, 0x10, 0x10, 0x10) : Fill(0xFF, 0xF0, 0xF0, 0xF0)); // the title's ink
+        }
+        _SidePanelApplyCardModel(tc.view, std::move(shown), tc.id, fresh);
+        if (fresh && _sidePanelSummaryHidden)
+        {
+            _SidePanelApplyCardTipMode(tc.view, tc.id, /*rebuildTags*/ false, nullptr); // "Sum" off: the rich tooltip, as for a new list card
+        }
+        if (appears)
+        {
+            tc.host.Visibility(Visibility::Visible);
+            tc.view.glyph->SetHostShown(true);
+        }
+    }
+
+    void TerminalPage::_SidePanelTabCardHide()
+    {
+        auto& tc = *_sidePanelTabCard;
+        if (tc.place == ::Agentmaster::SidePanelTabCardPlace::None || !tc.host)
+        {
+            return; // not on screen: nearly every call
+        }
+        if (tc.view.card)
+        {
+            if (tc.glowCard == tc.view.card)
+            {
+                _SidePanelTabCardEndGlow();
+            }
+            AgentCloseTipsIn(tc.view.card);
+            _CloseNoteHoverCardFor(tc.viewId);
+            if (tc.view.tipHost)
+            {
+                tc.view.tipHost->Detach(); // "Sum" off: the next hover attaches it again (the push's own rule)
+            }
+            tc.view.glyph->SetHostShown(false);
+            if (tc.view.hovered)
+            {
+                tc.view.hovered = false; // it is gone from under the pointer, which may never say so
+                SidePanelStyleCardBorder(tc.view.cardBack, SidePanelCardRingColor(tc.view.model), tc.viewId == _sidePanelSelectedId, /*hover*/ false);
+            }
+        }
+        tc.host.Visibility(Visibility::Collapsed);
+    }
+
+    void TerminalPage::_SidePanelTabCardDropView() noexcept
+    {
+        auto& tc = *_sidePanelTabCard;
+        if (tc.view.card)
+        {
+            if (tc.glowCard == tc.view.card)
+            {
+                _SidePanelTabCardEndGlow();
+            }
+            // What a card gives back before it leaves the list (_SidePanelSyncRealizedCards' Remove), for the same reasons.
+            _SidePanelDropCardToolTip(tc.view, tc.viewId);
+            if (tc.view.glyph)
+            {
+                tc.view.glyph->Shutdown();
+            }
+            if (tc.view.titlePulse)
+            {
+                tc.view.titlePulse->Stop();
+            }
+            try
+            {
+                AgentCloseTipsIn(tc.view.card);
+                tc.strip.Children().Clear();
+                tc.host.Visibility(Visibility::Collapsed);
+            }
+            catch (...)
+            {
+                ::Agentmaster::AgentLogCaughtException(L"_SidePanelTabCardDropView"); // the frame stays with an old card in it until the next one is put in
+            }
+        }
+        tc.view = AgentSidePanelCardView{};
+        tc.viewId.clear();
+        tc.arrow = nullptr;
+    }
+
+    void TerminalPage::_SidePanelTabCardEnsureHost()
+    {
+        auto& tc = *_sidePanelTabCard;
+        if (!tc.host)
+        {
+            const auto shade = [](const winrt::Windows::Foundation::Point& darkest, const winrt::Windows::Foundation::Point& gone) {
+                Border border{};
+                border.Height(kSidePanelTabCardShadePx);
+                border.Background(SidePanelFadeBrush(Colors::Black(), darkest, gone, kSidePanelTabCardShade));
+                border.IsHitTestVisible(false); // the cards under it take their own presses
+                return border;
+            };
+            tc.shadeAbove = shade({ 0.0f, 1.0f }, { 0.0f, 0.0f });
+            tc.shadeBelow = shade({ 0.0f, 0.0f }, { 0.0f, 1.0f });
+            tc.strip = Grid{};
+            tc.strip.Background(Fill(0xFF, 0x2A, 0x2A, 0x2A)); // the cards area's color
+            StackPanel host{};
+            host.Visibility(Visibility::Collapsed);
+            host.Children().Append(tc.shadeAbove);
+            host.Children().Append(tc.strip);
+            host.Children().Append(tc.shadeBelow);
+            tc.host = host; // last: a frame is there whole, or not at all
+        }
+        // Looked up at every appearance, not once: a template that is applied again brings new parts, and the old ones take the
+        // frame away with them. The presenter is the first leaf of the template, so the walk is three steps.
+        winrt::Windows::UI::Xaml::Controls::Panel parent{ nullptr };
+        uint32_t at = 0;
+        if (const auto presenter = SidePanelFindDescendant(_sidePanelCardsScroll, L"ScrollContentPresenter"))
+        {
+            if (const auto grid = VisualTreeHelper::GetParent(presenter).try_as<Grid>(); grid && grid.Children().IndexOf(presenter, at))
+            {
+                parent = grid;
+                ++at; // right over the list, under everything the template draws on it
+                Grid::SetRowSpan(tc.host, Grid::GetRowSpan(presenter));
+                Grid::SetColumnSpan(tc.host, Grid::GetColumnSpan(presenter));
+            }
+        }
+        if (!parent)
+        {
+            parent = _sidePanelCardsHost;
+            at = 1; // over the ScrollViewer, under the AI view
+        }
+        if (parent != tc.hostParent)
+        {
+            SidePanelRemoveChild(tc.hostParent, tc.host); // an element has one parent
+            tc.hostParent = nullptr;
+            parent.Children().InsertAt(at, tc.host);
+            tc.hostParent = parent;
+        }
+    }
+
+    void TerminalPage::_SidePanelTabCardApplyRoom()
+    {
+        auto& tc = *_sidePanelTabCard;
+        const double stride = _sidePanelCardStride > 0.0 ? _sidePanelCardStride : kSidePanelCardDefaultStride;
+        const double room = tc.place == ::Agentmaster::SidePanelTabCardPlace::OnTop || tc.roomHeld ? stride : 0.0;
+        if (std::abs(room - tc.room) <= 0.5)
+        {
+            return;
+        }
+        auto padding = _sidePanelCardsScroll.Padding();
+        padding.Top = room;
+        _sidePanelCardsScroll.Padding(padding);
+        tc.room = room;
+        _SidePanelQueueRealize(); // the view over the list is another height now, and no SizeChanged says so
+    }
+
+    void TerminalPage::_SidePanelTabCardReleaseRoom() noexcept
+    {
+        if (_sidePanelTabCard && _sidePanelTabCard->roomHeld)
+        {
+            _sidePanelTabCard->roomHeld = false;
+            _SidePanelTabCardUpdate(/*modelChanged*/ false);
+        }
+    }
+
+    void TerminalPage::_SidePanelTabCardApplySetting() noexcept
+    {
+        if (!_sidePanelBuilt || !_sidePanelTabCard)
+        {
+            return;
+        }
+        if (!_appSettings.sidePanelTabCardInView)
+        {
+            if (!_sidePanelRevealForced)
+            {
+                _sidePanelRevealPendingId.clear(); // a PIN's reveal stays (SIDE_PANEL.md §2j): the setting governs tab selections only
+            }
+            _sidePanelTabCard->roomHeld = false;
+            _sidePanelTabCard->glowOwed = false;
+            _SidePanelTabCardEndGlow();
+        }
+        else
+        {
+            try
+            {
+                (void)_SidePanelTabCardFollowTab(); // the tab may have moved on to another session while nobody looked
+            }
+            catch (...)
+            {
+                ::Agentmaster::AgentLogCaughtException(L"_SidePanelTabCardApplySetting"); // the next list update asks again
+            }
+        }
+        _SidePanelTabCardUpdate(/*modelChanged*/ true);
+    }
+
+    void TerminalPage::_SidePanelTabCardListUpdated() noexcept
+    {
+        if (!_sidePanelTabCard)
+        {
+            return;
+        }
+        _sidePanelTabCard->layoutPending = true;
+        _SidePanelTabCardUpdate(/*modelChanged*/ true);
+        if (_appSettings.sidePanelTabCardInView && !_sidePanelTabCard->id.empty())
+        {
+            _SidePanelQueueRealize(); // its tick asks again once the edits are laid out (_SidePanelTabCardLaidOut)
+        }
+    }
+
+    void TerminalPage::_SidePanelTabCardLaidOut() noexcept
+    {
+        if (!_sidePanelTabCard)
+        {
+            return;
+        }
+        // A pass that just built cards asked for another one (_SidePanelSyncRealizedCards): what it moved is not laid out yet.
+        _sidePanelTabCard->layoutPending = _sidePanelRealizeQueued;
+        _SidePanelTabCardUpdate(/*modelChanged*/ false);
+        _SidePanelQueueReveal(); // a no-op unless a scroll is owed
+    }
+
+    void TerminalPage::_SidePanelTabCardRefreshIndicators(bool rereadCacheWarm) noexcept
+    {
+        if (!_sidePanelTabCard || _sidePanelTabCard->place == ::Agentmaster::SidePanelTabCardPlace::None)
+        {
+            return; // no stand-in on screen that could be out of date
+        }
+        auto& tc = *_sidePanelTabCard;
+        try
+        {
+            const size_t row = _SidePanelTabCardRow();
+            const bool listed = row < _sidePanelRowModels.size();
+            auto& model = listed ? _sidePanelRowModels[row] : tc.leftOutModel;
+            if (!listed)
+            {
+                // The caller's pass over the rows never saw it.
+                const auto unread = ::Agentmaster::CurrentUnreadSessionIds();
+                const auto writing = ::Agentmaster::AiRetitlesInProgress();
+                model.flashRing = std::binary_search(unread.begin(), unread.end(), tc.id);
+                model.titleWriting = std::binary_search(writing.begin(), writing.end(), tc.id);
+            }
+            if (rereadCacheWarm && _sessionRegistry && (!listed || row < _sidePanelRealizedFirst || row >= _sidePanelRealizedLast))
+            {
+                // The caller re-reads the crowns of the rows with a card only: a row out of view has none.
+                const uint32_t cacheMin = _appSettings.serverCacheMinutes ? _appSettings.serverCacheMinutes : 5;
+                const auto info = _sessionRegistry->GetWithoutQueue(tc.id);
+                model.cacheWarm = info && ::Agentmaster::ServerCacheStillWarm(*info, cacheMin, NowMs());
+                model.cacheWarmArgb = model.cacheWarm ? SidePanelCacheWarmArgb() : 0u;
+            }
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"_SidePanelTabCardRefreshIndicators"); // the next tick reads them again
+        }
+        _SidePanelTabCardUpdate(/*modelChanged*/ true); // writes only what moved
+    }
+
+    void TerminalPage::_SidePanelTabCardOnViewChanged(bool settled) noexcept
+    {
+        // _sidePanelRealizing: a pass that resizes a spacer can move the offset while it edits the cards read below.
+        if (!_sidePanelBuilt || !_sidePanelTabCard || _sidePanelRealizing || _SidePanelCardsHidden())
+        {
+            return;
+        }
+        auto& tc = *_sidePanelTabCard;
+        if (tc.id.empty() || !_appSettings.sidePanelTabCardInView)
+        {
+            return;
+        }
+        _SidePanelTabCardUpdate(/*modelChanged*/ false);
+        if (!tc.glowOwed)
+        {
+            return;
+        }
+        try
+        {
+            const uint64_t now = ::GetTickCount64();
+            tc.glide.movedMs = now;
+            if (settled && ::Agentmaster::NextSidePanelTabCardGlideStep(tc.glide, _sidePanelCardsScroll.VerticalOffset(), now, /*settled*/ true) == ::Agentmaster::SidePanelTabCardGlideStep::Over)
+            {
+                _SidePanelTabCardGlow();
+            }
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"_SidePanelTabCardOnViewChanged"); // the clock asks again
+        }
+    }
+
+    void TerminalPage::_SidePanelRevealTabCardNow() noexcept
+    {
+        auto& tc = *_sidePanelTabCard;
+        try
+        {
+            const std::wstring id = _sidePanelRevealPendingId; // a copy: the debt is cleared on the way
+            if (id != tc.id)
+            {
+                _sidePanelRevealPendingId.clear(); // belt: only the tab on screen is owed a scroll that is not a pin's
+                return;
+            }
+            if (_SidePanelTabCardRow() == SIZE_MAX && tc.judgedId != id)
+            {
+                // The rows are from before this tab change. One update finds the session's row (it was launched a moment ago), or
+                // learns that the text or a filter hides its card. Marked as asked FIRST: a session the registry does not list
+                // yet either must not have the list updated for it at every tick. The update ends by queueing this tick again.
+                tc.judgedId = id;
+                tc.leftOut = false;
+                _SidePanelRebuildCards();
+                return;
+            }
+            const size_t row = _SidePanelTabCardRow();
+            // First the stand-in and its room: the room is part of the height the scroll below is planned for.
+            tc.roomHeld = false;
+            _SidePanelTabCardUpdate(/*modelChanged*/ true);
+            const auto trace = [this, &id](const std::wstring& what) {
+                ::Agentmaster::AppendStateLog(L"hooks.log", L"[sidepanel] tab card " + ::Agentmaster::ShortId(id) + L": " + what + L" (window " + ::Agentmaster::ShortId(_windowId) + L")\n");
+            };
+            if (row == SIZE_MAX)
+            {
+                if (tc.leftOut)
+                {
+                    // Nowhere to scroll to: the card on top of the list is where the light belongs.
+                    _sidePanelRevealPendingId.clear();
+                    _SidePanelTabCardGlow();
+                    trace(L"hidden by the text or a filter, so on top of the list");
+                }
+                return; // else the list does not know the session yet: its next update queues this again
+            }
+            _sidePanelCardsScroll.UpdateLayout(); // the rows may have been edited a moment ago, and the room above just now
+            tc.layoutPending = false;
+            _SidePanelTabCardUpdate(/*modelChanged*/ false); // by the real place now: it also says which of the two cards lights up
+            if (!(_sidePanelCardsScroll.ViewportHeight() > 0.0))
+            {
+                return; // the panel was just expanded and has no size yet: _SidePanelTabCardLaidOut queues this again
+            }
+            const auto planNow = [this, row]() {
+                const auto [top, height] = _SidePanelTabCardRowSpan(row);
+                return ::Agentmaster::PlanSidePanelTabCardScroll(top, height, _sidePanelCardsScroll.VerticalOffset(), _sidePanelCardsScroll.ViewportHeight(), _sidePanelCardsScroll.ScrollableHeight());
+            };
+            auto plan = planNow();
+            if (plan.move && (row < _sidePanelRealizedFirst || row >= _sidePanelRealizedLast))
+            {
+                // The rows the list is about to show get their cards BEFORE it moves, so it never shows an empty stretch. They
+                // are measured here, which can correct the row height the plan was made with.
+                if (!_SidePanelRunRealizePass(L"reveal", row))
+                {
+                    return; // the pass failed and reset the list (logged): the debt stands for the update that follows
+                }
+                _sidePanelCardsScroll.UpdateLayout();
+                plan = planNow();
+            }
+            if (plan.hop && !tc.hopped)
+            {
+                // A jump takes effect at the next layout, and an animated scroll asked for before that would start from the old
+                // place. So the glide waits for the next tick: the debt stands, and the frame between them shows the way.
+                tc.hopped = true;
+                _sidePanelCardsScroll.ChangeView(nullptr, plan.hopTo, nullptr, true /* disableAnimation */);
+                _sidePanelCardsScroll.UpdateLayout();
+                _SidePanelQueueReveal();
+                return;
+            }
+            const double from = _sidePanelCardsScroll.VerticalOffset();
+            _sidePanelRevealPendingId.clear(); // before the list moves: a scroll XAML refuses is lost, not tried for ever
+            if (!plan.move)
+            {
+                _SidePanelTabCardGlow();
+                trace(L"row " + std::to_wstring(row) + L" is in view");
+                return;
+            }
+            tc.glide = ::Agentmaster::SidePanelTabCardGlide{ from, plan.to, ::GetTickCount64(), 0, false };
+            tc.glowOwed = true;
+            _SidePanelTabCardStartClock();
+            // Still a hop's distance after the hop (it had no effect): go there in one jump rather than race past hundreds of cards.
+            // A ScrollViewer that refuses the animated scroll is asked once more without the animation.
+            if (!_sidePanelCardsScroll.ChangeView(nullptr, plan.to, nullptr, plan.hop))
+            {
+                _sidePanelCardsScroll.ChangeView(nullptr, plan.to, nullptr, true);
+            }
+            trace(L"row " + std::to_wstring(row) + L", " + std::to_wstring(static_cast<int64_t>(from)) + L" -> " + std::to_wstring(static_cast<int64_t>(plan.to)) +
+                  (plan.hop ? L" in one jump" : tc.hopped ? L" after a hop" : L""));
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"_SidePanelRevealTabCardNow");
+            _sidePanelRevealPendingId.clear(); // the scroll is lost; the stand-in still shows the card
+        }
+    }
+
+    void TerminalPage::_SidePanelTabCardGlow() noexcept
+    {
+        auto& tc = *_sidePanelTabCard;
+        tc.glowOwed = false;
+        _SidePanelTabCardEndGlow();
+        try
+        {
+            const auto* const view = _SidePanelCardViewOf(tc.id, /*tabCard*/ tc.place != ::Agentmaster::SidePanelTabCardPlace::None);
+            if (!view || !view->card || _SidePanelCardsHidden())
+            {
+                return;
+            }
+            const auto glow = SidePanelMakeCardGlow();
+            Grid::SetRow(glow, Grid::GetRow(view->cardBack));
+            // The overlay owns this handler: it reaches the page weakly, and itself through the sender.
+            glow.Loaded([weakThis = get_weak()](const IInspectable& sender, const RoutedEventArgs&) {
+                if (const auto self = weakThis.get())
+                {
+                    self->_SidePanelTabCardRunGlow(sender);
+                }
+            });
+            tc.glow = glow;
+            tc.glowCard = view->card;
+            tc.glowEndsMs = ::GetTickCount64() + kSidePanelTabCardGlowLoadMs; // until its Loaded says when: a card that leaves the list right now never raises it
+            view->card.Children().Append(glow); // last, so over the card, and the body stays the root's second child
+            _SidePanelTabCardStartClock();
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"_SidePanelTabCardGlow");
+            _SidePanelTabCardEndGlow();
+        }
+    }
+
+    void TerminalPage::_SidePanelTabCardRunGlow(const winrt::Windows::Foundation::IInspectable& overlay) noexcept
+    {
+        auto& tc = *_sidePanelTabCard;
+        try
+        {
+            if (!tc.glow || overlay.try_as<Grid>() != tc.glow)
+            {
+                return; // the light of an earlier tab change, taken off before it loaded
+            }
+            const uint64_t now = ::GetTickCount64();
+            if (AgentAnimationsEnabled())
+            {
+                tc.glowRun = AgentOpacityRun{ _sidePanelCardsHost,
+                                              tc.glow,
+                                              std::vector<AgentLoopKeyFrame>(kSidePanelTabCardGlowKeyFrames.begin(), kSidePanelTabCardGlowKeyFrames.end()),
+                                              kSidePanelTabCardGlowTime };
+                tc.glowRun.Start();
+                tc.glowEndsMs = now + static_cast<uint64_t>(kSidePanelTabCardGlowTime.count());
+            }
+            else
+            {
+                tc.glow.Opacity(1.0);
+                tc.glowEndsMs = now + kSidePanelTabCardGlowStillMs;
+            }
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"_SidePanelTabCardRunGlow"); // the card stays unlit; the clock takes the overlay off
+        }
+    }
+
+    void TerminalPage::_SidePanelTabCardEndGlow() noexcept
+    {
+        auto& tc = *_sidePanelTabCard;
+        if (!tc.glow)
+        {
+            return;
+        }
+        // The members first: whatever XAML refuses below, there is no light any more.
+        const auto glow = std::exchange(tc.glow, nullptr);
+        const auto card = std::exchange(tc.glowCard, nullptr);
+        auto run = std::exchange(tc.glowRun, AgentOpacityRun{});
+        try
+        {
+            run.Stop();
+            SidePanelRemoveChild(card, glow);
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"_SidePanelTabCardEndGlow"); // an overlay left behind rests invisible, and goes with its card
+        }
+    }
+
+    void TerminalPage::_SidePanelTabCardStartClock()
+    {
+        auto& tc = *_sidePanelTabCard;
+        if (!tc.clock)
+        {
+            tc.clock = winrt::Windows::UI::Xaml::DispatcherTimer{};
+            tc.clock.Interval(winrt::Windows::Foundation::TimeSpan{ kSidePanelTabCardClock });
+            // Weak, like every timer of the panel; a tick that finds the page gone stops its own timer.
+            tc.clock.Tick([weakThis = get_weak()](const IInspectable& sender, const IInspectable&) {
+                if (const auto self = weakThis.get())
+                {
+                    self->_SidePanelTabCardTick(); // noexcept
+                }
+                else if (const auto timer = sender.try_as<winrt::Windows::UI::Xaml::DispatcherTimer>())
+                {
+                    timer.Stop();
+                }
+            });
+        }
+        if (!tc.clock.IsEnabled())
+        {
+            tc.clock.Start();
+        }
+    }
+
+    void TerminalPage::_SidePanelTabCardTick() noexcept
+    {
+        auto& tc = *_sidePanelTabCard;
+        try
+        {
+            if (_SidePanelCardsHidden())
+            {
+                tc.glowOwed = false; // the light points at something that just happened: it is not kept for later
+                _SidePanelTabCardEndGlow();
+            }
+            const uint64_t now = ::GetTickCount64();
+            if (tc.glowOwed)
+            {
+                using Step = ::Agentmaster::SidePanelTabCardGlideStep;
+                switch (::Agentmaster::NextSidePanelTabCardGlideStep(tc.glide, _sidePanelCardsScroll.VerticalOffset(), now, /*settled*/ false))
+                {
+                case Step::Jump:
+                    tc.glide.jumped = true;
+                    tc.glide.askedMs = now;
+                    _sidePanelCardsScroll.ChangeView(nullptr, tc.glide.to, nullptr, true);
+                    break;
+                case Step::Over:
+                    _SidePanelTabCardGlow();
+                    break;
+                case Step::Wait:
+                    break;
+                }
+            }
+            else if (tc.glow && now >= tc.glowEndsMs)
+            {
+                _SidePanelTabCardEndGlow();
+            }
+            if (!tc.glowOwed && !tc.glow && tc.clock)
+            {
+                tc.clock.Stop();
+            }
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"_SidePanelTabCardTick");
+            tc.glowOwed = false; // the next tick only clears up, and stops
+        }
+    }
+
+    void TerminalPage::_SidePanelTabCardClick(const std::wstring& id) noexcept
+    {
+        if (!_sidePanelBuilt || !_sidePanelTabCard)
+        {
+            return;
+        }
+        auto& tc = *_sidePanelTabCard;
+        tc.clickedMs = ::GetTickCount64();
+        if (id != tc.id || !_appSettings.sidePanelTabCardInView || _SidePanelTabCardRow() == SIZE_MAX)
+        {
+            return;
+        }
+        try
+        {
+            ::Agentmaster::LogNav(L"sidepanel tab card -> its place " + ::Agentmaster::ShortId(id));
+            tc.hopped = false;
+            _sidePanelRevealForced = false;
+            _sidePanelRevealPendingId = id;
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"_SidePanelTabCardClick"); // the click selected the card, and the list stays
+            return;
+        }
+        _SidePanelQueueReveal();
+    }
+
+    void TerminalPage::_SidePanelTabCardNoteJump(const std::wstring& id, bool byFinger)
+    {
+        if (_sidePanelTabCard)
+        {
+            _sidePanelTabCard->jumpedFrom = id;
+            _sidePanelTabCard->jumpedAtMs = ::GetTickCount64();
+            _sidePanelTabCard->jumpedByFinger = byFinger;
+        }
+    }
+
+    bool TerminalPage::_SidePanelTabCardJustClicked() const noexcept
+    {
+        return _sidePanelTabCard && _sidePanelTabCard->clickedMs != 0 && ::GetTickCount64() - _sidePanelTabCard->clickedMs < ::GetDoubleClickTime();
+    }
+
+    void TerminalPage::_SidePanelTabCardShutdown() noexcept
+    {
+        if (_sidePanelTabCard && _sidePanelTabCard->clock)
+        {
+            try
+            {
+                _sidePanelTabCard->clock.Stop(); // UI-affine: a teardown off the UI thread throws RPC_E_WRONG_THREAD here
+            }
+            catch (...)
+            {
+                ::Agentmaster::AgentLogCaughtException(L"_SidePanelTabCardShutdown"); // harmless: the tick stops itself once the page is gone
+            }
         }
     }
 
@@ -6862,9 +7898,16 @@ namespace winrt::TerminalApp::implementation
 
     void TerminalPage::_SidePanelRefreshIndicators(bool rereadCacheWarm)
     {
-        if (!_sidePanelBuilt || _sidePanelRowIds.empty())
+        if (!_sidePanelBuilt)
         {
-            return; // nothing listed yet: the first list update computes every indicator itself
+            return;
+        }
+        if (_sidePanelRowIds.empty())
+        {
+            // Nothing listed yet (the first list update computes every indicator itself), or nothing left by the typed text and
+            // the filters: the card of the tab on screen can stand on top of an empty list too (SIDE_PANEL.md §2x).
+            _SidePanelTabCardRefreshIndicators(rereadCacheWarm); // noexcept
+            return;
         }
         if (_sidePanelRealizing)
         {
@@ -6955,6 +7998,8 @@ namespace winrt::TerminalApp::implementation
                     _SidePanelApplyCardModel(it->second, _sidePanelRowModels[row], id, /*fresh*/ false); // a copy: the row keeps its model
                 }
             }
+            // 4. The stand-in for the card of the tab on screen (SIDE_PANEL.md §2x): it shows its row's model, patched above.
+            _SidePanelTabCardRefreshIndicators(rereadCacheWarm); // noexcept
         }
         catch (...)
         {
@@ -7310,6 +8355,11 @@ namespace winrt::TerminalApp::implementation
             // §2j): `snap` owns the sessions and outlives the sort, so the pointer is valid for every comparison.
             std::vector<CardRow> rows;
             rows.reserve(snap.size());
+            // The card of the TAB ON SCREEN (SIDE_PANEL.md §2x). Whose it is, is read afresh: a tab can move on to another session
+            // without any tab change (a /clear, a /resume). And when the typed text or a filter keeps that session's card out of
+            // the list, the pass below remembers it, and its model is made further down.
+            const std::wstring tabId = _SidePanelTabCardFollowTab(); // "" with ⌖ off: nothing is looked for
+            const ::Agentmaster::SessionInfo* tabLeftOut = nullptr;
             // SIDE_PANEL.md §2w: does the Closed button's view list OPEN sessions at all? In "only closed" none is judged, so no
             // open session is in a row, in "of M" or in a state's circle — the list, its count and the stats line all speak of
             // the closed ones alone. (The funnel's counts ask the same: _SidePanelFilterCensus and the folder counts.)
@@ -7346,6 +8396,10 @@ namespace winrt::TerminalApp::implementation
                 ++liveTotal;
                 if (textNarrows && !SidePanelSessionMatches(s, terms, mode, historyFuzzy) && !(historyText && _SidePanelHistoryOpenTextExtra(s.id, historyKey)))
                 {
+                    if (s.id == tabId)
+                    {
+                        tabLeftOut = &s;
+                    }
                     continue; // the typed text hides it (and the filters need not look)
                 }
                 if (matcher)
@@ -7374,6 +8428,10 @@ namespace winrt::TerminalApp::implementation
                     }
                     if (passed != ::Agentmaster::kSidePanelAllFacets)
                     {
+                        if (s.id == tabId)
+                        {
+                            tabLeftOut = &s;
+                        }
                         continue; // a filter hides it
                     }
                 }
@@ -7630,6 +8688,36 @@ namespace winrt::TerminalApp::implementation
                 models[i].titleWriting = !writing.empty() && std::binary_search(writing.begin(), writing.end(), order[i]);
             }
 
+            // SIDE_PANEL.md §2x: what this update found out about the card of the tab on screen, and, when it was left out, what
+            // that card shows: it has no row, so its model is made here, exactly as a row's. Its tags and its note come from the
+            // rows' caches when those hold them (a tag filter reads every session's tags); else they are read here (one file stat
+            // each) and not kept, because the caches are the listed rows'.
+            {
+                auto& tc = *_sidePanelTabCard;
+                tc.judgedId = tabId;
+                tc.leftOut = tabLeftOut != nullptr;
+                if (tabLeftOut)
+                {
+                    const auto cachedTags = _sidePanelTagsById.find(tabId);
+                    const std::vector<std::wstring> tags = cachedTags != _sidePanelTagsById.end() ? cachedTags->second : ::Agentmaster::GetSessionTags(tabId);
+                    if (!tags.empty() && !_sidePanelTagColorsLoaded)
+                    {
+                        _sidePanelTagColors = ::Agentmaster::LoadAllTagColors();
+                        _sidePanelTagColorsLoaded = true;
+                    }
+                    const auto cachedNote = _sidePanelNoteById.find(tabId);
+                    const bool hasNote = cachedNote != _sidePanelNoteById.end() ? cachedNote->second : !::Agentmaster::GetSessionNote(tabId).text.empty();
+                    tc.leftOutModel = SidePanelCardModelFor(*tabLeftOut, mode, tags, _sidePanelTagColors, dirColors, pendingArgb, animationsEnabled, indicators, hasNote);
+                    tc.leftOutModel.titleWriting = std::binary_search(writing.begin(), writing.end(), tabId);
+                }
+            }
+            if (!listsOpen && !_sidePanelRevealForced)
+            {
+                // "Only closed" lists no open session: a scroll kept owed would come whenever the user steps on to the next view,
+                // long after the tab change it answers.
+                _sidePanelRevealPendingId.clear();
+            }
+
             // Keep the rows: the realized range is a window over them, and a scroll realizes other rows from these
             // stored models without a new snapshot or a registry read (SIDE_PANEL.md §2f).
             _sidePanelRowIds = std::move(order);
@@ -7664,8 +8752,11 @@ namespace winrt::TerminalApp::implementation
             _sidePanelDirty = true; // the next periodic tick rebuilds the list from empty
             return;
         }
+        // The rows are current: the stand-in for the card of the tab on screen follows them (SIDE_PANEL.md §2x). It is what keeps
+        // that card in sight between two tab changes, so the update never has to move the list for it. noexcept.
+        _SidePanelTabCardListUpdated();
         // ⌖ scroll-to-tab: a reveal owed to a card that did NOT exist yet (a just-launched session's first
-        // card, a card the filter hid until now, a tab docked in from another window) can be paid now that
+        // card, a tab docked in from another window) can be paid now that
         // the list is up to date. Deliberately ONLY an owed reveal — an update never re-scrolls on its own
         // (updates follow every fleet change, and would otherwise fight the user's own scrolling).
         _SidePanelQueueReveal();
@@ -7948,6 +9039,7 @@ namespace winrt::TerminalApp::implementation
                     if (self->_sidePanelBuilt && !self->_sidePanelCollapsed)
                     {
                         self->_SidePanelRunRealizePass(L"measure", kSidePanelNoAnchorRow); // never throws
+                        self->_SidePanelTabCardLaidOut(); // the layout this tick waited for has run (SIDE_PANEL.md §2x); noexcept
                     }
                 }
             });
@@ -8110,7 +9202,7 @@ namespace winrt::TerminalApp::implementation
         v.title.TextWrapping(TextWrapping::NoWrap);
         v.title.TextTrimming(TextTrimming::CharacterEllipsis);
         // The band's padding is the margin of what the band shows (the band itself has no child to pad).
-        v.title.Margin(ThicknessHelper::FromLengths(kSidePanelBandPadX, kSidePanelBandPadY, kSidePanelBandPadX, kSidePanelBandPadY));
+        v.title.Margin(SidePanelBandMargin(v));
         v.bandArea.Children().Append(v.title); // the untagged layout; _SidePanelApplyCardTags puts the title in [ title * ][ strip ] for a tagged session
         // Agentmaster (accessibility, E2E_TESTING.md §6.3): a card is a Grid of Borders — no automation peer — so its
         // TITLE carries the card's id (am.side.card.<key>) and its item status (_SidePanelApplyCardAutomation). A test
@@ -8180,16 +9272,19 @@ namespace winrt::TerminalApp::implementation
     }
 
     // Wire a SESSION card's gestures on its skeleton — the hover ring, click = select (Linked Lenses), double-click = activate,
-    // right-click = the shared lazy session menu — every one resolving the card through _sidePanelCardViews at event time.
-    // (The AI search's result cards wire their own, against their own map: _SidePanelAiCreateResultView.) The handlers'
-    // bodies are the session card's original ones, moved here unchanged.
-    //   v  - the card (its root Grid owns the handlers).
+    // right-click = the shared lazy session menu — every one resolving the card through _SidePanelCardViewOf at event time.
+    // (The AI search's result cards wire their own, against their own map: _SidePanelAiCreateResultView.)
+    // The STAND-IN for the card of the tab on screen (SIDE_PANEL.md §2x) has the same gestures, against its own view. Two things
+    // differ: its click also takes the list to the card's place, and only a card in the list notes a double-click, because only
+    // there the card is under the pointer when the tab change comes.
+    //   v  - the card (its root Grid owns the handlers); v.tabCard says which of the two it is.
     //   id - the card's session, captured by value.
     // Throws winrt::hresult_error if XAML refuses a handler registration (a torn-down tree) — the list update's catch resets
     // the list.
     void TerminalPage::_SidePanelWireCardHandlers(AgentSidePanelCardView& v, const std::wstring& id)
     {
         const auto weakThis = get_weak();
+        const bool tabCard = v.tabCard;
         // Hover ring — guarded by PointerStillWithin so a child-bubbled exit (crossing between the card's
         // hit-testable labels) can't strobe the ring off while the pointer is still inside. The ring takes the
         // color of the state the card SHOWS (its view's model — what its dot shows, with no registry copy per
@@ -8200,47 +9295,51 @@ namespace winrt::TerminalApp::implementation
         // not the card registered for `id` (a card already dropped — its row scrolled out of the realized range —
         // or replaced by a reset) is ignored. The ring is drawn by the card's background layer (cardBack), reached
         // through the view, never captured.
-        v.card.PointerEntered([weakThis, id](const IInspectable& sender, const PointerRoutedEventArgs&) {
+        v.card.PointerEntered([weakThis, id, tabCard](const IInspectable& sender, const PointerRoutedEventArgs&) {
             const auto self = weakThis.get();
             const auto g = sender.try_as<Grid>();
             if (!self || !g)
             {
                 return;
             }
-            const auto it = self->_sidePanelCardViews.find(id);
-            if (it == self->_sidePanelCardViews.end() || it->second.card != g)
+            auto* const view = self->_SidePanelCardViewOf(id, tabCard);
+            if (!view || view->card != g)
             {
                 return; // not the live card of this session any more — nothing of ours to paint
             }
-            it->second.hovered = true;
+            view->hovered = true;
             // The ring in the color the card SHOWS: its state's, or the closed gray (SIDE_PANEL.md §2r).
-            SidePanelStyleCardBorder(it->second.cardBack, SidePanelCardRingColor(it->second.model), id == self->_sidePanelSelectedId, /*hover*/ true);
+            SidePanelStyleCardBorder(view->cardBack, SidePanelCardRingColor(view->model), id == self->_sidePanelSelectedId, /*hover*/ true);
         });
-        v.card.PointerExited([weakThis, id](const IInspectable& sender, const PointerRoutedEventArgs& e) {
+        v.card.PointerExited([weakThis, id, tabCard](const IInspectable& sender, const PointerRoutedEventArgs& e) {
             const auto self = weakThis.get();
             const auto g = sender.try_as<Grid>();
             if (!self || !g || PointerStillWithin(sender, e))
             {
                 return; // bubbled from a child — the pointer never actually left the card
             }
-            const auto it = self->_sidePanelCardViews.find(id);
-            if (it == self->_sidePanelCardViews.end() || it->second.card != g)
+            auto* const view = self->_SidePanelCardViewOf(id, tabCard);
+            if (!view || view->card != g)
             {
                 return; // not the live card of this session any more
             }
-            it->second.hovered = false;
-            SidePanelStyleCardBorder(it->second.cardBack, SidePanelCardRingColor(it->second.model), id == self->_sidePanelSelectedId, /*hover*/ false);
+            view->hovered = false;
+            SidePanelStyleCardBorder(view->cardBack, SidePanelCardRingColor(view->model), id == self->_sidePanelSelectedId, /*hover*/ false);
         });
         // SIDE_PANEL.md §2r: a CLOSED row's card (the "Sess" history below the open cards) has a closed session's gestures —
         // judged at the gesture from what the card SHOWS (its model's `closed`), so a card whose session opened or closed since
         // its last update acts on what the user sees, and the next update re-keys nothing (a session is a card in one place).
-        const auto showsClosed = [](const TerminalPage& page, const std::wstring& sid) {
-            const auto it = page._sidePanelCardViews.find(sid);
-            return it != page._sidePanelCardViews.end() && it->second.model.closed;
+        const auto showsClosed = [tabCard](TerminalPage& page, const std::wstring& sid) {
+            const auto* const view = page._SidePanelCardViewOf(sid, tabCard);
+            return view && view->model.closed;
         };
-        v.card.Tapped([weakThis, id, showsClosed](const IInspectable&, const TappedRoutedEventArgs&) {
+        v.card.Tapped([weakThis, id, tabCard, showsClosed](const IInspectable&, const TappedRoutedEventArgs&) {
             if (const auto self = weakThis.get())
             {
+                if (!tabCard && self->_SidePanelTabCardJustClicked())
+                {
+                    return; // the second press of a double click on the stand-in, whose first one moved the list under it
+                }
                 if (showsClosed(*self, id))
                 {
                     self->_SidePanelHistoryClick(id); // noexcept: the summary peeks it, or its transcript opens
@@ -8253,16 +9352,29 @@ namespace winrt::TerminalApp::implementation
                 // change-only reveal both swallow. Off the Manager page it does nothing (the click is a PEEK —
                 // SIDE_PANEL.md §3); the gate lives in _RevealClickedSessionTab.
                 self->_RevealClickedSessionTab(id);
+                if (tabCard)
+                {
+                    self->_SidePanelTabCardClick(id); // after the selection above, which drops every scroll still owed. noexcept
+                }
             }
         });
-        v.card.DoubleTapped([weakThis, id, showsClosed](const IInspectable&, const DoubleTappedRoutedEventArgs& e) {
+        v.card.DoubleTapped([weakThis, id, tabCard, showsClosed](const IInspectable&, const DoubleTappedRoutedEventArgs& e) {
             e.Handled(true);
             if (const auto self = weakThis.get())
             {
+                if (!tabCard && self->_SidePanelTabCardJustClicked())
+                {
+                    return; // as above: the double click was meant for the stand-in
+                }
                 if (showsClosed(*self, id))
                 {
                     self->_SidePanelHistoryOpen(id); // noexcept: resume it as a new tab here (or jump, when it opened since)
                     return;
+                }
+                if (!tabCard)
+                {
+                    // The tab change this brings must not move the list away from under the pointer (SIDE_PANEL.md §2x).
+                    self->_SidePanelTabCardNoteJump(id, e.PointerDeviceType() == winrt::Windows::Devices::Input::PointerDeviceType::Touch);
                 }
                 self->_ActivateClaudeSession(winrt::hstring{ id }); // jump to the tab — cross-window via the activate sinks
             }
@@ -9378,7 +10490,7 @@ namespace winrt::TerminalApp::implementation
         bandGrid.ColumnDefinitions().Append(noteCol);
         bandGrid.ColumnDefinitions().Append(tagCol);
         bandGrid.ColumnDefinitions().Append(pinCol);
-        bandGrid.Margin(ThicknessHelper::FromLengths(kSidePanelBandPadX, kSidePanelBandPadY, kSidePanelBandPadX, kSidePanelBandPadY)); // the band padding moves from the title to the grid that now holds it
+        bandGrid.Margin(SidePanelBandMargin(view)); // the band padding moves from the title to the grid that now holds it
         SidePanelRemoveChild(view.bandArea, view.title); // release the title from the band area before the grid takes it (one parent)
         view.title.Margin(ThicknessHelper::FromUniformLength(0));
         Grid::SetColumn(view.title, 0);
@@ -9398,7 +10510,7 @@ namespace winrt::TerminalApp::implementation
         SidePanelRemoveChild(view.bandGrid, view.title);
         SidePanelRemoveChild(view.bandArea, view.bandGrid);
         Grid::SetColumn(view.title, 0);
-        view.title.Margin(ThicknessHelper::FromLengths(kSidePanelBandPadX, kSidePanelBandPadY, kSidePanelBandPadX, kSidePanelBandPadY));
+        view.title.Margin(SidePanelBandMargin(view));
         view.bandArea.Children().Append(view.title); // after the band: drawn over it
         view.bandGrid = nullptr;
     }
@@ -9478,7 +10590,7 @@ namespace winrt::TerminalApp::implementation
             hit.Child(icon);
             Grid::SetColumn(hit, 1); // right after the title, left of the tag strip
             // Accessibility (E2E_TESTING.md §6.3): the glyph has a name and an id of its own — the e2e driver hovers it by id.
-            AgentSetAutomationId(hit, AgentAutomationIdFor(L"am.side.note.", id));
+            AgentSetAutomationId(hit, AgentAutomationIdFor(view.tabCard ? L"am.side.tabcard.note." : L"am.side.note.", id));
             AgentSetAccessibleName(hit, L"Note");
             // ⚠ The glyph is a TOOLTIP-FREE ZONE for the card, like the tag strip (SIDE_PANEL.md §2b, _SidePanelMakeTagStrip): the
             // card's own AgentSetTip tip covers its whole Border and pointer events bubble, so the glyph would also arm that
@@ -9574,7 +10686,7 @@ namespace winrt::TerminalApp::implementation
             // Padding, not margin, for part of the gap: the pointer finds the mark a little before its first sign.
             text.Margin(ThicknessHelper::FromLengths(kSidePanelQueueMarkGapPx / 2.0, 0, 0, 0));
             text.Padding(ThicknessHelper::FromLengths(kSidePanelQueueMarkGapPx / 2.0, 0, 0, 0));
-            AgentSetAutomationId(text, AgentAutomationIdFor(L"am.side.queue.", id));
+            AgentSetAutomationId(text, AgentAutomationIdFor(view.tabCard ? L"am.side.tabcard.queue." : L"am.side.queue.", id));
             // ⚠ A TOOLTIP ZONE OF ITS OWN on the card (the tag strip's "+N" recipe, _SidePanelMakeTagStrip): the card's tip covers
             // all of it and pointer events bubble, so the mark's entry must arm ITS tip and stop there. The order of these
             // handlers is the point: first the tip's text is rewritten, then the tip helper (hooked by AgentSetTip) arms it, then
@@ -9856,7 +10968,7 @@ namespace winrt::TerminalApp::implementation
                 {
                     view.tipHost->Clear(); // detach; the hooks stay wired but their callbacks no-op while "Sum" is on
                 }
-                const std::wstring key = SidePanelToolTipKey(id);
+                const std::wstring key = SidePanelToolTipKey(id, view.tabCard);
                 _tabTooltipSig.erase(key);
                 _tabTooltipScroll.erase(key);
                 // Re-applied from view.model (current: _SidePanelApplyCardModel stores every model even while it
@@ -9888,7 +11000,8 @@ namespace winrt::TerminalApp::implementation
     // before the first hover: a card built before its list insert is not loaded yet, so the host's Loaded handler
     // does the attach, still before any pointer can reach it. Re-armed after a classic -> rich switch (the Clear left
     // the host inactive).
-    // `view`: the card. `id`: its session (captured by value in the hooks; resolved through the card map at call
+    // `view`: the card. `id`: its session (captured by value in the hooks with which of the session's two cards this is — the list
+    // card, or the stand-in of SIDE_PANEL.md §2x — and resolved at call
     // time, so a card that left the list is a no-op). `lean`: the card's lean session row, or null.
     // Throws what the host / the push throws (std::bad_alloc, a XAML failure) — _SidePanelApplyCardTipMode contains it.
     void TerminalPage::_SidePanelArmCardToolTip(AgentSidePanelCardView& view, const std::wstring& id, const ::Agentmaster::SessionInfo* lean)
@@ -9906,21 +11019,21 @@ namespace winrt::TerminalApp::implementation
             });
         }
         view.tipHost->EnsureHoverHook(
-            [weakThis = get_weak(), id]() {
+            [weakThis = get_weak(), id, tabCard = view.tabCard]() {
                 if (const auto self = weakThis.get())
                 {
-                    self->_OnSidePanelCardToolTipHover(id);
+                    self->_OnSidePanelCardToolTipHover(id, tabCard);
                 }
             },
             // The wheel callback serves the card's notches (source Owner) AND the open rich card's own (source Card:
             // the host makes it hit-testable, and Windows keeps it open while the pointer rests on it).
-            [weakThis = get_weak(), id](int delta, AgentToolTipWheelSource source) -> bool {
+            [weakThis = get_weak(), id, tabCard = view.tabCard](int delta, AgentToolTipWheelSource source) -> bool {
                 const auto self = weakThis.get();
-                return self ? self->_ScrollSidePanelCardToolTip(id, delta, source) : false;
+                return self ? self->_ScrollSidePanelCardToolTip(id, delta, source, tabCard) : false;
             });
         if (!view.tipHost->Active())
         {
-            _UpdateSidePanelCardToolTip(id, /*swapWhileOpen*/ false, /*kickSummary*/ false, lean);
+            _UpdateSidePanelCardToolTip(id, /*swapWhileOpen*/ false, /*kickSummary*/ false, lean, view.tabCard);
         }
     }
 
@@ -9931,23 +11044,24 @@ namespace winrt::TerminalApp::implementation
     // `id`: the card's session. `swapWhileOpen`: the one-shot open-swap grant (the summary arrival). `kickSummary`:
     // false = header only, no transcript analyze (the arm-build and the arrival's re-host). `lean`: a lean session row
     // to use instead of a registry read (the list update / the mode switch have one); null -> GetWithoutQueue (the
-    // card reads no queue field, so the most expensive part of a record copy is skipped).
+    // card reads no queue field, so the most expensive part of a record copy is skipped). `tabCard`: the stand-in for the card of
+    // the tab on screen (SIDE_PANEL.md §2x) instead of the list card.
     // A no-op unless the panel is built, "Sum" is off, and the card has a host. Throws what the push throws —
     // callers contain it (the host's hover catch, _SidePanelApplyCardTipMode, the arrival's per-waiter catch).
-    void TerminalPage::_UpdateSidePanelCardToolTip(const std::wstring& id, bool swapWhileOpen, bool kickSummary, const ::Agentmaster::SessionInfo* lean)
+    void TerminalPage::_UpdateSidePanelCardToolTip(const std::wstring& id, bool swapWhileOpen, bool kickSummary, const ::Agentmaster::SessionInfo* lean, bool tabCard)
     {
         if (!_sidePanelBuilt || !_sidePanelSummaryHidden || !_sessionRegistry)
         {
             return;
         }
-        const auto it = _sidePanelCardViews.find(id);
-        if (it == _sidePanelCardViews.end() || !it->second.tipHost)
+        const auto* const view = _SidePanelCardViewOf(id, tabCard);
+        if (!view || !view->tipHost)
         {
             return; // the card left the list (or never got a host) — nothing to host on
         }
-        const auto host = it->second.tipHost; // a local strong ref: nothing below may outlive the host it writes to
-        const auto& model = it->second.model;
-        const std::wstring key = SidePanelToolTipKey(id);
+        const auto host = view->tipHost; // a local strong ref: nothing below may outlive the host it writes to
+        const auto& model = view->model;
+        const std::wstring key = SidePanelToolTipKey(id, tabCard);
         std::optional<::Agentmaster::SessionInfo> fetched;
         const ::Agentmaster::SessionInfo* s = lean;
         if (!s)
@@ -9984,11 +11098,11 @@ namespace winrt::TerminalApp::implementation
             tagsSpec += L'\n';
         }
         // The summary arrival re-hosts THIS card (looked up again by id then — the card may have left the list).
-        auto rehost = [weakThis = get_weak(), id]() {
+        auto rehost = [weakThis = get_weak(), id, tabCard]() {
             if (const auto self = weakThis.get())
             {
                 // ⚠ kickSummary=false — an arrival must NEVER schedule another analyze (the 2026-08-29 loop rule).
-                self->_UpdateSidePanelCardToolTip(id, /*swapWhileOpen*/ true, /*kickSummary*/ false, nullptr);
+                self->_UpdateSidePanelCardToolTip(id, /*swapWhileOpen*/ true, /*kickSummary*/ false, nullptr, tabCard);
             }
         };
         _PushSessionToolTipCard(*host, key, *s, tagsSpec, tagChips, _SidePanelCardToolTipRoomWidth(), swapWhileOpen, kickSummary, std::move(rehost));
@@ -9999,23 +11113,25 @@ namespace winrt::TerminalApp::implementation
     // starts CLOSED — the scroll reset to the top of the body. PointerEntered BUBBLES, so it re-fires as the pointer
     // crosses the card's own children (band, title, state row) while the tip is already up; resetting then would snap
     // a reader back to the top every time the mouse moved. (The host re-anchored the CLOSED card before calling here.)
-    // `id`: the card's session. Throws what the build throws — the host's hover catch contains and logs it.
-    void TerminalPage::_OnSidePanelCardToolTipHover(const std::wstring& id)
+    // `id`: the card's session. `tabCard`: its stand-in (SIDE_PANEL.md §2x) instead of the list card. Throws what the build throws —
+    // the host's hover catch contains and logs it.
+    void TerminalPage::_OnSidePanelCardToolTipHover(const std::wstring& id, bool tabCard)
     {
         if (!_sidePanelBuilt || !_sidePanelSummaryHidden)
         {
             return; // the classic mode: the hook stays wired on the card, but the floating tip owns the hover
         }
-        const auto it = _sidePanelCardViews.find(id);
-        if (it == _sidePanelCardViews.end() || !it->second.tipHost)
+        const auto* const view = _SidePanelCardViewOf(id, tabCard);
+        if (!view || !view->tipHost)
         {
             return;
         }
-        const bool tipOpen = it->second.tipHost->Open();
-        _UpdateSidePanelCardToolTip(id); // hover-time build: fresh state + fresh "ago", kicks the mtime-gated summary load
+        const bool tipOpen = view->tipHost->Open();
+        // The hover-time build: fresh state + fresh "ago", kicks the mtime-gated summary load.
+        _UpdateSidePanelCardToolTip(id, /*swapWhileOpen*/ false, /*kickSummary*/ true, nullptr, tabCard);
         if (!tipOpen)
         {
-            _ResetTabAgentToolTipScroll(SidePanelToolTipKey(id)); // WHEEL SCROLL: a fresh hover starts at the top of the body
+            _ResetTabAgentToolTipScroll(SidePanelToolTipKey(id, tabCard)); // WHEEL SCROLL: a fresh hover starts at the top of the body
         }
     }
 
@@ -10026,15 +11142,16 @@ namespace winrt::TerminalApp::implementation
     // Deliberately does NOT set _tooltipWheelClaimed: that flag de-dupes the tab ROW's belt against a tab's own
     // handler, and a stale true from here would make the belt skip the next notch over the tab strip.
     // `id`: the card's session. `wheelDelta`: the notch's wheel units. `source`: where it arrived (the log word only —
-    // both scroll the same body). Returns true when the card took the notch.
+    // both scroll the same body). `tabCard`: the session's stand-in (SIDE_PANEL.md §2x) instead of its list card. Returns true when
+    // the card took the notch.
     // Throws std::bad_alloc while formatting the log line only — the host's wheel catch contains it.
-    bool TerminalPage::_ScrollSidePanelCardToolTip(const std::wstring& id, int wheelDelta, AgentToolTipWheelSource source)
+    bool TerminalPage::_ScrollSidePanelCardToolTip(const std::wstring& id, int wheelDelta, AgentToolTipWheelSource source, bool tabCard)
     {
         if (!_sidePanelBuilt || !_sidePanelSummaryHidden)
         {
             return false;
         }
-        return _ScrollSessionToolTipBody(SidePanelToolTipKey(id), id, wheelDelta, source == AgentToolTipWheelSource::Card ? L"card-tip" : L"card");
+        return _ScrollSessionToolTipBody(SidePanelToolTipKey(id, tabCard), id, wheelDelta, source == AgentToolTipWheelSource::Card ? L"card-tip" : L"card");
     }
 
     // The card host's placement provider: dock the rich card OUTSIDE the panel, beside the hovered card. The rect is
@@ -10122,19 +11239,21 @@ namespace winrt::TerminalApp::implementation
     // tooltip — the framework closes an open one and cancels a pending open itself (UnregisterToolTip), so nothing writes
     // IsOpen — so the session card never floats beside the panel while the tag hover panel is up. The hover's next entry
     // into the card's body re-attaches it: _PushSessionToolTipCard re-hosts whenever nothing is attached.
-    // `id`: the card's session. A no-op in the classic mode or for a card without a host. Never throws (Detach is noexcept).
+    // `id`: the card's session. Its stand-in (SIDE_PANEL.md §2x) as well as its list card: the ribbon can be either's, and only one
+    // of the two can have its card open. A no-op in the classic mode or for a card without a host. Never throws (Detach is noexcept).
     void TerminalPage::_SidePanelSuspendCardToolTip(const std::wstring& id)
     {
         if (!_sidePanelBuilt || !_sidePanelSummaryHidden)
         {
             return;
         }
-        const auto it = _sidePanelCardViews.find(id);
-        if (it == _sidePanelCardViews.end() || !it->second.tipHost)
+        for (const bool tabCard : { false, true })
         {
-            return;
+            if (const auto* const view = _SidePanelCardViewOf(id, tabCard); view && view->tipHost)
+            {
+                view->tipHost->Detach();
+            }
         }
-        it->second.tipHost->Detach();
     }
 
     // Before a card leaves the list (an update's Remove, or a reset): shut its rich tooltip host down — detach the
@@ -10155,7 +11274,7 @@ namespace winrt::TerminalApp::implementation
         }
         try
         {
-            const std::wstring key = SidePanelToolTipKey(id);
+            const std::wstring key = SidePanelToolTipKey(id, view.tabCard);
             _tabTooltipSig.erase(key);
             _tabTooltipScroll.erase(key);
         }
@@ -10571,13 +11690,16 @@ namespace winrt::TerminalApp::implementation
         // takes the color of the state the card SHOWS (its view's model, the same color as its dot) — no
         // registry copy per selection — and keeps the card's hover ring if the pointer is on it.
         const auto restyle = [this](const std::wstring& sid, bool sel) {
-            const auto it = _sidePanelCardViews.find(sid);
-            if (it == _sidePanelCardViews.end() || !it->second.cardBack)
+            for (const bool tabCard : { false, true }) // the stand-in for the tab on screen is a card of its session too (SIDE_PANEL.md §2x)
             {
-                return; // filtered out / its row not realized — nothing to paint (a card realized later is styled by its fresh apply)
+                const auto* const view = _SidePanelCardViewOf(sid, tabCard);
+                if (!view || !view->cardBack)
+                {
+                    continue; // filtered out / its row not realized — nothing to paint (a card realized later is styled by its fresh apply)
+                }
+                SidePanelStyleCardBorder(view->cardBack, SidePanelCardRingColor(view->model), sel, view->hovered); // a closed card's ring is the closed gray (SIDE_PANEL.md §2r)
+                SidePanelApplyCardItemStatus(*view, sel); // Agentmaster (accessibility): "selected" follows the border
             }
-            SidePanelStyleCardBorder(it->second.cardBack, SidePanelCardRingColor(it->second.model), sel, it->second.hovered); // a closed card's ring is the closed gray (SIDE_PANEL.md §2r)
-            SidePanelApplyCardItemStatus(it->second, sel); // Agentmaster (accessibility): "selected" follows the border
         };
         if (!prev.empty())
         {
@@ -10613,10 +11735,9 @@ namespace winrt::TerminalApp::implementation
     // selection — a terminal click must not yank the fleet lens around (the request is about the
     // summary area only). The same-id early-out in _SidePanelSelectSession makes the steady state
     // (already on the focused tab — the vast majority of these high-frequency events) a no-op.
-    // With the ⌖ scroll-to-tab toggle ON, a follow that MOVES the selection (a peek ending) also scrolls
-    // the list back to your tab's card; a follow that changes nothing never scrolls.
-    // Never throws beyond what its callees do (_SidePanelSelectSession's restyle/bind are UI-thread XAML
-    // calls, exactly as before this toggle existed; the reveal itself is deferred + self-guarded).
+    // The LIST never scrolls here, with the ⌖ toggle ON either: only a tab change moves it (the user's pick "Stick it to the
+    // edge", SIDE_PANEL.md §2x), and a card of the tab on screen that is out of view shows at the edge already.
+    // Never throws beyond what its callees do (_SidePanelSelectSession's restyle/bind are UI-thread XAML calls).
     void TerminalPage::_SidePanelFollowFocusedTab()
     {
         if (!_sidePanelBuilt)
@@ -10643,16 +11764,7 @@ namespace winrt::TerminalApp::implementation
         {
             return; // a pwsh / cmd / external shell tab — no managed summary to show; keep the current peek
         }
-        // Read BEFORE selecting: did this terminal touch actually MOVE the selection back to your tab (a
-        // peek ended, or a Manager-side change had moved it off)? Only then does the ⌖ toggle owe the list a
-        // scroll — the steady state (already on your tab's card) must never re-scroll, or every click into
-        // the terminal would snap back a list you had scrolled by hand.
-        const bool movesSelection = (_sidePanelSelectedId != id);
         _SidePanelSelectSession(id, /*driveManagerLens*/ false);
-        if (movesSelection)
-        {
-            _SidePanelRevealTabCard(id); // no-op unless the ⌖ toggle is ON
-        }
     }
 
     // Point the bottom area at `id`: create (or replace) the fill-hosted AgentTabOverlay whose
@@ -10866,8 +11978,8 @@ namespace winrt::TerminalApp::implementation
     // sidePanelOnLeft changed elsewhere — the re-dock's layout apply also re-skins the collapsed card, which is how
     // the cog's leather switch (sidePanelCardLeather, SIDE_PANEL.md §2q) reaches every window's card live (the
     // skin is change-gated: an unrelated save writes nothing) — and lays the header's line out again, so a button hidden or
-    // shown in another window's ⋯ menu leaves or joins this one too (sidePanelHiddenButtons, §2w) — drop an owed ⌖ reveal when
-    // scroll-to-tab turned off, push the
+    // shown in another window's ⋯ menu leaves or joins this one too (sidePanelHiddenButtons, §2w) — adopt ⌖ scroll-to-tab (off
+    // drops an owed reveal and the stand-in of the tab's card, §2x), push the
     // summary content flags + color mode into the fill-hosted overlay (it is outside the _claudeOverlays
     // broadcast loops), and rebuild the cards (the shared order / color rules may have changed). The
     // header's ⋯ menu needs nothing here: it reads the order, ⌖ and the dock from _appSettings at its next
@@ -10895,13 +12007,9 @@ namespace winrt::TerminalApp::implementation
         }
         _SidePanelApplyDock(); // no-op when neither the dock side nor the hidden buttons changed (idempotent assignments)
         _SidePanelPaintButtonsStrip(); // this window's ⋯ menu may be open on the strip (§2w); noexcept, a no-op without one
-        // ⌖ scroll-to-tab is GLOBAL (another window's ⋯ menu may have broadcast it here): if it just turned OFF,
-        // drop a reveal still owed so nothing scrolls after the user asked it not to — except a PIN's (SIDE_PANEL.md §2j),
-        // which answers this window's own "Pin to Top" and is no tab selection the setting governs.
-        if (!_appSettings.sidePanelScrollToSelectedTab && !_sidePanelRevealForced)
-        {
-            _sidePanelRevealPendingId.clear();
-        }
+        // ⌖ scroll-to-tab is GLOBAL (another window's ⋯ menu may have broadcast it here): if it just turned OFF, nothing
+        // scrolls after the user asked it not to, and the stand-in goes; if it turned ON, the stand-in may be due now. noexcept.
+        _SidePanelTabCardApplySetting();
         if (_sidePanelSummaryOverlay)
         {
             _sidePanelSummaryOverlay->SetSummaryWrapNewlines(_appSettings.summaryPanelWrapNewlines);
@@ -18450,6 +19558,7 @@ namespace winrt::TerminalApp::implementation
                     view.glyph->SetHostShown(!_SidePanelCardsHidden());
                 }
             }
+            _SidePanelTabCardUpdate(/*modelChanged*/ true); // ...and so does the stand-in, whole (SIDE_PANEL.md §2x); noexcept
             if (!on)
             {
                 // The strip's "agent is running" motion goes with the view: a request may still run, but nobody sees the strip

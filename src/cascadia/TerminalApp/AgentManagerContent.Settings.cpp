@@ -5722,7 +5722,7 @@ namespace winrt::TerminalApp::implementation
             _appSettings.sidePanelHistoryScopes = disk.sidePanelHistoryScopes; // the Closed button's hover panel's scopes — written by their own RMW, never this form
             _appSettings.sidePanelSearchHidden = disk.sidePanelSearchHidden; // the header's Search button's own RMW (SIDE_PANEL.md §2w) — this form never edits it
             _appSettings.sidePanelHiddenButtons = disk.sidePanelHiddenButtons; // the header's hidden buttons: a click in the ⋯ menu's strip is their own RMW (SIDE_PANEL.md §2w) — this form never edits them
-            _appSettings.sidePanelScrollToSelectedTab = disk.sidePanelScrollToSelectedTab; // the header ⌖ toggle's own RMW — this form never edits it
+            _appSettings.sidePanelTabCardInView = disk.sidePanelTabCardInView; // the ⋯ menu's ⌖ item's own RMW (SIDE_PANEL.md §2x) — this form never edits it
             _appSettings.sidePanelFilterSections = disk.sidePanelFilterSections; // the funnel panel's expanded sections: a section header's own RMW (SIDE_PANEL.md §2l) — this form never edits it
             _appSettings.powerShell7AskAtStart = disk.powerShell7AskAtStart; // the PowerShell 7 question's own "Not now" (POWERSHELL7.md)
             _appSettings.autoHideTabRow = disk.autoHideTabRow; // the auto-hiding tab row: its switch here and the strip's ▾ menu item are instant-apply writers (TerminalPage::_SetTabRowAutoHide) — this form's Save never writes it

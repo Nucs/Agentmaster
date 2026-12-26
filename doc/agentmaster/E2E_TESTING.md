@@ -540,6 +540,11 @@ differs from the plan above, and why:
   `am.side.{launch,filter,sum,scope,sort,scrollToTab,dock,collapse,expand}`, `am.side.settings` (the `⋯` menu's last item,
   2026-11-20, NOT BUILT), `am.side.sessions` (the `⋯` menu's "Sessions…", right above Settings: the Sessions browser,
   2026-11-24, NOT BUILT — ⚠ not `am.side.sess`, the header's "Sess" toggle), `am.side.card.<key>` (the card's title);
+  the stuck card, a second one for the tab on screen while its own is out of view or hidden (SIDE_PANEL.md §2x, 2026-12-26, NOT
+  BUILT): `am.side.tabcard.<key>` (its title, a list card's ItemStatus), `am.side.tabcard.arrow` (named "Its place is further up" /
+  "Its place is further down"; absent on top of the list), `am.side.tabcard.note.<key>`, `am.side.tabcard.queue.<key>` — in the
+  cards' own ScrollViewer, after the rows, so a reader of the list has to leave it out (the driver's `cards` does; `tab_card` reads
+  it);
   the launcher (TAB_STRIP.md *The + button: the launcher*, 2026-11-14, NOT BUILT): `am.strip.new` (the tab strip's `+`),
   `am.launcher.kind` (the kind chip, named "What to launch: <kind>"), `am.launcher.{models,presets}` (the pill rows),
   `am.launcher.model.{default,specify,custom,<model id>}`, `am.launcher.preset.{add,<preset id>}` (the lit pill's ItemStatus

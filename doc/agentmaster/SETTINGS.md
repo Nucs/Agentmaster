@@ -457,7 +457,9 @@ Every color surface — tabs, board bands, Sessions chips, the pending dots — 
 - `sessionsAiThinkingLevel` (`low`): the AI search's thinking level, `low` to `max` (the strip's and the side panel's
   toggle write it). No `off`: every request at off fails on Claude Code 2.1.310; a stored `off` (the default until
   2026-11-01) runs as `low` until the next click writes a level (SESSIONS.md 9.1).
-- The side panel: `sidePanelOnLeft` (true), `sidePanelScrollToSelectedTab` (true), `sidePanelFilterSections`
+- The side panel: `sidePanelOnLeft` (true), `sidePanelTabCardInView` (true: `⋯` ▸ Scroll to the selected tab — a tab change takes
+  the card list to the new tab's card, and that card sticks to the list's edge when it leaves the view; SIDE_PANEL.md §2x. The older
+  scroll's `sidePanelScrollToSelectedTab` is not read, and stays in the file for an older build), `sidePanelFilterSections`
   (`"active"` when the key is absent: which sections of the funnel's filter panel are open — By State, By Queue, By Tag,
   Active within —, stored as tokens `state queue tag active`, `""` = all folded; ONE memory for every window, written by a section
   header's click and broadcast, SIDE_PANEL.md §2l *The sections remember*), and the seeds for new
