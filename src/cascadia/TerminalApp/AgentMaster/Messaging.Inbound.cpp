@@ -1073,9 +1073,9 @@ namespace Agentmaster::Msg
             }
             return;
         }
-        // §21.66: the 🎤 voice2text topic — its voice notes went to the voice path above (_voiceTake); a typed message changes a text (✏️'s
-        // edit, a reply), is a command, or is the owner's own (left alone). Never a new session's first message, as a thread no
-        // session owns would make it below. An edit asks for nothing.
+        // §21.66: the 🎤 voice2text topic — its voice notes went to the voice path above (_voiceTake); a typed message is a text at once, is
+        // added to the one it replies to, is ✏️'s edit of one, or a command. Never a new session's first message, as a thread no session
+        // owns would make it below. An EDIT of a message asks for nothing: a text is changed with its own buttons.
         if (threadId != 0 && threadId == voiceTextThread)
         {
             if (!edited)

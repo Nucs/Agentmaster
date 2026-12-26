@@ -11,6 +11,10 @@
 // exactly as one in a session's topic (the engine, the dictionary pass, the correction), with the FLEET's names as its vocabulary
 // (it has no session, like a Search note: VOICE.md §5.6), and comes back as TEXT — nothing is queued anywhere, nothing is searched.
 //
+// A TYPED message there is a voice note that needs no transcribing (the owner, 2026-12-26: "if i send text, you are to treat it as a message
+// a voice message that is instantly translated (no agents)"): its words are a text at once, as they were typed, but for a microphone at
+// their start (TypedVoiceTextWords). "The voice note of a text", "its note", mean that message too, wherever these files say so.
+//
 // The look (the owner, 2026-12-23: "make sure that there's no microphone emoji inside … This way we can just copy paste everything as
 // easy as possible"): a text's message holds the owner's words and NOTHING else — no 🎤, no "continued" line, no remark about the
 // correction. Anything else the bot has to say there goes in a message of its own, and no text of the bot in this topic carries the
@@ -28,7 +32,8 @@
 //   📝     a full-screen editor page (VoiceTextSheetUrl)
 //   🚀     a new session's thread, with these words as its first prompt; ✅ afterwards, and one more tap asks before a second time
 //   ❌     deleted, after a question
-// "/words" puts words on the buttons, "/icons" the icons back. Replying to a text (typed, or with a voice note) says what to change.
+// "/words" puts words on the buttons, "/icons" the icons back. A REPLY to a text is about that text: a typed one is added to its end, as 🔗
+// adds a text (AppendVoiceTextWords; the owner, 2026-12-26), a voice note says what to change, and Claude changes it (VoiceRewrite.h).
 // A changed text offers ↩ Undo. A text over 256 characters is shown SHORTENED — its start, "...", its last one or two sentences (the
 // owner's rule) — and nothing is ever lost of it: 📋 shows it whole.
 //
@@ -164,8 +169,9 @@ namespace Agentmaster::Msg
     inline constexpr size_t kVoiceTextSheetDataMaxBytes = 4096;
 
     /// <summary>
-    /// The longest text a MERGE makes. A single note is never refused or cut whatever its length; this only stops merges from growing
-    /// one text without end, since the list goes into one row of the state store with every change (VoiceTextEntriesToJson).
+    /// The longest text a MERGE makes, or a typed reply whose words are added to one. A single note is never refused or cut whatever its
+    /// length; this only stops the two from growing one text without end, since the list goes into one row of the state store with every
+    /// change (VoiceTextEntriesToJson).
     /// </summary>
     inline constexpr size_t kVoiceTextMergedMaxChars = 20000;
 
@@ -269,17 +275,17 @@ namespace Agentmaster::Msg
     struct VoiceTextWords
     {
         /// <summary>
-        /// The voice note these words came from: their identity for their whole life (a note has one text, and Telegram's message ids are
-        /// never used twice), and the message every post of them answers. The edits carry it, so they find the words after a move. A merge
-        /// keeps the upper text's: the merged text goes on answering the first note.
+        /// The NOTE these words came from — the owner's voice note, or the message they typed —: their identity for their whole life (a note
+        /// has one text, and Telegram's message ids are never used twice), and the message every post of them answers. The edits carry it, so
+        /// they find the words after a move. A merge keeps the upper text's: the merged text goes on answering the first note.
         /// </summary>
         int64_t noteMessageId{ 0 };
         /// <summary>The other notes merged into these words: an edit or a reply that names one of them is about this text.</summary>
         std::vector<int64_t> mergedNotes;
         /// <summary>The words, as plain text: what every copy, edit and prompt gets, never the shortened form.</summary>
         std::wstring text;
-        /// <summary>The words before the last change, for ↩ Undo — or the changed ones after an undo, for ↪ Redo ("" = nothing to go
-        /// back to). A merge or 🚀 drops it.</summary>
+        /// <summary>The words before the last change (a typed reply's words added to them included), for ↩ Undo — or the changed ones after an
+        /// undo, for ↪ Redo ("" = nothing to go back to). A merge or 🚀 drops it.</summary>
         std::wstring other;
         /// <summary>`other` holds the NEWER words (an undo swapped them): the button says ↪ Redo.</summary>
         bool otherIsNewer{ false };
@@ -345,7 +351,7 @@ namespace Agentmaster::Msg
     struct VoiceTextLeaving
     {
         int64_t messageId{ 0 };
-        /// <summary>The voice note of its text: a reply that was written to this message in its last seconds is about that text, wherever it
+        /// <summary>The note of its text: a reply that was written to this message in its last seconds is about that text, wherever it
         /// stands now.</summary>
         int64_t noteMessageId{ 0 };
         /// <summary>When the message was posted (wall ms, 0 = not known): past Telegram's 48 h a bot cannot delete it, only empty it.</summary>
@@ -607,11 +613,11 @@ namespace Agentmaster::Msg
     }
 
     /// <summary>
-    /// The record that holds a voice note's words now, by the NOTE's message id: the text it became, wherever a move took it, or the one it
-    /// was merged into.
+    /// The record that holds a note's words now, by the NOTE's message id (a voice note, or a typed message): the text it became, wherever a
+    /// move took it, or the one it was merged into.
     /// </summary>
     /// <param name="entries">The records.</param>
-    /// <param name="noteMessageId">The voice note's message (0 or less never matches).</param>
+    /// <param name="noteMessageId">The note's message (0 or less never matches).</param>
     /// <returns>Its index, or std::wstring::npos.</returns>
     inline size_t FindVoiceTextEntryByNote(const std::vector<VoiceTextEntry>& entries, int64_t noteMessageId) noexcept
     {
@@ -677,14 +683,53 @@ namespace Agentmaster::Msg
     }
 
     /// <summary>
+    /// The words of a message TYPED in the topic, as they become a text (or are added to one): what the owner wrote, without the microphone it
+    /// may start with (the owner, 2026-12-26: "if it starts with microphone then trim the mic"). The bot's own echo of a voice note opens
+    /// with one, and so did this topic's texts once, so words copied from the chat bring it along.
+    /// </summary>
+    /// <param name="message">The message's text.</param>
+    /// <returns>The words (NormalizeVoiceTextWords); "" for a message of microphones and white space alone.</returns>
+    /// <remarks>
+    /// ⚠ Only at the START, and only for typed messages: a microphone further in is a word of the owner's, and so is any in an edit (✏️, 📝)
+    /// or in a recording's caption.
+    /// </remarks>
+    /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+    inline std::wstring TypedVoiceTextWords(std::wstring_view message)
+    {
+        // The one the bot writes, and the studio microphone, which looks the same to whoever picks one from a keyboard.
+        constexpr std::wstring_view kMicrophones[] = { kVoiceTextTopicIconEmoji, L"\U0001F399" };
+        for (;;)
+        {
+            while (!message.empty() && VoiceTextSeamSpace(message.front()))
+            {
+                message.remove_prefix(1);
+            }
+            size_t mic = 0; // the length of the microphone it starts with
+            for (const std::wstring_view m : kMicrophones)
+            {
+                mic = message.substr(0, m.size()) == m ? m.size() : mic;
+            }
+            if (mic == 0)
+            {
+                return NormalizeVoiceTextWords(message);
+            }
+            message.remove_prefix(mic);
+            if (!message.empty() && (message.front() == L'\xFE0E' || message.front() == L'\xFE0F'))
+            {
+                message.remove_prefix(1); // it only says how the microphone is drawn: left behind, the words would start with an invisible character
+            }
+        }
+    }
+
+    /// <summary>
     /// The MERGE's text: the text above, ONE line break, the text below — the owner's rule: "the second message appends itself onto the
     /// first message simply with a new line, nothing more than that; no empty line between, and not at the end of the row". White space
     /// at the seam (the end of the first, the start of the second) is dropped, so a text that ended in a break can never make an empty
     /// line; everything inside either text — its own breaks, a caption's empty line — stays as it was. When one side is empty (white
-    /// space only) the other is the whole result, with no break.
+    /// space only) the other is the whole result, with no break. A typed reply's words join their text the same way (AppendVoiceTextWords).
     /// </summary>
     /// <param name="above">The text above (the merge's target).</param>
-    /// <param name="below">The text tapped (the one merged away).</param>
+    /// <param name="below">The text tapped (the one merged away), or the typed reply's words.</param>
     /// <returns>The merged text.</returns>
     /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
     inline std::wstring JoinVoiceText(std::wstring_view above, std::wstring_view below)
@@ -788,7 +833,8 @@ namespace Agentmaster::Msg
         Box, // ✏️: the owner's own message holds the words; it is deleted once the text shows them
         Elsewhere, // ✏️ tapped in the chat's "All" view: the same, but that message opened a thread of its own, and both go in any case
         Sheet, // 📝: Telegram's service message holds them, and shows none of them
-        Reply, // "say the change": Claude's words; the owner's message, typed or spoken, is the instruction, and it stays
+        Reply, // "say the change": Claude's words; the owner's voice note is the instruction, and it stays
+        Append, // a TYPED reply: its words are added to the text's end (AppendVoiceTextWords); it is deleted once the text shows them
     };
 
     /// <summary>
@@ -799,21 +845,40 @@ namespace Agentmaster::Msg
     /// <returns>True for a message of the topic itself.</returns>
     inline constexpr bool VoiceTextMessageStays(VoiceTextChangeFrom from) noexcept
     {
-        return from == VoiceTextChangeFrom::Box || from == VoiceTextChangeFrom::Reply;
+        return from == VoiceTextChangeFrom::Box || from == VoiceTextChangeFrom::Reply || from == VoiceTextChangeFrom::Append;
     }
 
-    /// <summary>What new words did to a text (ChangeVoiceTextWords).</summary>
+    /// <summary>What new words did to a text (ChangeVoiceTextWords, AppendVoiceTextWords).</summary>
     enum class VoiceTextChangeResult
     {
         Changed, // the text has the new words, the old ones are ↩ Undo's
         Same, // the words are what the text says already
         Empty, // there are no words: a text is deleted with ❌, never by an empty edit
         MovedOn, // the text changed since the edit began, and the edit would undo that
+        TooLong, // the text would pass kVoiceTextMergedMaxChars with the words that were to be added
     };
 
+    namespace detail
+    {
+        /// <summary>
+        /// Puts new words in a text's place: the old ones are kept for ↩ Undo, a ✅ goes — these words were never sent — and the words count as
+        /// not in the chat until Telegram confirms the edit.
+        /// </summary>
+        /// <param name="w">The text's words.</param>
+        /// <param name="text">What the text says from now on.</param>
+        inline void PutVoiceTextWords(VoiceTextWords& w, std::wstring text) noexcept
+        {
+            w.other = std::move(w.text); // no allocation from here on: the words are never half changed
+            w.text = std::move(text);
+            w.otherIsNewer = false;
+            w.sentMs = 0;
+            w.unseen = true;
+        }
+    }
+
     /// <summary>
-    /// The one way new words get into a text (✏️, 📝, "say the change"): the old ones are kept for ↩ Undo, a ✅ goes — these words were
-    /// never sent — and the words count as not in the chat until Telegram confirms the edit.
+    /// The one way words take the place of a text's own (✏️, 📝, "say the change"): the old ones are kept for ↩ Undo
+    /// (detail::PutVoiceTextWords).
     /// </summary>
     /// <param name="w">The text's words.</param>
     /// <param name="base">VoiceTextBase of the words the change was made from.</param>
@@ -836,11 +901,32 @@ namespace Agentmaster::Msg
         {
             return VoiceTextChangeResult::Same;
         }
-        w.other = std::move(w.text); // no allocation from here on: the words are never half changed
-        w.text = std::move(*text);
-        w.otherIsNewer = false;
-        w.sentMs = 0;
-        w.unseen = true;
+        detail::PutVoiceTextWords(w, std::move(*text));
+        return VoiceTextChangeResult::Changed;
+    }
+
+    /// <summary>
+    /// A TYPED reply to a text: its words go to the text's END, on one new line, exactly as 🔗 adds a text (JoinVoiceText; the owner, 2026-12-26:
+    /// "append my message to your message like merge does"). They are added to whatever the text says by now, so nothing that changed it since
+    /// the reply was written can refuse them. Unlike a merge it can be undone: ↩ takes the words out again, and ↪ brings them back.
+    /// </summary>
+    /// <param name="w">The text's words.</param>
+    /// <param name="words">The words to add (TypedVoiceTextWords).</param>
+    /// <returns>Changed; Empty when there are none; TooLong when the text would pass what a merge may make. `w` changes only for Changed.</returns>
+    /// <exception cref="std::bad_alloc">If the text cannot be allocated (`w` is then as it was).</exception>
+    inline VoiceTextChangeResult AppendVoiceTextWords(VoiceTextWords& w, std::wstring_view words)
+    {
+        const std::wstring clean = NormalizeVoiceTextWords(words);
+        if (clean.empty())
+        {
+            return VoiceTextChangeResult::Empty;
+        }
+        std::wstring text = JoinVoiceText(w.text, clean);
+        if (text.size() > kVoiceTextMergedMaxChars)
+        {
+            return VoiceTextChangeResult::TooLong; // the merge's own limit: a reply must not grow a text past it either
+        }
+        detail::PutVoiceTextWords(w, std::move(text));
         return VoiceTextChangeResult::Changed;
     }
 
@@ -1896,7 +1982,7 @@ namespace Agentmaster::Msg
     /// <returns>The text without a 🎤.</returns>
     /// <remarks>
     /// ⚠ For the bot's OWN sentences only, never for the owner's words: a caption they typed under a recording may hold a 🎤, and their
-    /// words come back as they wrote them.
+    /// words come back as they wrote them. (The one at the start of a typed message is TypedVoiceTextWords'.)
     /// </remarks>
     /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
     inline std::wstring WithoutMicrophone(std::wstring_view text)
@@ -1945,16 +2031,16 @@ namespace Agentmaster::Msg
 
     /// <summary>
     /// The member a message of the topic carries once it had to WAIT before it is read (a voice note until it is transcribed, a typed message
-    /// behind one): the voice note of the text it replied to when it came (MessagingService::_voiceTextRepliedTo). The text may have moved,
-    /// and so have another message, by the time it is read. Telegram never sends an "am_" member, so none can come from the chat.
+    /// behind one): the note of the text it replied to when it came (MessagingService::_voiceTextRepliedTo). The text may have moved, and so
+    /// have another message, by the time it is read. Telegram never sends an "am_" member, so none can come from the chat.
     /// </summary>
     inline constexpr std::wstring_view kVoiceTextRepliedToKey = L"am_voice_text_note";
 
     /// <summary>The reaction an instruction wears while Claude changes the text: ✍ (written without U+FE0F, as Telegram's list has it).</summary>
     inline constexpr std::wstring_view kVoiceTextWorkingReaction = L"\x270D";
 
-    /// <summary>The reaction of an instruction that was carried out: 👌. The message itself stays, a voice note included: a bot cannot give
-    /// a deleted recording back.</summary>
+    /// <summary>The reaction of an instruction that was carried out: 👌. The voice note itself stays: a bot cannot give a deleted recording
+    /// back. (A typed reply is no instruction. Its words are in the text, so its message goes.)</summary>
     inline constexpr std::wstring_view kVoiceTextDoneReaction = L"\U0001F44C";
 
     /// <summary>The toast of a tap on a text the bot keeps no record of.</summary>
@@ -2013,9 +2099,16 @@ namespace Agentmaster::Msg
     /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
     inline std::wstring VoiceTextBoxOffToast(bool inputBox)
     {
-        return inputBox ? L"Too long for your input box: Telegram sends at most 4,096 letters at once. Reply to this text with what to change." :
-                          L"\x270F\xFE0F needs the bot's inline mode off (@BotFather, Bot Settings, Inline Mode). Use \U0001F4DD, or reply with what to change.";
+        return inputBox ? L"Too long for your input box: Telegram sends at most 4,096 letters at once. Reply to this text with a voice note that says what to change." :
+                          L"\x270F\xFE0F needs the bot's inline mode off (@BotFather, Bot Settings, Inline Mode). Use \U0001F4DD, or reply with a voice note that says what to change.";
     }
+
+    /// <summary>The toast of 📝 for a text its page could not send back whole (VoiceTextFitsSheet).</summary>
+    inline constexpr std::wstring_view kVoiceTextSheetOffToast =
+        L"Too long for the editor: Telegram takes about 4,000 letters back from it. Reply to this text with a voice note that says what to change.";
+
+    /// <summary>The toast of the yes to ❌. What a text came from stays in the chat, a recording as well as a typed message: it was never the bot's.</summary>
+    inline constexpr std::wstring_view kVoiceTextDeletedToast = L"Deleted. Your own message stays.";
 
     /// <summary>The question the ✅ of a sent text asks, over the chat (the buttons below it answer it).</summary>
     /// <param name="sentMs">When it was sent.</param>
@@ -2061,8 +2154,9 @@ namespace Agentmaster::Msg
     }
 
     /// <summary>What the bot says when new words were not used, each time with where those words are now. Telegram HTML.</summary>
-    /// <param name="result">Why.</param>
-    /// <param name="from">Where the words came from. Unless VoiceTextMessageStays, the words follow in messages of their own.</param>
+    /// <param name="result">Why. TooLong is said about a typed reply alone: only its words are added to a text.</param>
+    /// <param name="from">Where the words came from. Unless VoiceTextMessageStays, the words follow in messages of their own; a typed reply's
+    /// (Append) become a text of their own, as the answer says.</param>
     /// <returns>The text; "" when there is nothing to say (Changed, and Same for words the owner wrote themselves).</returns>
     /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
     inline std::wstring VoiceTextNotChangedHtml(VoiceTextChangeResult result, VoiceTextChangeFrom from)
@@ -2087,6 +2181,8 @@ namespace Agentmaster::Msg
         case VoiceTextChangeResult::Same:
             // The owner sees at once that their own edit changed nothing; an instruction that did nothing must be told.
             return from == VoiceTextChangeFrom::Reply ? L"Claude found nothing to change in it." : L"";
+        case VoiceTextChangeResult::TooLong:
+            return L"Too long to add to that text: together they pass " + std::to_wstring(kVoiceTextMergedMaxChars) + L" characters. Your words are a text of their own.";
         case VoiceTextChangeResult::Changed:
         default:
             return {};
@@ -2094,7 +2190,8 @@ namespace Agentmaster::Msg
     }
 
     /// <summary>The answer to new words whose text the bot keeps no more. Telegram HTML.</summary>
-    /// <param name="from">Where the words came from. Unless VoiceTextMessageStays, the words follow in messages of their own.</param>
+    /// <param name="from">Where the words came from. Unless VoiceTextMessageStays, the words follow in messages of their own; a typed reply's
+    /// (Append) become a text of their own, as the answer says.</param>
     /// <returns>The text.</returns>
     /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
     inline std::wstring VoiceTextGoneHtml(VoiceTextChangeFrom from)
@@ -2107,6 +2204,8 @@ namespace Agentmaster::Msg
             return L"The text you edited is not here any more (deleted, or too old). Here are your words, to copy:";
         case VoiceTextChangeFrom::Reply:
             return L"That text is not here any more (deleted, or too old), so nothing was changed.";
+        case VoiceTextChangeFrom::Append:
+            return L"That text is not here any more (deleted, or too old), so your words are a text of their own.";
         case VoiceTextChangeFrom::Box:
         default:
             return L"The text you edited is not here any more (deleted, or too old). Your words are still in your message.";
@@ -2118,23 +2217,25 @@ namespace Agentmaster::Msg
     /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
     inline std::wstring VoiceTextEditLostHtml()
     {
-        return L"I cannot tell which text this edit is for: its beginning was changed. Tap \x270F\xFE0F again, or reply to the text with what to change.";
+        return L"I cannot tell which text this edit is for: its beginning was changed. Tap \x270F\xFE0F again, or reply to the text with a voice note that says what to change.";
     }
 
-    /// <summary>The answer to an edit that Telegram's apps cut in two at their 4,096 characters. Telegram HTML.</summary>
+    /// <summary>The answer to an edit that Telegram's apps cut in two at their 4,096 characters. Its end is a message like any other typed in
+    /// the topic, so it stands below as a text of its own. Telegram HTML.</summary>
     /// <returns>The text.</returns>
     /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
     inline std::wstring VoiceTextEditSplitHtml()
     {
-        return L"That edit is longer than one Telegram message, so its end came separately and it was not used. Reply to the text with what to change instead.";
+        return L"That edit is longer than one Telegram message, so its end came separately and it was not used. Reply to the text with a voice note that says what to change instead.";
     }
 
-    /// <summary>The answer to a typed reply that points at no text of this list. Telegram HTML.</summary>
+    /// <summary>The remark after a typed reply to a message of the bot that is no text of this list (its help, a text of long ago): it was meant
+    /// to be added somewhere, and it stands alone. Telegram HTML.</summary>
     /// <returns>The text.</returns>
     /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
     inline std::wstring VoiceTextReplyLostHtml()
     {
-        return L"Nothing was changed: that message is not one of the texts I keep. Reply to a text that has buttons under it.";
+        return L"That message is not one of the texts I keep, so your words are a text of their own. To add to a text, reply to one that has buttons under it.";
     }
 
     /// <summary>The answer under an instruction Claude could not carry out. Telegram HTML.</summary>
@@ -2169,7 +2270,8 @@ namespace Agentmaster::Msg
                    L"\U0001F4DD  edit it in a full-screen editor\n"
                    L"\U0001F680  start a new session with it\n"
                    L"\x274C  delete it\n"
-                   L"Or <b>reply</b> to a text, typed or with a voice note, and say what to change: Claude changes it. \x21A9 brings the old words back.\n"
+                   L"Or <b>reply</b> to a text: words you type are added to it, on a new line; a voice note says what to change, and Claude changes it. "
+                   L"\x21A9 brings the old words back.\n"
                    L"/words puts words on the buttons, /icons brings the icons back.";
         }
     }
@@ -2180,8 +2282,8 @@ namespace Agentmaster::Msg
     inline std::wstring VoiceTextIntroHtml()
     {
         return L"<b>voice2text</b> \x2014 send a voice note here and it comes back as text: transcribed and corrected like a voice "
-               L"note in a session's topic, with your sessions' folders and tab titles as its vocabulary. Nothing goes to a session until you "
-               L"send it. The text is a message of its own with nothing else in it.\n\n" +
+               L"note in a session's topic, with your sessions' folders and tab titles as its vocabulary. A message you type here becomes a text "
+               L"too, at once and as you wrote it. Nothing goes to a session until you send it. The text is a message of its own with nothing else in it.\n\n" +
                detail::VoiceTextButtonsGuide() + L"\n\nPin this topic at the top of the list to keep it at hand (Telegram has no way for a bot to do it).";
     }
 
@@ -2190,17 +2292,20 @@ namespace Agentmaster::Msg
     /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
     inline std::wstring VoiceTextHelpHtml()
     {
-        return L"<b>voice2text</b> \x2014 a voice note here comes back as text. Under each text:\n" + detail::VoiceTextButtonsGuide() +
-               L"\n\nOther typed messages are left as they are. /newsession opens a new session's thread; /search &lt;words&gt; asks the "
-               L"\U0001F50E Search topic. Sessions take voice notes in their own topics, and the Search topic takes one as a search.";
+        return L"<b>voice2text</b> \x2014 a voice note here comes back as text, and a message you type becomes one as you wrote it. Under each text:\n" +
+               detail::VoiceTextButtonsGuide() +
+               L"\n\n/newsession opens a new session's thread; /search &lt;words&gt; asks the \U0001F50E Search topic. Sessions take voice notes in "
+               L"their own topics, and the Search topic takes one as a search.";
     }
 
-    /// <summary>The answer under a voice note whose transcript holds no words (silence, noise). Telegram HTML.</summary>
+    /// <summary>The answer under a message that holds no words: a voice note's transcript (silence, noise), or a typed microphone alone
+    /// (TypedVoiceTextWords). Telegram HTML.</summary>
+    /// <param name="typed">The message was typed; false = a voice note.</param>
     /// <returns>The text.</returns>
     /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
-    inline std::wstring VoiceTextNoWordsHtml()
+    inline std::wstring VoiceTextNoWordsHtml(bool typed = false)
     {
-        return L"I heard no words in this voice note.";
+        return typed ? L"There are no words in this message." : L"I heard no words in this voice note.";
     }
 
     /// <summary>

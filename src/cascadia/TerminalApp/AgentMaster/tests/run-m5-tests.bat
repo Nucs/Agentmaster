@@ -144,8 +144,8 @@ REM tests_voice_text.cpp: MESSAGING.md 21.66 - the voice2text topic's pure half 
 REM icon, the records and their JSON, the plans of a move and a merge, the look of a text and its buttons, the editor page's address
 REM and answer, the toasts and texts), the voice route of its thread (MessagingVoice.h), its state round trip (MessagingModels.h),
 REM and the real service (messaging_test_peer.h, shared with tests_messaging_cardedits.cpp) against a stand-in Telegram: from a note
-REM to the message Telegram gets, every button, an app that ends at any step of one (the real state file on disk), and 6,000 random
-REM deeds beside a plain model of the topic. Messaging.VoiceText.cpp is also a LINK dependency of Messaging.cpp,
+REM to the message Telegram gets, typed words, every button, an app that ends at any step of one (the real state file on disk), and
+REM 8,000 random deeds beside a plain model of the topic. Messaging.VoiceText.cpp is also a LINK dependency of Messaging.cpp,
 REM Messaging.Inbound.cpp and Messaging.Voice.cpp (the topic's create, a transcript's post, the taps, the replies).
 REM tests_messaging_drop.cpp: MESSAGING.md 21.68 - files dropped in a topic: the pure half (MessagingDrop.h, header-only, and
 REM ReadDropCaption in MessagingModels.h) and the real service from a file's message to the queued prompt (messaging_test_peer.h; the

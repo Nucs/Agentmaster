@@ -5,14 +5,15 @@
 // bot whenever it is missing, where a voice note comes back as TEXT with a row of buttons under it. The pure half (the records, what
 // a message shows, every rule of the buttons, the texts) is MessagingVoiceText.h; the note's way in is the voice path
 // (Messaging.Voice.cpp: _voiceTake routes it here by DecideVoiceNoteRoute's TranscribeForText, _voiceRun gives it the fleet's
-// vocabulary, _voiceDeliver hands its words to _voiceTextPost, or to _takeVoiceTextReply when the note replies to a text). Plain C++
-// (no WinRT, no PCH).
+// vocabulary, _voiceDeliver hands its words to _voiceTextPost, or to _takeVoiceTextReply when the note replies to a text). A TYPED message
+// needs none of that (_takeVoiceTextTyped): its words are a text at once, or are added to the text it replies to. Plain C++ (no WinRT,
+// no PCH).
 //
 // The threads:
 //   tick   _ensureVoiceTextTopic (the topic made when missing, checked once per start); _voiceTextPost (a note's words); _voiceTextSync:
 //          whatever does not stand where it should, or does not show what it should, is posted again or edited, one message at a time
-//   poll   _onVoiceTextTap: the buttons; _handleVoiceTextMessage: an edit from the input box, "say the change", /words; the editor
-//          page's answer (_onVoiceTextSheetData); an edit or /words written in the chat's "All" view (_takeVoiceTextElsewhere)
+//   poll   _onVoiceTextTap: the buttons; _handleVoiceTextMessage: an edit from the input box, typed words, /words; the editor page's answer
+//          (_onVoiceTextSheetData); an edit or /words written in the chat's "All" view (_takeVoiceTextElsewhere)
 //   send   the answers: _onVoiceTextPosted, _onVoiceTextPostedAgain, _onVoiceTextShown, and the second halves of the steps (a move, a
 //          merge, 🚀)
 //   worker _runVoiceTextRewrite (Claude changes a text); the new thread's picker (_holdForNewThread)
@@ -27,7 +28,8 @@
 //   - a message that is to leave is on disk as such before Telegram is asked to take it (MessagingState::voiceTextLeaving), so none is left
 //     behind with its words a second time;
 //   - a step between two messages changes the records only when Telegram has taken it, and its texts are `busy` until then;
-//   - new words that find their text busy wait for it; ones that cannot be used are told, and shown when nothing else shows them;
+//   - new words that find their text busy wait for it, in the order they were sent in; ones that cannot be used are told, and shown when
+//     nothing else shows them — a typed reply's become a text of their own;
 //   - a message found deleted takes its text with it only if the chat had shown those very words (VoiceTextWords::unseen).
 
 #include "Messaging.h"
@@ -136,21 +138,22 @@ namespace Agentmaster::Msg
 
     void MessagingService::_ensureVoiceTextTopic()
     {
-        // Only while voice notes are on: with them off every note there would be refused, and a topic that does nothing would only
-        // sit in the list. Turning them on makes it at the next tick.
         bool voiceOn = false;
         {
             std::lock_guard lk{ _voiceMtx };
             voiceOn = _voiceOn;
         }
-        if (!voiceOn)
-        {
-            return;
-        }
         int64_t thread = 0;
         {
             std::lock_guard lk{ _mtx };
             thread = _state.voiceTextThreadId;
+        }
+        if (thread == 0 && !voiceOn)
+        {
+            // MADE only while voice notes are on: with them off every note there would be refused, and a topic nobody asked for would only sit in
+            // the list. Turning them on makes it at the next tick. One that is there is checked below either way: what is typed there becomes a
+            // text without any voice note, and _voiceTextSync keeps no text right before the check has found the topic.
+            return;
         }
         const int64_t now = WallMs();
         if (thread == 0)
@@ -319,9 +322,9 @@ namespace Agentmaster::Msg
         const std::wstring words = NormalizeVoiceTextWords(text);
         if (words.empty())
         {
-            // Silence or noise: no text to show, so no record either.
+            // Silence or noise: no text to show, so no record either. (A typed message without words never gets here: _takeVoiceTextTyped.)
             _reply(threadId, VoiceTextNoWordsHtml(), false, json::Value{}, noteMessageId);
-            _log(L"[msg] voice2text topic: voice note " + std::to_wstring(noteMessageId) + L" holds no words");
+            _log(L"[msg] voice2text topic: note " + std::to_wstring(noteMessageId) + L" holds no words");
             return;
         }
         bool recorded = false;
@@ -359,7 +362,7 @@ namespace Agentmaster::Msg
             // of the text would take it along. Silent, quoting the same note.
             _reply(threadId, VoiceTextNotCorrectedHtml(correctionError), false, json::Value{}, noteMessageId);
         }
-        _log(L"[msg] voice2text topic: voice note " + std::to_wstring(noteMessageId) + L" goes up as text (" + std::to_wstring(words.size()) + L" chars" +
+        _log(L"[msg] voice2text topic: note " + std::to_wstring(noteMessageId) + L" goes up as text (" + std::to_wstring(words.size()) + L" chars" +
              (correctionError.empty() ? L"" : L", not corrected: said under it") + (recorded ? L"" : L", without buttons: its topic was made again") + L")");
     }
 
@@ -454,7 +457,7 @@ namespace Agentmaster::Msg
             if (posted > 0)
             {
                 _voiceTextSaveNow(); // a start that did not know of this message would post the text a second time
-                _log(L"[msg] voice2text: the text of voice note " + std::to_wstring(noteMessageId) + L" is message " + std::to_wstring(posted));
+                _log(L"[msg] voice2text: the text of note " + std::to_wstring(noteMessageId) + L" is message " + std::to_wstring(posted));
                 return;
             }
             if (!alone.empty())
@@ -465,7 +468,7 @@ namespace Agentmaster::Msg
                     _sendText(threadId, page, true, SendPriority::Final, L"", json::Value{}, nullptr, noteMessageId);
                 }
             }
-            _log(L"[msg] voice2text: Telegram did not take the text of voice note " + std::to_wstring(noteMessageId) + L" (" + WhyNot(r) + L")" +
+            _log(L"[msg] voice2text: Telegram did not take the text of note " + std::to_wstring(noteMessageId) + L" (" + WhyNot(r) + L")" +
                  (alone.empty() ? L"; it is posted again later" : L"; its words go up without buttons"));
         }
         catch (...)
@@ -492,16 +495,13 @@ namespace Agentmaster::Msg
             }
             auto& entries = _state.voiceTextEntries;
             int64_t next = INT64_MAX; // when something ends by itself
-            for (auto it = _voiceTextChanges.begin(); it != _voiceTextChanges.end();)
+            for (const VoiceTextChange& change : _voiceTextChanges)
             {
-                const size_t at = FindVoiceTextEntryByNote(entries, it->noteMessageId);
-                if (at != std::wstring::npos && entries[at].busy)
+                const size_t at = FindVoiceTextEntryByNote(entries, change.noteMessageId);
+                if (at == std::wstring::npos || !entries[at].busy) // else its step still runs, and the step's end looks here again
                 {
-                    ++it; // its step still runs; the step's end looks here again
-                    continue;
+                    ready.push_back(change); // a copy: it stays in line until _voiceTextChange has used it, so nothing later can get ahead of it
                 }
-                ready.push_back(std::move(*it));
-                it = _voiceTextChanges.erase(it);
             }
             if (_state.voiceTextSheetMessageId > 0)
             {
@@ -1413,7 +1413,7 @@ namespace Agentmaster::Msg
         _voiceTextSaveNow(); // a crash before the delete is through: the next start knows that the message is to go
         _voiceTextSweep();
         _log(L"[msg] voice2text: message " + std::to_wstring(messageId) + L" deleted by its owner");
-        return L"Deleted. Your voice note stays.";
+        return std::wstring{ kVoiceTextDeletedToast };
     }
 
     std::wstring MessagingService::_voiceTextUndo(int64_t messageId)
@@ -1651,7 +1651,7 @@ namespace Agentmaster::Msg
             }
             if (!VoiceTextFitsSheet(entries[at].words.text))
             {
-                return L"Too long for the editor: Telegram takes about 4,000 letters back from it. Reply to this text with what to change.";
+                return std::wstring{ kVoiceTextSheetOffToast };
             }
             url = VoiceTextSheetUrl(entries[at].words);
             threadId = _state.voiceTextThreadId;
@@ -1731,18 +1731,7 @@ namespace Agentmaster::Msg
         const RemoteCommand cmd = ParseRemoteCommand(text);
         if (cmd.kind == RemoteKind::Text)
         {
-            if (_takeVoiceTextReply(msg, cmd.text, threadId))
-            {
-                return;
-            }
-            // A reply to something of the bot's that is no text it keeps: said, or the user would wait for a change that never comes. Any
-            // other words typed here are the owner's own (a note beside the texts, the start of one): left as they are, unanswered.
-            const json::Value* quoted = QuotedMessage(msg, threadId);
-            const json::Value* from = quoted ? quoted->Find(L"from") : nullptr;
-            if (from && from->type == json::Value::Type::Obj && from->BoolAt(L"is_bot", false))
-            {
-                _reply(threadId, VoiceTextReplyLostHtml(), false, json::Value{}, messageId);
-            }
+            _takeVoiceTextTyped(msg, cmd.text, threadId);
             return;
         }
         if (cmd.name == L"words" || cmd.name == L"icons")
@@ -1838,15 +1827,49 @@ namespace Agentmaster::Msg
         _voiceTextChange(std::move(change));
     }
 
+    void MessagingService::_takeVoiceTextTyped(const json::Value& msg, const std::wstring& typed, int64_t threadId)
+    {
+        const int64_t messageId = msg.I64At(L"message_id", 0);
+        const std::wstring words = TypedVoiceTextWords(typed);
+        if (words.empty())
+        {
+            // A microphone and nothing else: nothing to show, and nothing to add to a text it replies to.
+            _reply(threadId, VoiceTextNoWordsHtml(true), false, json::Value{}, messageId);
+            LogNav(L"remote telegram voice2text typed msg=" + std::to_wstring(messageId) + L" -> no words");
+            return;
+        }
+        if (const int64_t note = _voiceTextRepliedTo(msg, threadId); note > 0)
+        {
+            LogNav(L"remote telegram voice2text append note=" + std::to_wstring(note) + L" chars=" + std::to_wstring(words.size()));
+            _voiceTextChange(VoiceTextChange{ note, 0, words, messageId, VoiceTextChangeFrom::Append });
+            return;
+        }
+        LogNav(L"remote telegram voice2text typed msg=" + std::to_wstring(messageId) + L" chars=" + std::to_wstring(words.size()));
+        _voiceTextPost(threadId, messageId, words, {});
+        // A reply to something of the bot's that is no text it keeps was meant to be added somewhere: said, or the user would look for the words
+        // there. One to a message of their own needs no remark: it has no text any more, or it never had one.
+        const json::Value* quoted = QuotedMessage(msg, threadId);
+        const json::Value* from = quoted ? quoted->Find(L"from") : nullptr;
+        if (from && from->type == json::Value::Type::Obj && from->BoolAt(L"is_bot", false))
+        {
+            _reply(threadId, VoiceTextReplyLostHtml(), false, json::Value{}, messageId);
+        }
+    }
+
     int64_t MessagingService::_voiceTextRepliedTo(const json::Value& msg, int64_t threadId)
     {
+        // One that had to wait knows its text since it came (_handleMessage): the message it quotes may be gone by now, or show another text.
+        if (const int64_t known = msg.I64At(kVoiceTextRepliedToKey, 0); known > 0)
+        {
+            return known;
+        }
         const json::Value* quoted = QuotedMessage(msg, threadId);
         if (!quoted)
         {
             return 0;
         }
         const int64_t target = quoted->I64At(L"message_id", 0);
-        int64_t note = target; // a reply to the voice note itself is about its text, wherever it stands now
+        int64_t note = target; // a reply to the note itself is about its text, wherever it stands now
         std::lock_guard lk{ _mtx };
         for (const VoiceTextLeaving& m : _state.voiceTextLeaving)
         {
@@ -1868,13 +1891,7 @@ namespace Agentmaster::Msg
         job.instruction = words;
         job.messageId = msg.I64At(L"message_id", 0);
         job.threadId = threadId;
-        // One that had to wait knows its text since it came (_handleMessage): the message it quotes may be gone by now, or show another text. If
-        // the text itself is gone, the worker says so.
-        job.noteMessageId = msg.I64At(kVoiceTextRepliedToKey, 0);
-        if (job.noteMessageId <= 0)
-        {
-            job.noteMessageId = _voiceTextRepliedTo(msg, threadId);
-        }
+        job.noteMessageId = _voiceTextRepliedTo(msg, threadId); // a text that was deleted while the note waited: the worker says so
         if (job.noteMessageId <= 0)
         {
             return false;
@@ -1971,7 +1988,7 @@ namespace Agentmaster::Msg
             {
                 _react(job.messageId, L"");
                 _reply(job.threadId, VoiceTextNotRewrittenHtml(result.error), false, json::Value{}, job.messageId);
-                _log(L"[msg] voice2text: the text of voice note " + std::to_wstring(job.noteMessageId) + L" was not changed by message " + std::to_wstring(job.messageId) + L" (" +
+                _log(L"[msg] voice2text: the text of note " + std::to_wstring(job.noteMessageId) + L" was not changed by message " + std::to_wstring(job.messageId) + L" (" +
                      result.error + L")");
                 return;
             }
@@ -1989,32 +2006,56 @@ namespace Agentmaster::Msg
         int64_t threadId = 0;
         int64_t textMessageId = 0;
         bool known = false;
+        bool waits = false;
         VoiceTextChangeResult result = VoiceTextChangeResult::MovedOn;
         {
             std::lock_guard lk{ _mtx };
             auto& entries = _state.voiceTextEntries;
+            auto& line = _voiceTextChanges;
             threadId = _state.voiceTextThreadId;
-            if (const size_t at = FindVoiceTextEntryByNote(entries, change.noteMessageId); at != std::wstring::npos)
+            const size_t at = FindVoiceTextEntryByNote(entries, change.noteMessageId);
+            // Where these words stand in the line: the tick brings them back from it (_voiceTextSync), and new ones are not in it yet.
+            const auto mine = std::find_if(line.begin(), line.end(), [&change](const VoiceTextChange& c) { return c.messageId == change.messageId; });
+            // A move, a merge or 🚀 has the text: the words wait for its end. They then go to the text wherever it is, and into a merged one
+            // line for line (ReplaceVoiceTextPart). They wait behind others for the same text too, though its step may be over by now: what two
+            // quick replies add must stand in the order it was written in.
+            waits = (at != std::wstring::npos && entries[at].busy) || std::any_of(line.begin(), mine, [&entries, &change, at](const VoiceTextChange& c) {
+                        return c.noteMessageId == change.noteMessageId || (at != std::wstring::npos && FindVoiceTextEntryByNote(entries, c.noteMessageId) == at);
+                    });
+            if (!waits)
             {
-                VoiceTextEntry& e = entries[at];
-                if (e.busy)
+                if (at != std::wstring::npos)
                 {
-                    // A move, a merge or 🚀 has the text: the words wait for its end (_voiceTextSync). They then go to the text wherever it
-                    // is, and into a merged one line for line (ReplaceVoiceTextPart).
-                    _voiceTextChanges.push_back(std::move(change));
-                    return;
+                    VoiceTextEntry& e = entries[at];
+                    known = true;
+                    textMessageId = e.messageId;
+                    result = change.from == VoiceTextChangeFrom::Append ? AppendVoiceTextWords(e.words, change.words) : ChangeVoiceTextWords(e.words, change.base, change.words);
+                    if (result == VoiceTextChangeResult::Changed)
+                    {
+                        e.ask = VoiceTextAsk::None;
+                        e.unfoldUntilMs = 0;
+                    }
                 }
-                known = true;
-                textMessageId = e.messageId;
-                result = ChangeVoiceTextWords(e.words, change.base, change.words);
-                if (result == VoiceTextChangeResult::Changed)
+                if (mine != line.end())
                 {
-                    e.ask = VoiceTextAsk::None;
-                    e.unfoldUntilMs = 0;
+                    line.erase(mine); // only now, in the lock that used them: words that came in the meantime found them there and stand behind
                 }
             }
+            else if (mine == line.end())
+            {
+                line.push_back(std::move(change));
+                _voiceTextTouchLocked(); // the tick may have looked at the step's end already, and nothing else would make it look again
+            }
         }
-        const std::wstring how = change.from == VoiceTextChangeFrom::Reply ? L"Claude" : change.from == VoiceTextChangeFrom::Sheet ? L"the editor" : L"the input box";
+        if (waits)
+        {
+            _tickCv.notify_all();
+            return;
+        }
+        const std::wstring how = change.from == VoiceTextChangeFrom::Reply  ? L"Claude" :
+                                 change.from == VoiceTextChangeFrom::Append ? L"a typed reply" :
+                                 change.from == VoiceTextChangeFrom::Sheet  ? L"the editor" :
+                                                                              L"the input box";
         const std::wstring told = known ? VoiceTextNotChangedHtml(result, change.from) : VoiceTextGoneHtml(change.from);
         const auto endThread = [this, &change] {
             if (change.openedThread != 0)
@@ -2039,7 +2080,7 @@ namespace Agentmaster::Msg
                 _deleteChatMessage(change.messageId, SendPriority::Final, {}); // the text shows its very words now
             }
             endThread();
-            _log(L"[msg] voice2text: the text of voice note " + std::to_wstring(change.noteMessageId) + (result == VoiceTextChangeResult::Changed ? L" changed by " : L" unchanged by ") + how +
+            _log(L"[msg] voice2text: the text of note " + std::to_wstring(change.noteMessageId) + (result == VoiceTextChangeResult::Changed ? L" changed by " : L" unchanged by ") + how +
                  L" (" + std::to_wstring(change.words.size()) + L" chars)");
             return;
         }
@@ -2049,6 +2090,11 @@ namespace Agentmaster::Msg
         if (change.from == VoiceTextChangeFrom::Reply)
         {
             _react(change.messageId, L""); // the ✍ of an instruction that did nothing
+        }
+        if (change.from == VoiceTextChangeFrom::Append)
+        {
+            // Typed words that could not be added are typed words like any others: a text of their own, answering the message that brought them.
+            _voiceTextPost(threadId, change.messageId, change.words, {});
         }
         _reply(threadId, told, false, json::Value{}, shown ? change.messageId : 0);
         if (!shown)
@@ -2061,8 +2107,13 @@ namespace Agentmaster::Msg
             _deleteChatMessage(change.messageId, SendPriority::Final, {});
             endThread();
         }
-        _log(L"[msg] voice2text: new words from " + how + L" for the text of voice note " + std::to_wstring(change.noteMessageId) + L" were not used (" +
-             (!known ? L"it is gone" : result == VoiceTextChangeResult::Empty ? L"no words" : result == VoiceTextChangeResult::Same ? L"nothing to change" : L"it changed meanwhile") + L")");
+        _log(L"[msg] voice2text: new words from " + how + L" for the text of note " + std::to_wstring(change.noteMessageId) + L" were not used (" +
+             (!known                                   ? L"it is gone" :
+              result == VoiceTextChangeResult::Empty   ? L"no words" :
+              result == VoiceTextChangeResult::Same    ? L"nothing to change" :
+              result == VoiceTextChangeResult::TooLong ? L"together they are too long" :
+                                                         L"it changed meanwhile") +
+             L")");
     }
 
     // ===== leaving the chat ==========================================================================================

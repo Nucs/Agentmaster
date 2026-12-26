@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Eli Belash <elibelash@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Agentmaster — VoiceRewrite: "say the change" in the voice2text topic (MESSAGING.md §21.66.8). The owner replies to a text, typed or with
-// a voice note, with what to change ("make it shorter", "the second sentence goes first", "it is Tuesday, not Thursday"), and one
-// headless Claude Code call gives back the whole changed text. The owner's words of 2026-12-24: "I need to reply to one of the messages
-// and the message i send is the instructions on how to change that prompt."
+// Agentmaster — VoiceRewrite: "say the change" in the voice2text topic (MESSAGING.md §21.66.8). The owner replies to a text with a VOICE
+// NOTE that says what to change ("make it shorter", "the second sentence goes first", "it is Tuesday, not Thursday"), and one headless
+// Claude Code call gives back the whole changed text. The owner's words of 2026-12-24: "I need to reply to one of the messages and the
+// message i send is the instructions on how to change that prompt." A TYPED reply never comes here: since 2026-12-26 its words are added to
+// the text as they are ("append my message to your message like merge does"; MessagingVoiceText.h AppendVoiceTextWords).
 //
 // Unlike the correction (VoiceCorrect.h), which may only fix misheard words, this call is ASKED to change content, so no rule about the
 // answer's length can tell a good answer from a bad one. What guards the text instead: the answer must come between two tags (a model
@@ -59,7 +60,7 @@ Rules:
 
     /// <summary>The user prompt: the text and the instruction, each between its own tags.</summary>
     /// <param name="text">The text as it is now, whole.</param>
-    /// <param name="instruction">What the owner said or typed.</param>
+    /// <param name="instruction">What the owner said (a voice note's transcript, its caption after it).</param>
     /// <returns>The prompt.</returns>
     /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
     inline std::wstring BuildRewriteUserPrompt(std::wstring_view text, std::wstring_view instruction)

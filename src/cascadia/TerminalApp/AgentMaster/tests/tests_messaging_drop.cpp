@@ -164,7 +164,7 @@ void TestMessagingDrop()
         CHECK(DecideDropRoute(true, true, 10, 61, 62, false) == DropRoute::HoldInBind, "route: a topic whose new-thread bind still hands over holds it");
         CHECK(DecideDropRoute(false, false, 0, 61, 62, false) == DropRoute::OpenThread, "route: the main view opens a new session's thread with it");
         CHECK(DecideDropRoute(false, false, 61, 61, 62, false) == DropRoute::RefuseSearch, "route: the Search topic reads words only");
-        CHECK(DecideDropRoute(false, false, 62, 61, 62, false) == DropRoute::RefuseVoiceText, "route: the voice2text topic writes down voice notes only");
+        CHECK(DecideDropRoute(false, false, 62, 61, 62, false) == DropRoute::RefuseVoiceText, "route: the voice2text topic takes words only, spoken or typed");
         CHECK(DecideDropRoute(false, false, 63, 61, 62, true) == DropRoute::RefuseOrphan, "route: a recreated topic's old thread goes away in a moment");
         CHECK(DecideDropRoute(false, false, 63, 61, 62, false) == DropRoute::HoldForNewThread, "route: a thread no session owns yet holds it for its session");
         for (const auto route : { DropRoute::RefuseSearch, DropRoute::RefuseVoiceText, DropRoute::RefuseOrphan })
@@ -784,7 +784,7 @@ void TestMessagingDropService()
         CHECK(DropBot::Find(calls, L"/note") && std::count_if(calls.begin(), calls.end(), [](const DropBot::Seen& s) { return s.quotes != 0; }) == 1 && Peer::State(*b.bot).pendingDrops.empty(), "a refused album is answered once");
         Peer::SetDedicatedTopics(*b.bot, 61, 62);
         refused(DropBot::Sent(With(L"document", Media(L"x", L"x.pdf", L"", 9), L"find this"), 76, 61), L"reads words only", "the Search topic");
-        refused(DropBot::Sent(With(L"document", Media(L"x", L"x.pdf", L"", 9), L"read this"), 77, 62), L"only writes down voice notes", "the voice2text topic");
+        refused(DropBot::Sent(With(L"document", Media(L"x", L"x.pdf", L"", 9), L"read this"), 77, 62), L"takes voice notes and typed words only", "the voice2text topic");
         b.registry->Update(L"s-1", [](SessionInfo& s) { s.live = false; });
         refused(DropBot::File(L"x", L"Book this", 78), L"This session is closed", "a closed session's topic");
         CHECK(b.downloads.empty(), "nothing was downloaded for any of them");

@@ -103,7 +103,7 @@ namespace Agentmaster::Voice
     struct VoiceRewriteRequest
     {
         std::wstring text; // the text as it is now, whole
-        std::wstring instruction; // what the owner said or typed about it
+        std::wstring instruction; // what the owner said about it (a voice note's transcript, its caption after it)
         std::wstring claudeExe; // the engine's claude.exe, resolved for THIS call ("" = none found)
     };
 

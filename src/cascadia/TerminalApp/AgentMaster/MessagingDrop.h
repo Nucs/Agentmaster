@@ -177,7 +177,7 @@ namespace Agentmaster::Msg
         HoldForNewThread, // a thread no session owns yet: held by its new-thread wizard, downloaded once the session is up
         OpenThread, // the chat's main view: opens a new session's thread, which holds it (as words written there do, §21.48)
         RefuseSearch, // the 🔎 Search topic: it reads words
-        RefuseVoiceText, // the 🎤 voice2text topic: it writes down what is said
+        RefuseVoiceText, // the 🎤 voice2text topic: it takes words, spoken or typed
         RefuseOrphan, // a recreated topic's old thread, about to be deleted
     };
 
@@ -224,7 +224,7 @@ namespace Agentmaster::Msg
         case DropRoute::RefuseSearch:
             return L"\U0001F4CE The Search topic reads words only. Send the file in a session's topic, with what to do with it as its caption.";
         case DropRoute::RefuseVoiceText:
-            return L"\U0001F4CE This topic only writes down voice notes. Send the file in a session's topic, with what to do with it as its caption.";
+            return L"\U0001F4CE This topic takes voice notes and typed words only. Send the file in a session's topic, with what to do with it as its caption.";
         case DropRoute::RefuseOrphan:
             return L"\U0001F4CE This topic is being made again and goes away in a moment; send the file in its new topic.";
         case DropRoute::Take:

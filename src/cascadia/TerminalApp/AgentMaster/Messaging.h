@@ -4837,9 +4837,10 @@ namespace Agentmaster::Msg
 
         // ----- §21.66: the 🎤 VOICE2TEXT topic (Messaging.VoiceText.cpp; its pure half: MessagingVoiceText.h) -----
         // A dedicated topic like 🔎 Search: a voice note there comes back as TEXT (its words and nothing else), with a row of buttons under
-        // it: ⬆️ ⬇️ move, 🔗 merge, 📋 copy, ✏️ 📝 edit, 🚀 a new session with it, ❌ delete; a reply to a text says what to change. No text
-        // the bot posts there carries the 🎤 (WithoutMicrophone; the owner's rule of 2026-12-23). The topic, its texts and the look of the
-        // buttons live in MessagingState (voiceText*), under `_mtx` like the rest.
+        // it: ⬆️ ⬇️ move, 🔗 merge, 📋 copy, ✏️ 📝 edit, 🚀 a new session with it, ❌ delete. A TYPED message is a voice note that needs no
+        // transcribing: a text at once ("note" means either one below). A REPLY to a text is about that text: a typed one is added to it, a
+        // voice note says what to change. No text the bot posts there carries the 🎤 (WithoutMicrophone; the owner's rule of 2026-12-23). The
+        // topic, its texts and the look of the buttons live in MessagingState (voiceText*), under `_mtx` like the rest.
         //
         // Three rules hold it together. (1) What a message must show is worked out, never remembered: BuildVoiceTextView says it, and
         // _voiceTextShow edits the message whenever that differs from what Telegram confirmed. (2) The list is the order the texts shall
@@ -4853,11 +4854,12 @@ namespace Agentmaster::Msg
         /// (AppSettings::messagingVoiceEnabled — a topic where every note is refused would only clutter the list). No topic yet (a
         /// first start with this build, another bot, or one found gone) → createForumTopic with its name, its 🎤 icon and its violet
         /// creation color (the icon refused → made without it), then the topic's opening message. A topic the state names → ONCE per
-        /// bot start an editForumTopic with its own name and icon: ok or TOPIC_NOT_MODIFIED = it is there (a name the user changed is
-        /// put back); "message thread not found" twice, kVoiceTextGoneProbeGapMs apart = the user deleted it: forgotten with its
-        /// records, and the next tick makes a new one — the owner's "next time you launch it will auto create itself as it's
-        /// missing". A topic deleted while the app runs is found by the outbox's own probes (a held post) and forgotten in
-        /// _settleGoneThread. Texts not posted yet survive all of it (ForgetPostedVoiceTexts) and go into the topic made next.
+        /// bot start an editForumTopic with its own name and icon, voice notes on or off (what is typed there is a text without them, and
+        /// _voiceTextSync waits for this check): ok or TOPIC_NOT_MODIFIED = it is there (a name the user changed is put back); "message
+        /// thread not found" twice, kVoiceTextGoneProbeGapMs apart = the user deleted it: forgotten with its records, and the next tick
+        /// with voice notes on makes a new one — the owner's "next time you launch it will auto create itself as it's missing". A topic
+        /// deleted while the app runs is found by the outbox's own probes (a held post) and forgotten in _settleGoneThread. Texts not
+        /// posted yet survive all of it (ForgetPostedVoiceTexts) and go into the topic made next.
         /// </summary>
         /// <remarks>
         /// Paced like every topic call (_awaitCallSlot, _handleTickFlood), and never while creates of the chat are paused (§21.51). A
@@ -4886,14 +4888,15 @@ namespace Agentmaster::Msg
         /// <exception cref="std::bad_alloc">If the document cannot be allocated.</exception>
         void _voiceTextSaveNow();
         /// <summary>
-        /// §21.66: a done voice2text note's words become a TEXT: recorded at the end of the list and posted (_voiceTextPostEntry), silent,
-        /// quoting the note. Words that are all white space get VoiceTextNoWordsHtml instead. Posted whatever the 🎤 echo switch says: the
-        /// text is the topic's whole point. Tick thread (_voiceDeliver).
+        /// §21.66: a done voice2text note's words, or a typed message's, become a TEXT: recorded at the end of the list and posted
+        /// (_voiceTextPostEntry), silent, quoting the note. Words that are all white space get VoiceTextNoWordsHtml instead. Posted whatever
+        /// the 🎤 echo switch says: the text is the topic's whole point. Tick thread for a voice note (_voiceDeliver), poll thread for a typed
+        /// message (_takeVoiceTextTyped); `_mtx` not held.
         /// </summary>
         /// <param name="threadId">The note's thread. When it is no longer the voice2text topic (one made again since), the words are
         /// posted there without buttons: the new topic's list does not know them.</param>
-        /// <param name="noteMessageId">The voice note's message (the text quotes it).</param>
-        /// <param name="text">The words (the transcript, and the note's caption after it).</param>
+        /// <param name="noteMessageId">The note's message (the text quotes it).</param>
+        /// <param name="text">The words (the transcript, and the note's caption after it; or what was typed, TypedVoiceTextWords).</param>
         /// <param name="correctionError">Why the correction failed ("" = it ran, or was not asked for): it follows in a message of its own
         /// (VoiceTextNotCorrectedHtml), so it is never copied with the words.</param>
         /// <exception cref="std::bad_alloc">If a page, the record or a log line cannot be allocated.</exception>
@@ -5114,10 +5117,10 @@ namespace Agentmaster::Msg
         /// <exception cref="std::bad_alloc">If the delete cannot be allocated.</exception>
         void _endVoiceTextSheet();
         /// <summary>
-        /// §21.66: a message TYPED in the voice2text topic: an edit that ✏️ began (ReadVoiceTextBoxEdit); a reply that says what to change;
-        /// /words and /icons; /newsession, which opens a new session's thread (§21.48); any other command gets VoiceTextHelpHtml. Plain
-        /// words are left as they are — the owner's own notes beside the texts. Poll thread, or the tick handing back a message that
-        /// waited behind a voice note.
+        /// §21.66: a message TYPED in the voice2text topic: an edit that ✏️ began (ReadVoiceTextBoxEdit); /words and /icons; /newsession,
+        /// which opens a new session's thread (§21.48); any other command gets VoiceTextHelpHtml. Everything else is WORDS: a text of their
+        /// own, or added to the one they reply to (_takeVoiceTextTyped). Poll thread, or the tick handing back a message that waited behind a
+        /// voice note.
         /// </summary>
         /// <param name="msg">The message.</param>
         /// <param name="threadId">The voice2text topic.</param>
@@ -5152,19 +5155,35 @@ namespace Agentmaster::Msg
         /// <param name="words">Words beside the signs; false = the signs alone.</param>
         void _setVoiceTextButtons(bool words);
         /// <summary>
+        /// §21.66: WORDS typed in the voice2text topic, read as a voice note that is transcribed already (the owner, 2026-12-26): no Claude ever
+        /// sees them. A plain message is a text of its own, at once, and stays, as a voice note does (_voiceTextPost). A REPLY to a text adds
+        /// its words to that text as 🔗 would, and its message goes, since the text says them now (_voiceTextChange, Append). A microphone at
+        /// the start is no part of the words (TypedVoiceTextWords); a message that holds nothing else is told so. Poll thread, or the tick
+        /// handing back a message that waited behind a voice note.
+        /// </summary>
+        /// <param name="msg">The message (what it replies to is read from it: _voiceTextRepliedTo).</param>
+        /// <param name="typed">Its words, as ParseRemoteCommand read them (Text).</param>
+        /// <param name="threadId">The voice2text topic.</param>
+        /// <remarks>No typed word is ever dropped: a reply whose text is gone, or would grow too long, and one to a message of the bot that is
+        /// no text of the list, is a text of its own with the reason under it.</remarks>
+        /// <exception cref="std::bad_alloc">If the text, the change or an answer cannot be allocated.</exception>
+        void _takeVoiceTextTyped(const json::Value& msg, const std::wstring& typed, int64_t threadId);
+        /// <summary>
         /// The text a message of the topic REPLIES to, by its message, by one it has just left (MessagingState::voiceTextLeaving), or by the
-        /// voice note it came from: its note, which stays the same wherever a move takes the text.
+        /// note it came from: its note, which stays the same wherever a move takes the text. For a message that had to wait, the text it
+        /// replied to when it came (kVoiceTextRepliedToKey), even if that one is gone by now: the caller tells the user so.
         /// </summary>
         /// <param name="msg">The message.</param>
         /// <param name="threadId">The voice2text topic.</param>
         /// <returns>The text's note; 0 when it replies to no text the bot keeps.</returns>
         int64_t _voiceTextRepliedTo(const json::Value& msg, int64_t threadId);
         /// <summary>
-        /// "Say the change": a message, typed or spoken, that REPLIES to a text or to the voice note it came from. Claude changes the text by
-        /// it (_runVoiceTextRewrite), one instruction after the other; the message wears ✍ meanwhile and 👌 once the text has changed.
+        /// "Say the change": a VOICE NOTE that REPLIES to a text or to the note it came from. Claude changes the text by it
+        /// (_runVoiceTextRewrite), one instruction after the other; the note wears ✍ meanwhile and 👌 once the text has changed. (A typed reply
+        /// is no instruction: _takeVoiceTextTyped.)
         /// </summary>
-        /// <param name="msg">The message (its reply_to_message is read, or kVoiceTextRepliedToKey when it had to wait).</param>
-        /// <param name="words">What it says: its text, or a voice note's transcript.</param>
+        /// <param name="msg">The note's message (what it replies to is read from it: _voiceTextRepliedTo).</param>
+        /// <param name="words">What it says: the transcript, and its caption after it.</param>
         /// <param name="threadId">The voice2text topic.</param>
         /// <returns>False when it replies to no text the bot keeps, or says nothing: the caller goes on with it.</returns>
         /// <exception cref="std::bad_alloc">If the job cannot be allocated.</exception>
@@ -5186,20 +5205,21 @@ namespace Agentmaster::Msg
         struct VoiceTextChange
         {
             int64_t noteMessageId{ 0 }; // the text, by its note
-            uint32_t base{ 0 }; // the words they were made from (VoiceTextBase)
+            uint32_t base{ 0 }; // the words they were made from (VoiceTextBase); 0 for a typed reply, whose words go to the text's end whatever it says
             std::wstring words;
-            int64_t messageId{ 0 }; // the user's message
+            int64_t messageId{ 0 }; // the user's message: one change each, so it also names the change while it waits in line
             VoiceTextChangeFrom from{ VoiceTextChangeFrom::Box };
             int64_t openedThread{ 0 }; // Elsewhere: the thread that message opened. It goes only once the words are used or posted: a
                                        // desktop's message lies in it, and while the words wait for a step they are nowhere else
         };
         /// <summary>
-        /// Gives a text new words (ChangeVoiceTextWords) and shows them. The message that carried those very words (✏️, 📝) is deleted then:
-        /// the text says them now. An instruction ("say the change") stays, with 👌. While a step has the text, the words wait for its end
-        /// (`_voiceTextChanges`). Words that cannot be used are never dropped in silence: the topic says why, and shows them when
-        /// nothing else in the chat does (VoiceTextMessageStays). Any thread, `_mtx` not held.
+        /// Gives a text new words (ChangeVoiceTextWords), or adds a typed reply's to it (AppendVoiceTextWords), and shows them. The message that
+        /// carried those very words (✏️, 📝, a typed reply) is deleted then: the text says them now. An instruction ("say the change") stays,
+        /// with 👌. While a step has the text, the words wait for its end in line (`_voiceTextChanges`), and later ones for the same text behind
+        /// them. Words that cannot be used are never dropped in silence: the topic says why, and shows them when nothing else in the chat does
+        /// (VoiceTextMessageStays); a typed reply's become a text of their own. Any thread, `_mtx` not held.
         /// </summary>
-        /// <param name="change">The words.</param>
+        /// <param name="change">The words: new ones, or a copy of ones that wait in line, brought back by the tick (_voiceTextSync).</param>
         /// <exception cref="std::bad_alloc">If the edit or the answer cannot be allocated.</exception>
         void _voiceTextChange(VoiceTextChange change);
         /// <summary>
@@ -5255,8 +5275,9 @@ namespace Agentmaster::Msg
         /// <summary>§21.66, under `_mtx`: the tick posts and edits no text before this time, set by a refusal that says nothing about the message
         /// itself (kVoiceTextRestMs). Every start sets it back to 0.</summary>
         int64_t _voiceTextRestUntilMs{ 0 };
-        /// <summary>§21.66, under `_mtx`: new words for texts that a step had when they came; the tick applies them. In memory only: a stop in
-        /// that second loses them, and the user's message is still in the chat.</summary>
+        /// <summary>§21.66, under `_mtx`: the LINE of new words for texts that a step had when they came, in the order they came in; the tick
+        /// brings them back (_voiceTextSync), and _voiceTextChange takes each out in the very lock that uses it, so nothing gets ahead of it. In
+        /// memory only: a stop in that second loses them, and the user's message is still in the chat.</summary>
         std::vector<VoiceTextChange> _voiceTextChanges;
         /// <summary>
         /// §21.66: held while one text's view is worked out AND its edit queued. Two threads that did that side by side could queue the older
