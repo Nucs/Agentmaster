@@ -2076,7 +2076,8 @@ namespace
     // PRESET, the footer) and the width of the MODEL / PRESET captions' column — wide enough for "PRESET" at 10.5 px with
     // its letter spacing, so the pills of both rows start on one line.
     constexpr double kLauncherRowGapPx = 8.0;
-    constexpr double kLauncherLabelColumnPx = kAgentLaunchLabelColumnPx; // the shared rows' own (AgentLaunchRows.h)
+    // The shared rows' own width (AgentLaunchRows.h), named in full: this anonymous namespace lies outside the app's.
+    constexpr double kLauncherLabelColumnPx = winrt::TerminalApp::implementation::kAgentLaunchLabelColumnPx;
     // Launch is at least this wide on the card, so its words can change between "Launch Claude" and "Launch & send" while the user
     // types a message without the card changing its width.
     constexpr double kLauncherLaunchMinWidthPx = 124.0;
