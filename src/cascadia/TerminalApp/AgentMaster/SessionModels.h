@@ -461,15 +461,21 @@ namespace Agentmaster
         Typed, // typed directly into the terminal by the human (captured via UserPromptSubmit)
     };
 
-    // Agentmaster (MESSAGING.md §21.57 — 🔗 Merge): one PART of a phone prompt that the user merged out of several Telegram messages
-    // of the session's topic. The prompt's text is its parts' texts joined by line breaks (MergedRemoteText in
-    // MessagingQueueTickets.h), and each part remembers the Telegram message it came from, so that an EDIT of any of those messages
-    // rebuilds the merged text in place, the delete check before the send (§21.57.6) drops only a deleted part, and the status
-    // reactions reach every message the user wrote. A plain (never merged) prompt has NO parts: its one message is remoteSource.
+    // Agentmaster (MESSAGING.md §21.57 — 🔗 Merge; §21.69 — a linked file): one PART of a phone prompt made of several Telegram
+    // messages of the session's topic: ones the user merged, and files they sent as a REPLY to one of them. The prompt's text is the
+    // parts' words joined by line breaks, every file on one last line (MergedRemoteText in MessagingQueueTickets.h), and each part
+    // remembers the Telegram message it came from, so that an EDIT of any of those messages rebuilds the text in place, the delete
+    // check before the send (§21.57.6) drops only a deleted part, and the status reactions reach every message the user wrote. A
+    // prompt of one message has NO parts: its message is remoteSource.
+    // ⚠ After a part changed, put the text together again with RejoinRemoteParts: a voice note's slot must stay without words.
     struct RemotePromptPart
     {
         int64_t messageId{ 0 }; // the Telegram message (in the session's topic) this part came from; 0 = unknown (a recovered part)
         std::wstring text; // the part's words as they go to the session (the message's text after the topic's command reading)
+        // A FILE linked to the part before it (or to that part's other files) by a reply, its caption included. Unlike a merged
+        // message it has no life of its own: a ❌ on it takes only it out, a ➕ on its message queues the message it belongs to, and
+        // once the words it was linked to are deleted it waits for new ones instead of being sent alone.
+        bool linked{ false };
     };
 
     struct QueuedPrompt
@@ -587,9 +593,9 @@ namespace Agentmaster
         // Telegram numbers a private chat's topics apart from its messages (production's state, 2026-11-16: thread 46159 holds
         // card 21868), so the thread cannot be derived from the message id. PERSISTED (omitted at 0).
         int64_t remoteThreadId{ 0 };
-        // Agentmaster (MESSAGING.md §21.57 — 🔗 Merge): the Telegram messages this prompt was merged from, in order (see
-        // RemotePromptPart). Empty for every prompt that was never merged — its one message is remoteSource. The scheduler never
-        // reads it: the merged text is `text`, sent as one prompt like any other. PERSISTED (omitted when empty).
+        // Agentmaster (MESSAGING.md §21.57 — 🔗 Merge; §21.69 — linked files): the Telegram messages this prompt is made of, in order
+        // (see RemotePromptPart). Empty for a prompt of one message — that is remoteSource. The scheduler never reads it: the text put
+        // together from the parts is `text`, sent as one prompt like any other. PERSISTED (omitted when empty).
         std::vector<RemotePromptPart> remoteParts;
         // Agentmaster (MESSAGING.md §21.57.8 — LEFT-OVER messages, the user's rule "whatever agentmaster already does"): this remote
         // prompt was still waiting when the USER closed or deactivated its session (or switched the tab's conversation with /clear

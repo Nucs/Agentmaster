@@ -421,6 +421,17 @@ namespace Agentmaster::Msg
             bot._dropTick();
         }
 
+        /// <summary>Every album that is being gathered counts as complete now: its quiet time is not waited out.</summary>
+        /// <param name="bot">The service.</param>
+        static void CloseGathered(MessagingService& bot)
+        {
+            std::lock_guard lk{ bot._voiceMtx };
+            for (auto& album : bot._dropGathered)
+            {
+                album.closeAtMs = 0;
+            }
+        }
+
         /// <summary>A tap on the waiting files' notice.</summary>
         /// <param name="bot">The service.</param>
         /// <param name="data">kDropCallbackSend or kDropCallbackForget.</param>

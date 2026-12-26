@@ -586,6 +586,10 @@ namespace Agentmaster
                 auto po = json::Value::MkObj();
                 po.Set(L"messageId", json::Value::MkNum(static_cast<double>(part.messageId)));
                 po.Set(L"text", json::Value::MkStr(part.text));
+                if (part.linked)
+                {
+                    po.Set(L"linked", json::Value::MkBool(true)); // §21.69: a file sent as a reply; omitted for a merged message
+                }
                 parts.Push(std::move(po));
             }
             o.Set(L"remoteParts", std::move(parts));
@@ -634,6 +638,7 @@ namespace Agentmaster
                 RemotePromptPart part;
                 part.messageId = (std::max)(int64_t{ 0 }, po.I64At(L"messageId"));
                 part.text = po.StrAt(L"text");
+                part.linked = po.BoolAt(L"linked", false); // §21.69: absent (an older file, a merged message) => a message of its own
                 if (!part.text.empty())
                 {
                     p.remoteParts.push_back(std::move(part));

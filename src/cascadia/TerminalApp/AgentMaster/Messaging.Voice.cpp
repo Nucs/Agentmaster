@@ -286,7 +286,8 @@ namespace Agentmaster::Msg
                 _voiceSlots.clear(); // §21.65: _voiceStop gave every pending one up (and took its slot out of the queue)
                 _dropBatches.clear(); // §21.68: what a stop cut off is in the state, and this run takes it again (_dropTick)
                 _dropRefusedAlbums.clear();
-                _dropMainAlbums.clear();
+                _dropGathered.clear();
+                _dropLinkedAlbums.clear();
             }
             _dropResumed = false;
             // §21.65: this run's first voice tick looks for the tickets a run before left "transcribing" (_sweepLostVoiceTickets).
@@ -339,7 +340,9 @@ namespace Agentmaster::Msg
                     (void)thread;
                     for (const auto& item : lane)
                     {
-                        (item.isVoice ? notes : item.drop ? files : held)++;
+                        // §21.69: a file held in a session's topic is recorded like one being downloaded; one in the voice2text topic is not.
+                        const bool recorded = item.drop || (!item.isVoice && !item.sessionId.empty() && DroppedFileOf(item.msg));
+                        (item.isVoice ? notes : recorded ? files : held)++;
                     }
                 }
                 _voiceJobs.clear();
@@ -388,6 +391,47 @@ namespace Agentmaster::Msg
 
     // ===== the poll thread: take a note, hold what follows it ==============================================================
 
+    bool MessagingService::_holdInLane(const json::Value& msg, const std::wstring& sessionId, int64_t threadId, bool edited, bool heldByNewThread)
+    {
+        const int64_t messageId = msg.I64At(L"message_id", 0);
+        {
+            std::lock_guard lk{ _voiceMtx };
+            const auto it = _voiceLanes.find(threadId);
+            if (threadId == 0 || it == _voiceLanes.end())
+            {
+                return false;
+            }
+            if (edited)
+            {
+                // An edit of a message the lane still holds replaces it there; an edit of one already read goes on to
+                // the usual edit handling (a queued prompt's text is replaced, a sent one is answered).
+                for (auto& item : it->second)
+                {
+                    if (!item.isVoice && item.msg.I64At(L"message_id", 0) == messageId)
+                    {
+                        item.msg = msg;
+                        return true;
+                    }
+                }
+                return false;
+            }
+            VoiceLaneItem item;
+            item.seq = ++_voiceSeq;
+            item.isVoice = false;
+            item.held = heldByNewThread; // a new thread's held message keeps its hand-over reading when its turn comes
+            item.sessionId = sessionId;
+            item.msg = msg;
+            it->second.push_back(std::move(item));
+        }
+        // The tick hands it over as soon as the notes ahead of it are done (maybe already: wake it).
+        {
+            std::lock_guard lk{ _mtx };
+            _tickRequested = true;
+        }
+        _tickCv.notify_all();
+        return true;
+    }
+
     bool MessagingService::_voiceTake(const json::Value& msg, const std::wstring& sessionId, int64_t threadId, bool bindHandingOver, bool edited,
                                       bool heldByNewThread)
     {
@@ -397,46 +441,7 @@ namespace Agentmaster::Msg
         if (!media)
         {
             // Not a note: held when its thread's lane holds anything (it must not overtake a note still being transcribed).
-            bool heldNow = false;
-            {
-                std::lock_guard lk{ _voiceMtx };
-                const auto it = _voiceLanes.find(threadId);
-                if (threadId != 0 && it != _voiceLanes.end())
-                {
-                    if (edited)
-                    {
-                        // An edit of a message the lane still holds replaces it there; an edit of one already read goes on to
-                        // the usual edit handling (a queued prompt's text is replaced, a sent one is answered).
-                        for (auto& item : it->second)
-                        {
-                            if (!item.isVoice && item.msg.I64At(L"message_id", 0) == messageId)
-                            {
-                                item.msg = msg;
-                                return true;
-                            }
-                        }
-                        return false;
-                    }
-                    VoiceLaneItem item;
-                    item.seq = ++_voiceSeq;
-                    item.isVoice = false;
-                    item.held = heldByNewThread; // a new thread's held message keeps its hand-over reading when its turn comes
-                    item.sessionId = sessionId;
-                    item.msg = msg;
-                    it->second.push_back(std::move(item));
-                    heldNow = true;
-                }
-            }
-            if (heldNow)
-            {
-                // The tick hands it over as soon as the notes ahead of it are done (maybe already: wake it).
-                {
-                    std::lock_guard lk{ _mtx };
-                    _tickRequested = true;
-                }
-                _tickCv.notify_all();
-            }
-            return heldNow;
+            return _holdInLane(msg, sessionId, threadId, edited, heldByNewThread);
         }
         // §21.17 / §21.25: the note goes where a TYPED message of its thread goes (MessagingVoice.h) — a thread no session owns
         // yet holds it in its new-thread wizard (writing in "All" opens such a thread with that very note), a topic whose bind
@@ -879,6 +884,7 @@ namespace Agentmaster::Msg
             {
                 int64_t threadId = 0;
                 VoiceLaneItem item;
+                std::vector<VoiceLaneItem> album; // §21.69: the rest of the album `item` begins
                 bool got = false;
                 {
                     std::lock_guard lk{ _voiceMtx };
@@ -898,6 +904,19 @@ namespace Agentmaster::Msg
                         threadId = it->first;
                         item = std::move(front);
                         it->second.pop_front();
+                        // §21.69: an album held here is one message per file. Its first item may go into this lane again, to be downloaded;
+                        // left behind it, the others would come after that download, when the album is closed.
+                        const std::wstring group = item.isVoice || item.drop ? std::wstring{} : item.msg.StrAt(L"media_group_id");
+                        while (!group.empty() && !it->second.empty())
+                        {
+                            auto& next = it->second.front();
+                            if (next.isVoice || next.drop || next.msg.StrAt(L"media_group_id") != group)
+                            {
+                                break;
+                            }
+                            album.push_back(std::move(next));
+                            it->second.pop_front();
+                        }
                         got = true;
                         break;
                     }
@@ -906,6 +925,31 @@ namespace Agentmaster::Msg
                 {
                     break;
                 }
+                const auto handOver = [this, threadId](const VoiceLaneItem& held) {
+                    try
+                    {
+                        if (held.held)
+                        {
+                            // A message a new thread HELD, behind a held voice note: handed over exactly as the hand-over
+                            // (_adoptBoundThreads) hands a held message — straight to the topic, read as live however long the
+                            // folder pick took. Through _handleMessage it would be judged by its date, and a long pick makes it
+                            // a backlog question. §21.69: a file waited here for the message it replies to.
+                            if (!_dropTake(held.msg, held.sessionId, threadId, false, false, true, true))
+                            {
+                                _handleTopicMessage(held.sessionId, held.msg, threadId, true);
+                            }
+                        }
+                        else
+                        {
+                            _handleMessage(held.msg, held.edited, true);
+                        }
+                    }
+                    catch (...)
+                    {
+                        // Rule #18. Recovery: this held message is dropped (logged); the lane goes on with the next one.
+                        LogSwallowedException(L"MessagingService::_voiceTick (a held message)");
+                    }
+                };
                 if (item.drop)
                 {
                     _dropDeliver(threadId, item); // §21.68: the files are in: read as their caption, or put to wait for the user's words
@@ -916,25 +960,10 @@ namespace Agentmaster::Msg
                 }
                 else
                 {
-                    try
+                    handOver(item);
+                    for (const VoiceLaneItem& more : album)
                     {
-                        if (item.held)
-                        {
-                            // A message a new thread HELD, behind a held voice note: handed over exactly as the hand-over
-                            // (_adoptBoundThreads) hands a held message — straight to the topic, read as live however long the
-                            // folder pick took. Through _handleMessage it would be judged by its date, and a long pick makes it
-                            // a backlog question.
-                            _handleTopicMessage(item.sessionId, item.msg, threadId, true);
-                        }
-                        else
-                        {
-                            _handleMessage(item.msg, item.edited, true);
-                        }
-                    }
-                    catch (...)
-                    {
-                        // Rule #18. Recovery: this held message is dropped (logged); the lane goes on with the next one.
-                        LogSwallowedException(L"MessagingService::_voiceTick (a held message)");
+                        handOver(more);
                     }
                 }
             }
@@ -1002,9 +1031,11 @@ namespace Agentmaster::Msg
                     return;
                 }
                 // Any other note's words ARE the answer: posted as a text of the topic (the words and nothing else, ready to copy, with
-                // the topic's buttons) and read by nothing. The 👀 comes off as the text goes up.
+                // the topic's buttons) and read by nothing. The 👀 comes off as the text goes up. §21.69: one that replies to a file no
+                // text has takes it along.
                 _react(messageId, L"");
-                _voiceTextPost(threadId, messageId, text, r.correctionError);
+                const std::optional<DropFile> quoted = _voiceTextQuotedFile(item.msg, threadId);
+                _voiceTextPost(threadId, messageId, text, r.correctionError, quoted ? std::vector<DropFile>{ *quoted } : std::vector<DropFile>{});
                 _log(L"[msg] " + VoiceLogWho(item.forSearch, item.sessionId, true) + L" voice note transcribed (message " + std::to_wstring(messageId) + L", " +
                      TranscriptLogFacts(r) + L"): posted as text");
                 LogNav(L"remote telegram voice voice2text -> text chars=" + std::to_wstring(text.size()));
@@ -1174,6 +1205,7 @@ namespace Agentmaster::Msg
             return false;
         }
         bool removed = false;
+        std::vector<RemotePromptPart> files; // §21.69: what was linked to the note goes on waiting, without it
         if (!sessionId.empty())
         {
             _registry->Update(sessionId, [&](SessionInfo& ss) {
@@ -1181,6 +1213,7 @@ namespace Agentmaster::Msg
                 const size_t at = FindVoiceSlot(ss.queue, slotId);
                 if (at != std::wstring::npos)
                 {
+                    files = std::move(ss.queue[at].remoteParts);
                     ss.queue.erase(ss.queue.begin() + static_cast<std::ptrdiff_t>(at));
                     removed = true;
                 }
@@ -1214,6 +1247,7 @@ namespace Agentmaster::Msg
         {
             _tickCv.notify_all();
         }
+        _dropWaitAgain(sessionId, files); // after the records are gone: its 👀 must not be taken off with them
         if (removed && _scheduler)
         {
             _scheduler->RequestAdvance(sessionId); // a prompt that waited behind the slot may go now

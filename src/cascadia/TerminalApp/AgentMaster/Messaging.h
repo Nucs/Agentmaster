@@ -2316,7 +2316,18 @@ namespace Agentmaster::Msg
         /// <param name="threadId">The topic.</param>
         /// <returns>True when the message was a gesture (answered here, never queued); false for any other message.</returns>
         /// <exception cref="std::bad_alloc">If a reply or a post cannot be allocated.</exception>
+        /// <remarks>§21.69: the X on a file that is LINKED to a waiting message takes only that file out of the prompt; the plus on one
+        /// queues the message it is linked to again, with its files.</remarks>
         bool _takeQueueReply(const std::wstring& sessionId, const json::Value& msg, int64_t threadId);
+        /// <summary>
+        /// §21.57.7, §21.69: what a reply to this message points at: the message itself, the prompt whose ticket it is, and the message it
+        /// stands for (a voice note's 🎤 echo stands for the note, a picture of an album for the one that is the prompt's). QueueReplyMeans
+        /// compares the answer with a queued prompt. Under `_mtx`.
+        /// </summary>
+        /// <param name="messageId">The message replied to (0 or less: the answer matches no prompt).</param>
+        /// <returns>The target.</returns>
+        /// <exception cref="std::bad_alloc">If the prompt's id cannot be copied.</exception>
+        QueueReplyTarget _queueReplyTargetLocked(int64_t messageId) const;
         /// <summary>
         /// §21.57.5 ⚡ Steer: /steer's path for a prompt that already WAITS — DecideSteer on the session's facts, the delete check,
         /// the prompt first in the queue and marked Sent, SubmitPrompt with its own id, the steer watch (_steers) so a later decline
@@ -2385,7 +2396,10 @@ namespace Agentmaster::Msg
         /// </summary>
         /// <param name="sessionId">The session.</param>
         /// <param name="prompt">A copy of the prompt about to be sent.</param>
-        /// <returns>True = send it (alive, or unknown); false = the queue changed (decide again).</returns>
+        /// <returns>True = send it (alive, or unknown); false = the queue changed (decide again): the prompt left it, or goes on without
+        /// the deleted part.</returns>
+        /// <remarks>§21.68, §21.69: a file of the prompt whose copy is not on the PC is fetched here, one that was linked while the check ran
+        /// included. Files whose words were deleted never go alone: they wait in the topic again (_dropWaitAgain).</remarks>
         bool _remotePreSendCheck(const std::wstring& sessionId, const QueuedPrompt& prompt) noexcept;
         /// <summary>
         /// §21.57.5: the /queue list's text and buttons for a session (BuildQueueListHtml / BuildQueueListButtons): every waiting
@@ -3003,6 +3017,17 @@ namespace Agentmaster::Msg
         /// <param name="edited">True for an edited_message update.</param>
         void _holdForNewThread(int64_t threadId, const json::Value& msg, bool edited);
         /// <summary>
+        /// §21.69: the thread a message written in the chat's "All" view belongs to because it REPLIES to words that opened a thread. Those
+        /// words lie in "All", in no thread (Telegram for Android sends them so, §21.48), and so does a reply to them: without this, a picture
+        /// sent as a reply would open a second new session instead of going with the words it answers. Under `_mtx`; poll thread.
+        /// </summary>
+        /// <param name="msg">The message (one that names a thread, or replies to nothing, belongs where it says).</param>
+        /// <returns>The thread: its wizard, its bind or its topic is still there. 0 = none; the message is read where it was written.</returns>
+        /// <remarks>The message is remembered as moved, like the words it answers (NewThreadOpenerFollow::Remember). An album follows its first
+        /// item that named the reply, since Telegram need not repeat it on each.</remarks>
+        /// <exception cref="std::bad_alloc">If the memory of moved messages cannot grow.</exception>
+        int64_t _movedReplyThreadLocked(const json::Value& msg);
+        /// <summary>
         /// Shows the thread's wizard at its current step (§21.25, BuildNewThreadView): posts the picker, or edits it in place when
         /// it is up (a page change, one more held message, a step reached by a button). The folder lists are built on first use
         /// at the folder step (BuildNewThreadLists over the registry's PlaceSamples, the machine's temp roots left out, every
@@ -3498,12 +3523,13 @@ namespace Agentmaster::Msg
             json::Value message; // the message that stands for the batch: the one with the words, else the first
             int64_t closeAtMs{ 0 }; // an album takes more items until then (GetTickCount64; 0 = one message, closed at once)
             int64_t quietMs{ 0 }; // how far each new item moves closeAtMs on
+            bool late{ false }; // §21.69: it replies to a message Claude has already: the notice of the waiting file says so
             bool ready{ false }; // closed, and every file settled: the tick may deliver it
         };
 
         /// <summary>
         /// One item of a thread's lane: a voice note (pending until its transcript is in), dropped files (`drop`: pending until they are
-        /// downloaded, §21.68), or a message held behind one.
+        /// downloaded, §21.68), or a message held behind one (a file too, when what it replies to may still be in the lane: §21.69).
         /// </summary>
         struct VoiceLaneItem
         {
@@ -3559,14 +3585,31 @@ namespace Agentmaster::Msg
         std::thread _dropThread;
         std::deque<std::shared_ptr<DropBatch>> _dropBatches; // the batches not ready yet, in arrival order
         std::deque<std::wstring> _dropRefusedAlbums; // albums refused under their first item: the rest is taken without a word (the newest 20)
-        /// <summary>An album sent in the main view, gathered until it is quiet: then ONE thread is opened for all of it.</summary>
-        struct MainViewAlbum
+        /// <summary>
+        /// An album gathered until it is quiet, where all of it must be there before anything can be done with it: in the main view (ONE
+        /// thread is opened for it) and in the 🎤 voice2text topic (its files are linked to one text, or its caption makes one: §21.69).
+        /// </summary>
+        struct GatheredAlbum
         {
             std::wstring album; // its media_group_id
+            int64_t threadId{ 0 }; // the voice2text topic (0 = the main view)
             std::vector<json::Value> messages; // its messages, in order
             int64_t closeAtMs{ 0 }; // when it is complete (GetTickCount64)
         };
-        std::vector<MainViewAlbum> _dropMainAlbums;
+        std::vector<GatheredAlbum> _dropGathered;
+        /// <summary>
+        /// §21.69: an album whose first item was LINKED to a waiting prompt. Its other items come as messages of their own, and Telegram need
+        /// not say on each of them what the album replies to: they follow the first.
+        /// </summary>
+        struct LinkedAlbum
+        {
+            std::wstring album; // its media_group_id
+            int64_t threadId{ 0 }; // the topic (a media_group_id says nothing about the chat's other threads)
+            std::wstring promptId; // the prompt it is linked to
+            int64_t behind{ 0 }; // the prompt's message it stands behind (LinkDropToPrompt's repliedTo)
+            int64_t partId{ 0 }; // the part it is (RemotePromptPart::messageId; 0 = none yet: its first item could not be taken)
+        };
+        std::deque<LinkedAlbum> _dropLinkedAlbums; // the newest 20: each is needed only for the second its items take to come
         // Tick thread only: nothing is left of the files whose download the last stop cut off (_dropResume).
         bool _dropResumed{ false };
 
@@ -4354,6 +4397,9 @@ namespace Agentmaster::Msg
         /// messages refilled from the wizards' persisted held messages) and when the bot changes.
         /// </summary>
         NewThreadOpenerFollow _openerFollow;
+        /// <summary>§21.69, under `_mtx`: the last ALBUM that _movedReplyThreadLocked took to a thread, and that thread. Its other items come
+        /// within a second.</summary>
+        std::pair<std::wstring, int64_t> _movedReplyAlbum;
         /// <summary>§21.25, under `_mtx`: the last census serial handed out (NewThreadWizard::windowsSerial; 0 is never one).</summary>
         uint64_t _censusSerial{ 0 };
         /// <summary>
@@ -4545,6 +4591,19 @@ namespace Agentmaster::Msg
         /// <exception cref="std::bad_alloc">If the queue, the lane or a reply cannot be allocated.</exception>
         bool _voiceTake(const json::Value& msg, const std::wstring& sessionId, int64_t threadId, bool bindHandingOver, bool edited, bool heldByNewThread = false);
         /// <summary>
+        /// Holds a message behind whatever its thread's lane still waits for; the tick reads it in its turn (_voiceTick). For everything that is
+        /// no voice note: a typed message (_voiceTake), and a dropped file whose reply may be about something the lane still holds (§21.69).
+        /// Poll thread; also the tick thread, for a hand-over.
+        /// </summary>
+        /// <param name="msg">The message. An EDIT replaces the held copy of its message; one that is not held is left to the caller.</param>
+        /// <param name="sessionId">The session whose topic the thread is ("" = none).</param>
+        /// <param name="threadId">Its thread (0, the main view, has no lane).</param>
+        /// <param name="edited">The update is an edit.</param>
+        /// <param name="heldByNewThread">A new thread held it: it keeps that reading when its turn comes (VoiceLaneItem::held).</param>
+        /// <returns>True when it is held (or its held copy took the edit); false when the lane is empty: the caller reads it now.</returns>
+        /// <exception cref="std::bad_alloc">If the lane cannot grow.</exception>
+        bool _holdInLane(const json::Value& msg, const std::wstring& sessionId, int64_t threadId, bool edited, bool heldByNewThread);
+        /// <summary>
         /// Apply: takes the voice settings (on/off, the echo, the engine's configuration) and hands them to a running transcriber.
         /// Any thread (the cog's Save). Never throws.
         /// </summary>
@@ -4571,7 +4630,9 @@ namespace Agentmaster::Msg
         /// The tick: hands over every lane's ready items in order (a done voice note: its echo, then its text read like a typed
         /// message — a Search note's as a search; a held message: _handleMessage again — or, one a new thread held, straight to
         /// its topic as a held message), and drops an empty lane. Tick thread: a Search note's search is ASKED from here
-        /// (_askSearch; SearchBridge's methods are safe from any of the service's threads). Never throws.
+        /// (_askSearch; SearchBridge's methods are safe from any of the service's threads). §21.69: the held items of one ALBUM are handed
+        /// over together. Taken in turn, the first would go into the lane again to be downloaded, and the rest would find its album closed.
+        /// Never throws.
         /// </summary>
         void _voiceTick() noexcept;
         /// <summary>
@@ -4618,7 +4679,8 @@ namespace Agentmaster::Msg
         /// §21.65: GIVES UP a note's slot: takes it out of its session's queue when it is still a waiting slot, forgets its remembered
         /// steer and its reaction records (so the reaction sync never takes a reaction off the note that another reading set), and —
         /// with `endTicket` — ends its ticket as Gone (deleted at the next tick). The scheduler is asked to advance (a prompt behind
-        /// it may go now). Any thread, under no service lock.
+        /// it may go now). §21.69: files that were linked to the note wait in the topic for other words (_dropWaitAgain). Any thread, under
+        /// no service lock.
         /// </summary>
         /// <param name="sessionId">The session.</param>
         /// <param name="slotId">The slot's prompt id.</param>
@@ -4687,6 +4749,10 @@ namespace Agentmaster::Msg
         // answer, a backlog question). While it is downloaded it sits in its topic's LANE like a voice note without a slot (§21.43), so a
         // message sent after it waits behind it and the session gets both in order. A file without a caption WAITS for the user's next
         // plain message (MessagingState::waitingDrops). Lock order: the batches live under `_voiceMtx` (a leaf), the records under `_mtx`.
+        //
+        // A file sent as a REPLY to a message that still waits is LINKED to it instead (§21.69, _dropLink): it becomes a part of that prompt at
+        // once, waits for nothing itself, and is downloaded meanwhile (_dropFetchAhead). In the 🎤 voice2text topic it is linked to the TEXT it
+        // replies to (_dropInVoiceText → Messaging.VoiceText.cpp).
 
         /// <summary>
         /// _dropTake's first step: an item of an ALBUM (messages that share a media_group_id) whose first item is being taken joins that
@@ -4700,10 +4766,11 @@ namespace Agentmaster::Msg
         bool _dropJoinAlbum(const json::Value& msg, const DroppedFile& file, int64_t threadId);
         /// <summary>
         /// _handleMessage, for every message of the owner: takes a dropped FILE where a typed message of its thread would go
-        /// (DecideDropRoute): downloaded now, held by a new thread's wizard or bind, opening a new session's thread from the main view, or
-        /// refused. The caption is read FIRST (ReadDropCaption), so a caption no file can go with is refused before any download. ⚠ Asked
-        /// BEFORE _voiceTake, which holds any other message behind whatever its thread's lane still waits for. Poll thread; also the tick
-        /// thread, for a hand-over and the files a stop left behind.
+        /// (DecideDropRoute): linked to the waiting message or the voice2text text it replies to (§21.69), downloaded now, held by a new
+        /// thread's wizard or bind, opening a new session's thread from the main view, or refused. The caption is read FIRST
+        /// (ReadDropCaption), so a caption no file can go with is refused before any download. ⚠ Asked BEFORE _voiceTake, which holds any
+        /// other message behind whatever its thread's lane still waits for. Poll thread; also the tick thread, for a hand-over, a file that
+        /// waited in the lane and the files a stop left behind.
         /// </summary>
         /// <param name="msg">The Telegram message.</param>
         /// <param name="sessionId">The session whose topic the thread is ("" = none).</param>
@@ -4712,10 +4779,91 @@ namespace Agentmaster::Msg
         /// <param name="edited">The update is an edit: see _dropEdited.</param>
         /// <param name="heldByNewThread">A new thread held it until its session came up: never a backlog question, and a longer wait for the
         /// rest of its album (kDropHeldAlbumQuietMs).</param>
+        /// <param name="fromLane">Its turn in the lane has come (it was held there, _dropLink): it is not held again, and one that is
+        /// downloaded now goes to the lane's FRONT, before everything that waited behind it.</param>
         /// <returns>True when the message was taken or answered. False for a message without a file — and for an edit whose new caption
         /// the caller reads like any edited message (the queued prompt, or "already sent").</returns>
         /// <exception cref="std::bad_alloc">If the batch, a reply or a log line cannot be allocated.</exception>
-        bool _dropTake(const json::Value& msg, const std::wstring& sessionId, int64_t threadId, bool bindHandingOver, bool edited, bool heldByNewThread = false);
+        bool _dropTake(const json::Value& msg, const std::wstring& sessionId, int64_t threadId, bool bindHandingOver, bool edited, bool heldByNewThread = false, bool fromLane = false);
+        /// <summary>What became of a file sent as a reply (_dropLink).</summary>
+        enum class DropLinked
+        {
+            No, // it replies to nothing that waits: a file like any other
+            Late, // the same, but it was meant for a message Claude has already: the notice of the waiting file says so
+            Done, // linked, or held in the lane until what it replies to has been read
+        };
+        /// <summary>
+        /// §21.69: LINKS a file to the message it replies to, while that one still waits in the session's queue (a voice note that is being
+        /// transcribed included): the file and its caption become a part of the prompt (LinkDropToPrompt), and its message wears 🤝. An
+        /// album is one part. A reply to something the thread's lane still holds waits there for its turn.
+        /// </summary>
+        /// <param name="msg">The file's message.</param>
+        /// <param name="file">Its file. One a bot may not download is told so; its caption still goes with the prompt.</param>
+        /// <param name="sessionId">The session (its topic is <paramref name="threadId"/>).</param>
+        /// <param name="threadId">The topic.</param>
+        /// <param name="heldByNewThread">A new thread held it (kept when it waits in the lane).</param>
+        /// <param name="fromLane">Its turn in the lane has come: it is not held again.</param>
+        /// <returns>Done: nothing is left to do with it. Otherwise the caller takes it as a file of its own.</returns>
+        /// <remarks>
+        /// A caption that is a command (/steer, a skill of Claude Code's) is a prompt of its own, whatever it replies to: in the middle of
+        /// another prompt it would be plain words. Nothing is linked to a waiting /add-dir: its argument is a folder. Poll or tick thread,
+        /// under no service lock (it calls the registry).
+        /// </remarks>
+        /// <exception cref="std::bad_alloc">If the record, the part or a log line cannot be allocated.</exception>
+        DropLinked _dropLink(const json::Value& msg, const DroppedFile& file, const std::wstring& sessionId, int64_t threadId, bool heldByNewThread, bool fromLane);
+        /// <summary>A dropped file's record: its ids, its name, and where its temporary copy goes (_dropPathFor).</summary>
+        /// <param name="msg">The message that carried it.</param>
+        /// <param name="f">The file.</param>
+        /// <param name="eyes">DropFile::eyes: its message wears a mark of the bot's that has to come off one day.</param>
+        /// <returns>The record.</returns>
+        /// <exception cref="std::bad_alloc">If the record cannot be allocated.</exception>
+        DropFile _dropFileOf(const json::Value& msg, const DroppedFile& f, bool eyes) const;
+        /// <summary>
+        /// Remembers files a prompt now names (MessagingState::dropFiles), so that they can be fetched when it goes, and downloads the ones that
+        /// are not on the PC in the background, with no place in any lane: the prompt they belong to need not wait for them. One that is not in
+        /// by then, or failed, is fetched by _dropFetchMissing, which also tells the user when it cannot be. ⚠ Call it BEFORE the prompt that
+        /// names the files can be sent. Any thread, under no service lock.
+        /// </summary>
+        /// <param name="files">The files (none = nothing happens).</param>
+        /// <exception cref="std::bad_alloc">If a record or the batch cannot be allocated.</exception>
+        void _dropFetchAhead(const std::vector<DropFile>& files);
+        /// <summary>
+        /// Puts downloaded files among the ones that wait in a topic for the user's words (WaitingDrop); _dropTick posts their notice.
+        /// Takes `_mtx`.
+        /// </summary>
+        /// <param name="threadId">The topic.</param>
+        /// <param name="sessionId">Its session.</param>
+        /// <param name="files">The files (not empty).</param>
+        /// <param name="words">Words that came with them: they wait for the user's OK then, not for a message ("" = none).</param>
+        /// <param name="failed">Files that could not be taken, as "name: why": said once, by the notice.</param>
+        /// <param name="late">One of them replied to a message Claude has already: said once, by the notice.</param>
+        /// <exception cref="std::bad_alloc">If the record cannot be allocated.</exception>
+        void _dropPutWaiting(int64_t threadId, const std::wstring& sessionId, const std::vector<DropFile>& files, const std::wstring& words, const std::vector<std::wstring>& failed, bool late);
+        /// <summary>
+        /// §21.69: files whose words are gone (the user deleted the message in Telegram, a voice note could not be transcribed) wait for other
+        /// words in the session's topic, wearing 👀 again. Their own captions, if any, wait with them for the user's OK. Nothing happens when
+        /// the session has no topic any more. Any thread, under no service lock.
+        /// </summary>
+        /// <param name="sessionId">The session.</param>
+        /// <param name="parts">The prompt's parts that are left (only linked ones count).</param>
+        /// <exception cref="std::bad_alloc">If the records or the reaction cannot be allocated.</exception>
+        void _dropWaitAgain(const std::wstring& sessionId, const std::vector<RemotePromptPart>& parts);
+        /// <summary>Gathers an album whose items must all be there first (GatheredAlbum); _dropTick goes on with it once no more came.</summary>
+        /// <param name="album">Its media_group_id.</param>
+        /// <param name="threadId">The voice2text topic (0 = the main view).</param>
+        /// <param name="msg">One of its messages.</param>
+        /// <exception cref="std::bad_alloc">If the message cannot be kept.</exception>
+        void _dropGatherAlbum(const std::wstring& album, int64_t threadId, const json::Value& msg);
+        /// <summary>
+        /// §21.69: a file sent in the 🎤 voice2text topic. It waits behind a voice note that is still being transcribed (it may reply to that very
+        /// note, whose text is not there yet), an album is gathered first, and then _takeVoiceTextFiles links it. Which text it replies to is
+        /// read now, as the user SAW it (kVoiceTextRepliedToKey): the text may move while the file waits. Poll or tick thread.
+        /// </summary>
+        /// <param name="msg">The message.</param>
+        /// <param name="threadId">The voice2text topic.</param>
+        /// <param name="fromLane">Its turn in the lane has come.</param>
+        /// <exception cref="std::bad_alloc">If the message cannot be kept.</exception>
+        void _dropInVoiceText(const json::Value& msg, int64_t threadId, bool fromLane);
         /// <summary>
         /// An EDIT of a file's message: another file in it is answered (an edit cannot change a file that is here); a new caption becomes
         /// the words of a file still being downloaded, or — when the file WAITS for words — the prompt itself, sent on now. One that waits
@@ -4759,8 +4907,9 @@ namespace Agentmaster::Msg
         /// <exception cref="std::bad_alloc">If a record or a batch cannot be allocated; the tick's catch logs it, and the next tick goes on.</exception>
         void _dropResume();
         /// <summary>
-        /// Every tick, last: the files a stop cut off (_dropResume); an album of the main view opens its thread; files whose topic was made
-        /// again follow it; and the waiting files' notices are posted (one per topic, below the newest file). Tick thread.
+        /// Every tick, last: the files a stop cut off (_dropResume); a gathered album opens its thread, or is linked to its voice2text text;
+        /// files whose topic was made again follow it; and the waiting files' notices are posted (one per topic, below the newest file). Tick
+        /// thread.
         /// </summary>
         void _dropTick() noexcept;
         /// <summary>
@@ -4899,8 +5048,10 @@ namespace Agentmaster::Msg
         /// <param name="text">The words (the transcript, and the note's caption after it; or what was typed, TypedVoiceTextWords).</param>
         /// <param name="correctionError">Why the correction failed ("" = it ran, or was not asked for): it follows in a message of its own
         /// (VoiceTextNotCorrectedHtml), so it is never copied with the words.</param>
+        /// <param name="files">§21.69: files the text starts with (its caption's, or the loose one its words reply to); they wear 🤝 from now
+        /// on. Posted without buttons, a text has none.</param>
         /// <exception cref="std::bad_alloc">If a page, the record or a log line cannot be allocated.</exception>
-        void _voiceTextPost(int64_t threadId, int64_t noteMessageId, const std::wstring& text, const std::wstring& correctionError);
+        void _voiceTextPost(int64_t threadId, int64_t noteMessageId, const std::wstring& text, const std::wstring& correctionError, const std::vector<DropFile>& files = {});
         /// <summary>
         /// Posts the message of a text that has none: a new one, one a restart cut off, or one whose message the user deleted while its new
         /// words were on their way. Its record goes to the end of the list, as its message goes to the end of the topic. Nothing happens
@@ -5057,13 +5208,21 @@ namespace Agentmaster::Msg
         /// <returns>The toast: tap the words.</returns>
         /// <exception cref="std::bad_alloc">If the edit or the pages cannot be allocated.</exception>
         std::wstring _voiceTextCopy(int64_t messageId);
-        /// <summary>Puts a question under a text in place of its buttons, or takes it away (`ask` None).</summary>
+        /// <summary>Puts a question, or the list of its files, under a text in place of its buttons, or takes it away (`ask` None).</summary>
         /// <param name="messageId">The tapped message.</param>
-        /// <param name="ask">The question.</param>
+        /// <param name="ask">What to show.</param>
         /// <returns>The toast.</returns>
         /// <exception cref="std::bad_alloc">If the edit cannot be allocated.</exception>
         std::wstring _voiceTextAsk(int64_t messageId, VoiceTextAsk ask);
-        /// <summary>The yes to ❌: the text is forgotten and its message deleted (_voiceTextSweep). The voice note stays.</summary>
+        /// <summary>§21.69: a file's ✖ in the list 📎 opened: the file is taken off its text, and the 🤝 off its message, which stays. The list
+        /// stays open for the next one while there are files.</summary>
+        /// <param name="messageId">The tapped message.</param>
+        /// <param name="fileMessageId">The message that brought the file (ParseVoiceTextUnlink).</param>
+        /// <returns>The toast.</returns>
+        /// <exception cref="std::bad_alloc">If the edit cannot be allocated.</exception>
+        std::wstring _voiceTextUnlink(int64_t messageId, int64_t fileMessageId);
+        /// <summary>The yes to ❌: the text is forgotten and its message deleted (_voiceTextSweep). The voice note stays, and so do the messages of
+        /// its files; those of a text that was never sent lose their 🤝.</summary>
         /// <param name="messageId">The tapped message.</param>
         /// <returns>The toast.</returns>
         /// <exception cref="std::bad_alloc">If the delete cannot be allocated (the text is forgotten all the same, and its message goes later).</exception>
@@ -5075,8 +5234,8 @@ namespace Agentmaster::Msg
         std::wstring _voiceTextUndo(int64_t messageId);
         /// <summary>
         /// 🚀: a new thread is opened, the words are posted there as the user's (VoiceTextPromptHtml), and that post becomes the new
-        /// session's first prompt in the thread's own wizard (folder, model, window). The text stays and becomes ✅; tapped again, it asks
-        /// first.
+        /// session's first prompt in the thread's own wizard (folder, model, window). The text's files go with it (§21.69): the prompt names
+        /// their temporary copies, whose download starts now. The text stays and becomes ✅; tapped again, it asks first.
         /// </summary>
         /// <param name="messageId">The tapped message.</param>
         /// <param name="again">The user answered yes to "again?".</param>
@@ -5086,18 +5245,19 @@ namespace Agentmaster::Msg
         std::wstring _voiceTextSend(int64_t messageId, bool again);
         /// <summary>Telegram's answer to 🚀's createForumTopic (send thread, in the tap's scope): the words are posted there. Never throws (Rule #18 inside).</summary>
         /// <param name="messageId">The text's message.</param>
-        /// <param name="words">The words that go.</param>
+        /// <param name="prompt">The prompt: the words, and the mentions of the text's files behind them (AddDropMentions).</param>
         /// <param name="r">Telegram's answer.</param>
-        void _onVoiceTextThreadMade(int64_t messageId, const std::wstring& words, const TgResult& r) noexcept;
+        void _onVoiceTextThreadMade(int64_t messageId, const std::wstring& prompt, const TgResult& r) noexcept;
         /// <summary>
         /// Telegram's answer to the words' post in the new thread (send thread, in the tap's scope): the thread holds that message for its
-        /// session (_holdForNewThread, on a worker: its picker looks at every folder), and the text turns ✅. Never throws (Rule #18 inside).
+        /// session (_holdForNewThread, on a worker: its picker looks at every folder), and the text turns ✅, knowing that post: a file linked to
+        /// the text a moment later still finds it (_linkToSentPrompt). Never throws (Rule #18 inside).
         /// </summary>
         /// <param name="messageId">The text's message.</param>
         /// <param name="threadId">The new thread.</param>
-        /// <param name="words">The words.</param>
+        /// <param name="prompt">The prompt, as _onVoiceTextThreadMade had it.</param>
         /// <param name="r">Telegram's answer.</param>
-        void _onVoiceTextPromptPosted(int64_t messageId, int64_t threadId, const std::wstring& words, const TgResult& r) noexcept;
+        void _onVoiceTextPromptPosted(int64_t messageId, int64_t threadId, const std::wstring& prompt, const TgResult& r) noexcept;
         /// <summary>
         /// 📝: a message whose keyboard, below the input box, opens the editor page with the text (VoiceTextSheetUrl). Telegram lets only a
         /// page opened that way answer the bot. One stands at a time.
@@ -5126,6 +5286,14 @@ namespace Agentmaster::Msg
         /// <param name="threadId">The voice2text topic.</param>
         /// <exception cref="std::bad_alloc">If the reply cannot be allocated.</exception>
         void _handleVoiceTextMessage(const json::Value& msg, int64_t threadId);
+        /// <summary>
+        /// The text an edit from the input box is about: the one its marker names, or, when the marker did not survive, the one its words are
+        /// clearly most like (ClosestVoiceText); that one can only mean the text as it is now. Takes `_mtx`.
+        /// </summary>
+        /// <param name="edit">The edit (isEdit).</param>
+        /// <returns>The text's note and the words the edit was made from (VoiceTextBase); note 0 when no text is clearly meant.</returns>
+        /// <exception cref="std::bad_alloc">If the words cannot be compared.</exception>
+        std::pair<int64_t, uint32_t> _voiceTextOfEdit(const VoiceTextBoxEdit& edit) const;
         /// <summary>An edit from the input box: its text is found by the marker, or by its words when the marker did not survive.</summary>
         /// <param name="edit">The edit.</param>
         /// <param name="length">The message's length (one at Telegram's limit was cut in two by the app).</param>
@@ -5165,9 +5333,31 @@ namespace Agentmaster::Msg
         /// <param name="typed">Its words, as ParseRemoteCommand read them (Text).</param>
         /// <param name="threadId">The voice2text topic.</param>
         /// <remarks>No typed word is ever dropped: a reply whose text is gone, or would grow too long, and one to a message of the bot that is
-        /// no text of the list, is a text of its own with the reason under it.</remarks>
+        /// no text of the list, is a text of its own with the reason under it. Words that reply to a file no text has take it along
+        /// (_voiceTextQuotedFile).</remarks>
         /// <exception cref="std::bad_alloc">If the text, the change or an answer cannot be allocated.</exception>
         void _takeVoiceTextTyped(const json::Value& msg, const std::wstring& typed, int64_t threadId);
+        /// <summary>
+        /// §21.69: FILES sent in the voice2text topic (one message, or a whole album). Sent as a reply to a text they are LINKED to it, and their
+        /// caption is added to its words as a typed reply's is; without one, a caption becomes a text of its own that has the files. A caption
+        /// that is ✏️'s edit changes the text it was made from. A file with neither is told how to be linked: nothing keeps it. Poll or tick
+        /// thread, `_mtx` not held.
+        /// </summary>
+        /// <param name="messages">The messages, in order (not empty; each knows what it replies to, _voiceTextRepliedTo).</param>
+        /// <param name="threadId">The voice2text topic.</param>
+        /// <remarks>Nothing is downloaded here: Telegram keeps the files, and 🚀 fetches them. The messages themselves are never deleted: the chat
+        /// is where the user sees the pictures.</remarks>
+        /// <exception cref="std::bad_alloc">If the change, the text or an answer cannot be allocated.</exception>
+        void _takeVoiceTextFiles(const std::vector<json::Value>& messages, int64_t threadId);
+        /// <summary>
+        /// §21.69: the file a message replies to, when that is a message of the user's own that no text has: words that answer a picture sent a
+        /// moment ago become a text with it.
+        /// </summary>
+        /// <param name="msg">The message (its reply_to_message carries the quoted one whole).</param>
+        /// <param name="threadId">The voice2text topic.</param>
+        /// <returns>The file, or nullopt when it quotes none that a bot may download.</returns>
+        /// <exception cref="std::bad_alloc">If the record cannot be allocated.</exception>
+        std::optional<DropFile> _voiceTextQuotedFile(const json::Value& msg, int64_t threadId) const;
         /// <summary>
         /// The text a message of the topic REPLIES to, by its message, by one it has just left (MessagingState::voiceTextLeaving), or by the
         /// note it came from: its note, which stays the same wherever a move takes the text. For a message that had to wait, the text it
@@ -5211,17 +5401,58 @@ namespace Agentmaster::Msg
             VoiceTextChangeFrom from{ VoiceTextChangeFrom::Box };
             int64_t openedThread{ 0 }; // Elsewhere: the thread that message opened. It goes only once the words are used or posted: a
                                        // desktop's message lies in it, and while the words wait for a step they are nowhere else
+            std::vector<DropFile> files; // Files (§21.69): what is linked to the text; `words` is their caption, `base` 0 unless that is ✏️'s edit
+            std::vector<json::Value> messages; // Files: the messages that brought them, for a prompt 🚀 has made of the text already
+                                               // (_linkToSentPrompt); empty when one of them could not be taken
         };
         /// <summary>
-        /// Gives a text new words (ChangeVoiceTextWords), or adds a typed reply's to it (AppendVoiceTextWords), and shows them. The message that
-        /// carried those very words (✏️, 📝, a typed reply) is deleted then: the text says them now. An instruction ("say the change") stays,
-        /// with 👌. While a step has the text, the words wait for its end in line (`_voiceTextChanges`), and later ones for the same text behind
-        /// them. Words that cannot be used are never dropped in silence: the topic says why, and shows them when nothing else in the chat does
-        /// (VoiceTextMessageStays); a typed reply's become a text of their own. Any thread, `_mtx` not held.
+        /// Gives a text new words (ChangeVoiceTextWords), adds a typed reply's to it (AppendVoiceTextWords), or links files to it
+        /// (LinkVoiceTextFiles), and shows them. The message that carried those very words (✏️, 📝, a typed reply) is deleted then: the text says
+        /// them now. An instruction ("say the change") stays, with 👌, and so does a file. While a step has the text, the words wait for its end
+        /// in line (`_voiceTextChanges`), and later ones for the same text behind them. Words that cannot be used are never dropped in silence:
+        /// the topic says why, and shows them when nothing else in the chat does (VoiceTextMessageStays); a typed reply's become a text of their
+        /// own. Any thread, `_mtx` not held.
         /// </summary>
         /// <param name="change">The words: new ones, or a copy of ones that wait in line, brought back by the tick (_voiceTextSync).</param>
         /// <exception cref="std::bad_alloc">If the edit or the answer cannot be allocated.</exception>
         void _voiceTextChange(VoiceTextChange change);
+        /// <summary>§21.69: how a text stood when files were linked to it (_voiceTextChange, under one lock).</summary>
+        struct VoiceTextLinked
+        {
+            bool known{ false }; // the text was there
+            VoiceTextChangeResult result{ VoiceTextChangeResult::MovedOn }; // what LinkVoiceTextFiles said (a known text)
+            int64_t threadId{ 0 }; // the voice2text topic
+            int64_t textMessageId{ 0 }; // the text's message
+            // The prompt 🚀 had made of it BEFORE the files came (VoiceTextWords' members of the same names; 0 = never sent).
+            int64_t sentMs{ 0 };
+            int64_t sentThreadId{ 0 };
+            int64_t sentMessageId{ 0 };
+            // The text right AFTER: what it must still be to be called sent again, and the prompt 🚀 would make of it now (a sent one only).
+            uint32_t base{ 0 };
+            size_t files{ 0 };
+            std::wstring prompt;
+        };
+        /// <summary>
+        /// The second half of a change that brought FILES: the text's message shows them (📎), theirs wears 🤝, and the prompt 🚀 has made of the
+        /// text already gets them too while it still waits; otherwise the topic says that 🚀 has to be tapped once more. Files that could not be
+        /// linked are told why, and their caption becomes a text of its own that has them. Any thread, `_mtx` not held.
+        /// </summary>
+        /// <param name="change">The change (from == Files).</param>
+        /// <param name="was">How its text stood.</param>
+        /// <exception cref="std::bad_alloc">If the edit or the answer cannot be allocated.</exception>
+        void _voiceTextFilesDone(const VoiceTextChange& change, const VoiceTextLinked& was);
+        /// <summary>
+        /// §21.69: files linked to a text AFTER its 🚀 go to the prompt 🚀 made of it, while that one still waits: in its thread's wizard, in the
+        /// bind that hands it over, or in the queue of the session it started (_dropLink). Any thread, `_mtx` not held.
+        /// </summary>
+        /// <param name="threadId">The new session's thread (0 = the text was never sent).</param>
+        /// <param name="promptMessageId">The message there that shows the sent words.</param>
+        /// <param name="messages">The files' messages (none = nothing to do: false).</param>
+        /// <param name="html">What that message shows from now on, the files named, while its thread still waits for its session (Telegram HTML).
+        /// In a session's queue the prompt's ticket names them.</param>
+        /// <returns>True when every file is with the prompt; false when Claude has it already, or its thread is gone.</returns>
+        /// <exception cref="std::bad_alloc">If a copy of a message or the edit cannot be allocated.</exception>
+        bool _linkToSentPrompt(int64_t threadId, int64_t promptMessageId, const std::vector<json::Value>& messages, const std::wstring& html);
         /// <summary>
         /// §21.66: takes every message that is to leave (MessagingState::voiceTextLeaving: a merged or deleted text's, the old ones of texts
         /// posted again) out of the chat, all of them in one call. The voice notes stay. One past Telegram's 48 hours is emptied instead

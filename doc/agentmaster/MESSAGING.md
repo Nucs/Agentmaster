@@ -8781,7 +8781,8 @@ small things: the merge's part bookkeeping, the left-over mark, and the optional
     outbox; paced by `_awaitCallSlot`, at most `kPreSendCheckTimeoutMs` = 3 s) and reads Telegram's answer:
     - `HeldMessageGone` ("message to react not found", `MESSAGE_ID_INVALID`) means the message was deleted: that part
       leaves the merged prompt, or — the last part — the prompt leaves the queue; its ticket ends as Gone (deleted), and
-      the scheduler decides again (the next prompt may go).
+      the scheduler decides again (the next prompt may go). Linked files whose words are all deleted never go alone: they
+      wait in the topic for new ones (§21.69).
     - Any other answer, a flood pause on reactions (a 429 is noted and parked, never slept out on this thread), Stop under
       way, or no answer within 3 s: the prompt is SENT. A lost prompt costs more than a stray one (§21.17.4's rule).
     - A message found alive is taken as alive for `kPreSendCheckReuseMs` (20 s): a declined send retried a beat later costs
@@ -8808,12 +8809,13 @@ that replies to nothing still carries `reply_to_message` — the topic's creatio
   - To a waiting prompt's message (any part of a merged one), its voice note, the note's 🎤 echo (`_voiceEchoNotes`: the
     echo's id → the note's, recorded when the echo is in) or its ticket: 🗑 Delete, with its Undo. The bot then deletes the
     ❌ reply.
+  - On a file that is LINKED to a waiting message (§21.69) it takes out only that file.
   - To a message whose prompt was sent: "Already sent at 14:07 — nothing to remove."; to anything else: "That message is
     not waiting in the queue — nothing to remove." The reply stays.
 - **A reply that is only a plus** (➕ `+` ✚ ＋) queues the replied message's PROMPT again as a new prompt.
   - **What it takes** (the first that answers):
     - a prompt of the queue's history the reply points at — through a ticket, a voice note's echo, or its own message; a
-      merged prompt's part when the reply points at that part's message;
+      merged prompt's part when the reply points at that part's message, with the files linked to it (§21.69);
     - else the quoted message's own text: the user's words as they are, or a bot's "👤 You" line without its header and
       title row (`PromptWordsFromBotLine`).
   - **What it does:** the bot deletes the ➕ reply and POSTS the content below, "like my message was sent": `👤 You · HH:MM ·
@@ -9912,7 +9914,8 @@ All in hooks.log.
 > day: "have the transcript sent reply to the original message, and if it's [merged] then you don't reply to the new one, you stay on
 > the first one we merged into."
 >
-> The owner's request of 2026-12-26: words typed there are texts too, and a typed reply is added to its text: §21.66.9.
+> The owner's request of 2026-12-26: words typed there are texts too, and a typed reply is added to its text: §21.66.9. And a picture, a
+> file or a video sent as a reply is linked to the text and goes with it: §21.69.
 
 #### 21.66.1 The decisions
 
@@ -10125,9 +10128,10 @@ changed by its owner's instruction to M characters (<model>, T ms)`, or `… not
 | 📋 | Up to 256 characters: Telegram's own copy button (`copy_text`), instant. Longer: the message shows the whole text in typewriter letters for two minutes, "Now tap the words: that copies all of them." A text past one message goes up below it, over as many messages as it needs, each a one-tap copy. |
 | ✏️ | The whole text in the owner's input box; sending it changes the text in place, and the sent message disappears. |
 | 📝 | A button "📝 Open the editor" below the input box, which opens the full-screen editor. |
-| 🚀 (green) | A new thread, opened with these words as the new session's first prompt. Afterwards the button is ✅. |
+| 🚀 (green) | A new thread, opened with these words as the new session's first prompt, and the files linked to the text (§21.69). Afterwards the button is ✅. |
 | ❌ | Asks first: "❌ Yes, delete it" (red) · "◀ Keep". The voice note, or the typed message, stays. |
 | ↩ Undo / ↪ Redo | A row of its own above the others, only after a change. |
+| 📎 … | A row right under the words while files are linked to the text (§21.69): a tap lists them, a ✖ each. |
 
 - **The two looks:** up to 256 characters the message is the whole text in ONE `code` entity, which Telegram's apps copy at one tap on
   it (`URLSpanMono.copyToClipboard`, `MonospaceClickHandler::onClick`). Past that it is its start, a line `...`, and its last sentence, or
@@ -10211,7 +10215,7 @@ was one too: §21.66.9): the text and the instruction go to a hidden `claude -p`
   other, Hebrew instructions worked on English text, and the two that made no sense were refused with a reason.
 
 **🚀** `createForumTopic` with the name Telegram itself gives a thread opened from "All" (`NewThreadNameForMessage`) → the words posted in it
-under "👤 You · HH:MM · from voice2text" → that post held for the new session exactly like a message the owner writes there
+under "👤 You · HH:MM · from voice2text" (the linked files named) → that post held for the new session exactly like a message the owner writes there
 (`_holdForNewThread`): the folder picker comes under it. Then ✅ and a toast. Nothing else is said in voice2text. While Telegram refuses
 topics for the chat (§21.51) no thread is asked for.
 
@@ -10333,7 +10337,8 @@ topic. The rest, read in Telegram for Android's source (2026-12-24):
 - **A reply to something of the bot's that is no text** (the help, a text past the 40 it remembers) is a text of its own too, and a message
   says why. A reply to a message of the owner's that has no text needs no remark.
 - **What is no plain words keeps its meaning:** an edit that ✏️ began, `/words`, `/icons`, `/newsession`, every other command, `/search`,
-  `/search_tab`. A file, a photo or a video is refused as before (§21.68).
+  `/search_tab`. A file, a photo or a video sent as a reply is linked to the text, and a captioned one that replies to nothing is a text of
+  its own with the file (§21.69).
 - **Words written in the chat's "All" view** still begin a new session (§21.48); a REPLY written there lands in the topic, as measured
   (§21.66.8), and is added.
 - **A typed message that is edited in Telegram afterwards** changes nothing: its text has ✏️ for that.
@@ -10603,7 +10608,8 @@ columns wide.
    line goes, and the message is the prompt.
 
 **A voice note sent after a file** gets no slot in the queue (§21.65) while the file comes in or waits: with one it would be ahead of the
-file, and a message typed after it could take the file instead (`VoiceSlotVerdict::FileWaits`).
+file, and a message typed after it could take the file instead (`VoiceSlotVerdict::FileWaits`). A file that REPLIES to a waiting message is
+linked to it instead of taking this way (§21.69).
 
 **Edits.** A caption changed while the file comes in, or while its prompt waits in the queue, replaces the words and keeps the file. A
 caption added to a file that waits is its prompt. Another file put into the message is refused.
@@ -10623,7 +10629,7 @@ card, the "👤 You" line, a merge's preview.
 | what | the answer |
 |---|---|
 | a file over 20 MB (the Bot API's limit for bots) | "it is 48 MB, and Telegram lets a bot download 20 MB at most", when it arrives |
-| a file in the 🔎 Search or the 🎤 voice2text topic, in a closed session's topic, in a topic being made again | why, and where to send it |
+| a file in the 🔎 Search topic, in a closed session's topic, in a topic being made again (the 🎤 voice2text topic takes files: §21.69) | why, and where to send it |
 | a download that failed three times, or a file Telegram does not give | "📎 Not taken — invoice.pdf: …" |
 | some files of an album | "📎 Not taken — …", then what is in: "Your prompt waits: send it without the rest?" with ▶ Send without the rest and 🗑 Drop them |
 
@@ -10675,7 +10681,8 @@ hooks.log:
 - A caption in Hebrew or Arabic is not delivered: no right-to-left prompt is (PQR-K9). It is not the file's doing.
 - A caption of three or more lines, or a prompt over 800 characters, is collapsed by Claude Code, which hands it back in
   `<pasted_content>` tags since 2.1.354. The delivery checks take them off (DELIVERY.md §21; a build without that fix reports such a prompt
-  as not delivered although it arrived). A slash command that long is not run by Claude Code any more.
+  as not delivered although it arrived). A slash command that long is not run by Claude Code any more. The files named in such a paste
+  still attach (§21.69.4).
 - Deleting ONE picture of an album in Telegram changes nothing; deleting the message with the caption takes the prompt out, as for any
   message (§21.57.6).
 - A `/steer` album that waits for an OK goes into the queue when it is given, not into the running turn.
@@ -10693,6 +10700,94 @@ hooks.log:
 6. A photo with a caption in "All" (Android): a new thread opens with the folder picker, and the new session's first prompt has the photo.
 7. Restart Windows with a file's prompt still waiting: the copy is gone from `%TEMP%\agentmaster`, and comes back when the prompt goes
    (hooks.log names it).
+
+### 21.69 📎 A file sent as a reply is linked to that message and goes with its prompt (2026-12-26; NOT BUILT — the next build must purge: `SessionModels.h`'s `RemotePromptPart` and `Messaging.h`'s `MessagingService` changed their members)
+
+> The owner's request (2026-12-26): "If i send a picture, file or video, relying to a message, they are 'linked' to that message and
+> will be attached to the prompt I sent" ("relying" = replying).
+
+Before, a file sent as a reply was a file like any other (§21.68): it waited for words of its own, or went as a prompt of its own, and the
+reply was ignored. The 🎤 voice2text topic refused files altogether.
+
+#### 21.69.1 One rule, wherever the message is
+
+| the message a file replies to | what happens |
+|---|---|
+| **waits in a session's queue** (a typed message, a captioned file, a voice note still being transcribed) | the file becomes a PART of that prompt at once; its message wears 🤝; the ticket names it ("📎 shot.png"); it is downloaded meanwhile |
+| **is a text of the 🎤 voice2text topic** (its own message, or the voice note / message it came from) | the file is linked to the text: a 📎 row under the words; 🚀 sends the words with the files |
+| **is held by a new thread** for its session | it is handed over right behind it, so it is linked before that prompt can be sent |
+| **is still in the topic's lane** (a file being downloaded, a note being transcribed, a message behind them) | it waits behind it and is linked in its turn |
+| **was sent to Claude already** | it waits like a file without words (§21.68.3), and the line says why; ▶ Send it alone |
+| anything else | as before (§21.68) |
+
+A file is what §21.68 takes: a document, a photo, a video, or an audio file WITH a caption. A voice note, a round video note and an audio
+file without one stay recordings to transcribe.
+
+#### 21.69.2 The decisions (made without asking, each a rule in one place)
+
+- **One prompt, one last line.** The words come first, a linked file's caption on a line of its own under them, then EVERY mention of every
+  file on ONE last line (`MergedRemoteText`, `LinkDropToPrompt`): a line per file would collapse the paste (§21.68.2).
+- **An album is ONE link.** Its first item carries the reply (Telegram need not repeat it on the others, so later items follow it:
+  `_dropLinkedAlbums`), and ❌ on any of its pictures takes all of them, as deleting the album does.
+- **A caption that is a command** (`/steer`, a skill, anything that starts with "/") is a prompt of its own, whatever it replies to: in the
+  middle of another prompt it would be plain words. Nothing is linked to a waiting `/add-dir`, whose argument is a folder.
+- **❌ and ➕ (§21.57.7):** ❌ replying to a linked file takes out only that file; ➕ queues the message it is linked to again, with its files.
+  ❌ on the message itself takes out the whole prompt, files and all.
+- **Deleting a message in Telegram (§21.57.6):** a linked file goes with a deleted file message alone. When the deleted message was the one
+  with the WORDS and nothing else has words, the files never go alone: they wait in the topic for new words (👀 again).
+- **A voice note's slot (§21.65)** takes files before its words are in; the transcript fills the slot with them behind it.
+- **A reply written in the chat's "All" view** to words that opened a new thread belongs to that thread (`_movedReplyThreadLocked`): those
+  words lie in "All", and without this the file would open a second session.
+- **In voice2text** the record holds the files' Telegram ids, never a copy: nothing is downloaded before 🚀, and Telegram keeps the files.
+  Captions there are words, added like a typed reply's (§21.66.9) with its ↩ Undo. A captioned file that replies to nothing becomes a text of
+  its own with the file; a file alone with nothing to link to gets a hint; words typed as a reply to such a file make a text that has it.
+  A text takes 30 files; a merge takes them along. 📎 opens the list with a ✖ each. ❌ on a text leaves the files' messages in the chat; the 🤝
+  comes off only when the text was never sent.
+- **A file linked after 🚀** still gets to the prompt while that waits (in its thread's wizard or bind, or in the new session's queue); the
+  text stays ✅. When the prompt has gone, the text turns back to 🚀 and a line says to tap it again.
+
+#### 21.69.3 The code
+
+- Pure: `MessagingDrop.h` (`QuotedMessageOf`, `DropMessageFor`, `HeldHandOverOrder`, `AddToDropText` / `DropWordsOf` / `DropPathsIn` /
+  `IsDropFilesOnly`, `DropUnusableWhy`), `MessagingQueueTickets.h` (`LinkDropToPrompt`, `UnlinkDropFromPrompt`, `LeaveOutMessages`,
+  `RemotePartWithFiles`, `WaitingMarkOf`, `LinkedFilesText`, `QueueReplyTarget`), `MessagingVoiceText.h` (`LinkVoiceTextFiles`,
+  `UnlinkVoiceTextFile`, `VoiceTextFilesHtml`, the 📎 row). `RemotePromptPart::linked` is saved as `"linked"`.
+- Service: `_dropLink` (`Messaging.Drop.cpp`), `_dropFetchAhead`, `_dropWaitAgain`; `_takeVoiceTextFiles`, `_voiceTextFilesDone`,
+  `_linkToSentPrompt` (`Messaging.VoiceText.cpp`); the hand-over order in `_adoptBoundThreads`.
+- Logs: `[msg] <id8> file message N replies to a waiting message (…): linked to prompt <id8>`, `[nav] remote telegram file … -> linked | waits
+  again`, `[msg] voice2text: N file(s) of message M linked to the text of note K`.
+
+#### 21.69.4 Measured: a collapsed paste still attaches
+
+A prompt over 800 characters is collapsed by Claude Code and wrapped in `<pasted_content>` (§21.68.9, DELIVERY.md §21). Pasted once, the way
+Agentmaster pastes, into Claude Code 2.1.355 with a fake Messages API: a picture and a text file named by `@"…"` mentions on the last line
+reach the model as a picture and as the file's text, in a short paste and in a collapsed one of 1,400 characters alike. A long voice note
+with files is such a prompt.
+
+#### 21.69.5 Tests
+
+`TestMessagingDrop` 6b and `TestMessagingDropService` 16–19, `TestMessagingQueue` 2b (and the saved form, and a slot's fill),
+`TestVoiceTextTopic` (linking, unlinking, merging, the saved state, the look), `TestVoiceTextService` 16. ⚠ Written, not compiled and not
+run.
+
+#### 21.69.6 Limits and open
+
+- A voice note's slot is never saved (§21.65), and neither is a file linked to it: an app that ends while the note is transcribed loses both,
+  and the file's 🤝 stays. Send it again.
+- A file that replies to a message of a turn already running is not added to that turn.
+- A voice2text text past the 40 the bot remembers takes its links with it; the files' messages stay.
+- Deleting ONE picture of an album in Telegram changes nothing (§21.68.9): delete the message that carries the words, or ❌ it.
+
+**Check after the build** (on the phone, the dev bot):
+1. Send "look at this", then a photo as a reply before it goes: 🤝, the ticket names it, the tab gets the words with `@"…"`, Claude sees the
+   picture.
+2. The same as a reply to a voice note that is still being transcribed.
+3. Three photos as one album, sent as a reply: one link, one line of mentions.
+4. A file as a reply to a message that was sent already: the line says why it waits; ▶ Send it alone.
+5. ❌ as a reply to a linked photo: only the photo leaves.
+6. voice2text: a photo as a reply to a text: a 📎 row; 📎 then ✖; a photo again, 🚀: the thread's message names it and the session's first
+   prompt has it.
+7. After 🚀 and before choosing the folder, a second file as a reply to the text: it goes too.
 
 ## 22. Folder groups — the topics grouped by working folder (2026-10-17; discovery, DESIGN ONLY, nothing built)
 

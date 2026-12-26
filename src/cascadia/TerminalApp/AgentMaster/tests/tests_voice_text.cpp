@@ -251,7 +251,7 @@ void TestVoiceTextTopic()
             good = good && StartsWith(data, Msg::kVoiceTextCallbackPrefix) && data.size() > Msg::kVoiceTextCallbackPrefix.size() && data.size() <= 64 && seen.insert(data).second &&
                    Msg::ParseVoiceTextTap(data) == tap && Msg::VoiceTextTapData(tap) == data;
         }
-        CHECK(good && seen.size() == 12, "every button has data of its own behind the topic's prefix, within Telegram's 64 bytes, and reads back as itself");
+        CHECK(good && seen.size() == 13, "every button has data of its own behind the topic's prefix, within Telegram's 64 bytes, and reads back as itself");
         CHECK(Msg::ParseVoiceTextTap(L"v2t:") == VoiceTextTap::None && Msg::ParseVoiceTextTap(L"v2t:later") == VoiceTextTap::None && Msg::ParseVoiceTextTap(L"") == VoiceTextTap::None &&
                   Msg::VoiceTextTapData(VoiceTextTap::None).empty(),
               "data this build does not know is no tap");
@@ -356,6 +356,66 @@ void TestVoiceTextTopic()
         w.text = std::wstring(Msg::kVoiceTextMergedMaxChars - 2, L'x');
         CHECK(Msg::AppendVoiceTextWords(w, L"yz") == VoiceTextChangeResult::TooLong && Msg::AppendVoiceTextWords(w, L"y") == VoiceTextChangeResult::Changed && w.text.size() == Msg::kVoiceTextMergedMaxChars,
               "the limit is the merge's, to the character");
+    }
+    {
+        // Files linked to a text (21.69).
+        const Msg::DropFile pdf{ 40, L"fa", L"ua", L"a.pdf", L"C:\\Temp\\agentmaster\\3f2a\\40-a.pdf", true };
+        const Msg::DropFile photo{ 41, L"fb", L"ub", L"", L"C:\\Temp\\agentmaster\\3f2a\\41.jpg", false };
+        VoiceTextWords w;
+        w.text = L"the invoice";
+        w.sentMs = 5;
+        w.sentThreadId = 9;
+        w.sentMessageId = 10;
+        CHECK(Msg::LinkVoiceTextFiles(w, { pdf, photo }, L"") == VoiceTextChangeResult::Changed && w.files.size() == 2 && w.text == L"the invoice" && w.sentMs == 0 && w.sentThreadId == 0 && w.sentMessageId == 0 && w.other.empty(),
+              "linking changes no word, and the text was never sent with these files");
+        CHECK(Msg::LinkVoiceTextFiles(w, {}, L"and this") == VoiceTextChangeResult::Changed && w.text == L"the invoice\nand this" && w.other == L"the invoice", "a caption alone is added like any typed reply's words");
+        w.sentMs = 7;
+        CHECK(Msg::LinkVoiceTextFiles(w, {}, L"") == VoiceTextChangeResult::Changed && w.sentMs == 7, "with no file and no word, the text is what was sent still");
+        CHECK(Msg::LinkVoiceTextFiles(w, std::vector<Msg::DropFile>(Msg::kVoiceTextFilesMax, pdf), L"more") == VoiceTextChangeResult::TooManyFiles && w.files.size() == 2 && w.text == L"the invoice\nand this",
+              "more files than a text takes: nothing changes, not even the words");
+        CHECK(Msg::LinkVoiceTextFiles(w, { pdf }, std::wstring(Msg::kVoiceTextMergedMaxChars, L'x')) == VoiceTextChangeResult::TooLong && w.files.size() == 2, "nor when the caption is too long to add");
+        CHECK(Msg::LinkVoiceTextFiles(w, { pdf }, L"edited", VoiceTextBase(L"the invoice")) == VoiceTextChangeResult::MovedOn && w.files.size() == 2, "nor when an edit's words are no longer there");
+
+        auto off = Msg::UnlinkVoiceTextFile(w, 40);
+        CHECK(off && off->name == L"a.pdf" && w.files.size() == 1 && w.files[0].eyes && !off->eyes, "a cross takes one file; the next of its album takes over the mark");
+        CHECK(!Msg::UnlinkVoiceTextFile(w, 40) && !Msg::UnlinkVoiceTextFile(w, 0), "a file that is not there");
+        off = Msg::UnlinkVoiceTextFile(w, 41);
+        CHECK(off && off->eyes && w.files.empty(), "the last one's mark comes off");
+
+        std::vector<VoiceTextEntry> two{ Entry(10, L"alpha"), Entry(20, L"beta") };
+        Msg::LinkVoiceTextFiles(two[1].words, { pdf }, L"");
+        CHECK(Msg::FindVoiceTextEntryByNote(two, 40) == 1 && Msg::FindVoiceTextEntryByNote(two, 41) == std::wstring::npos, "a reply to a linked file is about its text");
+        const auto plan = Msg::PlanVoiceTextMerge(two, 20);
+        CHECK(plan.verdict == Msg::VoiceTextNeighborVerdict::Go, "the two merge");
+        Msg::MergeVoiceTextWords(two[0], two[1], plan.merged);
+        CHECK(two[0].words.files.size() == 1 && two[0].words.files[0].messageId == 40, "a merge takes the files along");
+        std::vector<VoiceTextEntry> full{ Entry(10, L"alpha"), Entry(20, L"beta") };
+        full[0].words.files.assign(Msg::kVoiceTextFilesMax, pdf);
+        full[1].words.files.push_back(photo);
+        CHECK(Msg::PlanVoiceTextMerge(full, 20).verdict == Msg::VoiceTextNeighborVerdict::TooManyFiles && !Msg::VoiceTextMergeToast(Msg::VoiceTextNeighborVerdict::TooManyFiles).empty(), "and is refused when they are too many");
+
+        two[0].words.sentMs = 5;
+        two[0].words.sentThreadId = 9;
+        two[0].words.sentMessageId = 10;
+        const json::Value saved = Msg::VoiceTextEntriesToJson({ two[0] });
+        const auto read = Msg::VoiceTextEntriesFromJson(&saved);
+        CHECK(read.size() == 1 && read[0].words.files.size() == 1 && read[0].words.files[0].path == pdf.path && read[0].words.files[0].eyes && read[0].words.sentThreadId == 9 && read[0].words.sentMessageId == 10,
+              "the files and the sent prompt's address come back from the saved state");
+
+        CHECK(Msg::VoiceTextUnlinkData(40) == L"v2t:unlink:40" && Msg::ParseVoiceTextUnlink(L"v2t:unlink:40") == 40 && Msg::ParseVoiceTextUnlink(L"v2t:unlink:x") == 0 &&
+                  Msg::ParseVoiceTextUnlink(L"v2t:up") == 0 && Msg::ParseVoiceTextTap(L"v2t:files") == Msg::VoiceTextTap::Files && Msg::ParseVoiceTextTap(L"v2t:unlink:40") == Msg::VoiceTextTap::None,
+              "a cross names its file by message, and no tap of the other buttons reads as one");
+
+        std::vector<VoiceTextEntry> shown{ Entry(10, L"alpha") };
+        shown[0].words.files = { pdf, photo };
+        const auto view = ViewOf(shown, 0);
+        CHECK(view.html == L"<code>alpha</code>" && !view.rows.empty() && view.rows[0].size() == 1 && view.rows[0][0].label == L"\U0001F4CE 2 files" && view.rows[0][0].data == L"v2t:files",
+              "the words hold nothing but words; a row under them says what goes with them");
+        shown[0].ask = Msg::VoiceTextAsk::Files;
+        shown[0].askUntilMs = 5000;
+        const auto list = ViewOf(shown, 0);
+        CHECK(list.rows.size() == 3 && list.rows[0][0].label == L"\x2716 1. a.pdf" && list.rows[0][0].data == L"v2t:unlink:40" && list.rows[1][0].label == L"\x2716 2. photo" && list.rows[2][0].data == L"v2t:keep",
+              "the list: a cross a file, and back");
     }
 
     // ---- 4. the records ----
@@ -1584,6 +1644,47 @@ namespace
             auto voice = json::Value::MkObj();
             voice.Set(L"file_id", json::Value::MkStr(L"file"));
             msg.Set(L"voice", std::move(voice));
+            Peer::Receive(*bot, msg);
+            return msg.I64At(L"message_id", 0);
+        }
+
+        /// <summary>Sends a file (a document) in the topic; the poll thread's whole way (_handleMessage).</summary>
+        /// <param name="name">Its name; its file id is "f-" + name.</param>
+        /// <param name="quotes">The message it replies to (0 = none).</param>
+        /// <param name="caption">Its caption ("" = none).</param>
+        /// <param name="album">Its media_group_id ("" = none).</param>
+        /// <param name="size">Its size.</param>
+        /// <returns>The message, as a later reply quotes it. Nothing has been called yet.</returns>
+        json::Value SendFile(const std::wstring& name, int64_t quotes = 0, const std::wstring& caption = {}, const std::wstring& album = {}, int64_t size = 5000)
+        {
+            json::Value msg = OwnersMessage(quotes);
+            auto doc = json::Value::MkObj();
+            doc.Set(L"file_id", json::Value::MkStr(L"f-" + name));
+            doc.Set(L"file_unique_id", json::Value::MkStr(L"u-" + name));
+            doc.Set(L"file_name", json::Value::MkStr(name));
+            doc.Set(L"file_size", json::Value::MkNum(static_cast<double>(size)));
+            msg.Set(L"document", std::move(doc));
+            if (!caption.empty())
+            {
+                msg.Set(L"caption", json::Value::MkStr(caption));
+            }
+            if (!album.empty())
+            {
+                msg.Set(L"media_group_id", json::Value::MkStr(album));
+            }
+            Peer::Receive(*bot, msg);
+            return msg;
+        }
+
+        /// <summary>Types a reply that quotes a message WHOLE, as Telegram quotes one of the owner's (its file included).</summary>
+        /// <param name="text">The words.</param>
+        /// <param name="quoted">The message replied to.</param>
+        /// <returns>The message's id. Nothing has been called yet.</returns>
+        int64_t TypeAt(const std::wstring& text, const json::Value& quoted)
+        {
+            json::Value msg = FromOwner(kTextThread);
+            msg.Set(L"reply_to_message", quoted);
+            msg.Set(L"text", json::Value::MkStr(text));
             Peer::Receive(*bot, msg);
             return msg.I64At(L"message_id", 0);
         }
@@ -3152,6 +3253,114 @@ void TestVoiceTextService()
         b.Settle();
         CHECK(b.Topic() == L"two\none\nfirst\nsecond\nthird\nfourth" && b.Wrong().empty(), "in the middle of a merge they go to the end of the merged text, whichever of the two texts they replied to");
     }
+
+    // ---- 16. a picture, a file or a video sent as a reply is linked to the text (21.69) ----
+    const std::wstring clip = L"\U0001F4CE";
+    const std::wstring takeOff = L"\x2716";
+    const std::wstring linked{ Msg::kDropLinkedReaction };
+    {
+        VoiceTextBot b;
+        const auto ids = Fill(b, sayAll({ L"the invoice", L"two" }));
+        const json::Value file = b.SendFile(L"a.pdf", ids[0]);
+        const int64_t fileId = file.I64At(L"message_id", 0);
+        b.Settle();
+        CHECK(b.Topic() == L"the invoice / two" && b.Under(ids[0]).rfind(clip + L" a.pdf | ", 0) == 0 && b.tg->reactions[fileId] == linked && b.tg->owners.count(fileId) == 1 && b.Wrong().empty(),
+              "the text holds the owner's words alone; a row under them names the file, which says it is linked and stays");
+        CHECK(b.Press(ids[0], clip) == Msg::kVoiceTextFilesToast && b.Under(ids[0]) == takeOff + L" 1. a.pdf | \x25C0 Back", "the row lists the files, each with a cross");
+        CHECK(b.Press(ids[0], L"\x25C0").empty() && b.Under(ids[0]).rfind(clip, 0) == 0, "and back");
+        b.Press(ids[0], clip);
+        CHECK(b.Press(ids[0], takeOff) == Msg::VoiceTextUnlinkedToast(L"a.pdf") && b.Under(ids[0]).find(clip) == std::wstring::npos && b.tg->reactions[fileId].empty() && b.tg->owners.count(fileId) == 1 && b.Wrong().empty(),
+              "the cross takes the file off the text; its message stays, without the mark");
+
+        // Replying with it again links it again, and a deleted text leaves its files alone.
+        const json::Value again = b.SendFile(L"b.pdf", ids[1]);
+        b.Settle();
+        b.Press(ids[1], cross);
+        b.Press(ids[1], cross);
+        b.Settle();
+        CHECK(b.Topic() == L"the invoice" && b.tg->reactions[again.I64At(L"message_id", 0)].empty() && b.tg->owners.count(again.I64At(L"message_id", 0)) == 1, "deleted: the file's mark goes, its message stays");
+    }
+    {
+        // An album is gathered and linked together; a caption goes to the end of the text.
+        VoiceTextBot b;
+        const auto ids = Fill(b, sayAll({ L"compare these" }));
+        const json::Value one = b.SendFile(L"1.pdf", ids[0], L"", L"al");
+        b.SendFile(L"2.pdf", 0, L"the second one is newer", L"al");
+        b.SendFile(L"3.pdf", 0, L"", L"al");
+        Peer::CloseGathered(*b.bot);
+        Peer::DropTick(*b.bot);
+        b.Settle();
+        CHECK(b.Topic() == L"compare these\nthe second one is newer" && b.Under(ids[0]).find(clip + L" 3 files | ") != std::wstring::npos && b.tg->reactions[one.I64At(L"message_id", 0)] == linked && b.Wrong().empty(),
+              "an album is one link with one mark, and its caption is words like any typed reply's");
+        CHECK(b.Press(ids[0], L"\x21A9") == L"\x21A9 The old words are back." && b.Topic() == L"compare these" && b.Under(ids[0]).find(clip + L" 3 files | ") != std::wstring::npos, "an undo takes the words out again; the files stay");
+    }
+    {
+        // A file with no text to link to: it waits for words, and words that reply to it make a text with it.
+        VoiceTextBot b;
+        const json::Value file = b.SendFile(L"pic.pdf");
+        b.Settle();
+        CHECK(b.Texts().empty() && b.LastSaid() == Msg::VoiceTextFilesHtml(Msg::VoiceTextFilesAnswer::NoText, true, false) && b.tg->owners.count(file.I64At(L"message_id", 0)) == 1, "a file alone, replying to nothing, is told how to be linked");
+        b.TypeAt(L"about this picture", file);
+        b.Settle();
+        CHECK(b.Texts().size() == 1 && b.Topic() == L"about this picture" && b.Under(b.Texts()[0]).rfind(clip + L" pic.pdf | ", 0) == 0 && b.tg->reactions[file.I64At(L"message_id", 0)] == linked && b.Wrong().empty(),
+              "words that reply to it become a text that has the file");
+        // A caption alone makes one too.
+        const json::Value captioned = b.SendFile(L"c.pdf", 0, L"look at this");
+        b.Settle();
+        CHECK(b.Texts().size() == 2 && b.Topic() == L"about this picture / look at this" && b.Under(b.Texts()[1]).rfind(clip + L" c.pdf | ", 0) == 0 &&
+                  b.tg->chat[b.Texts()[1]].quotes == captioned.I64At(L"message_id", 0) && b.Wrong().empty(),
+              "a caption with no text to link to is a text of its own, answering its file");
+    }
+    {
+        // Too large for a bot.
+        VoiceTextBot b;
+        const auto ids = Fill(b, sayAll({ L"one" }));
+        b.SendFile(L"big.zip", ids[0], L"", L"", static_cast<int64_t>(Msg::kDropMaxBytes) + 5);
+        b.Settle();
+        CHECK(b.LastSaid() == Msg::DropNotLinkedHtml({ L"big.zip: " + Msg::DropTooLargeWhy(static_cast<int64_t>(Msg::kDropMaxBytes) + 5) }) && b.Under(ids[0]).find(clip) == std::wstring::npos && b.Wrong().empty(),
+              "a file a bot cannot download is refused when it arrives, and links nothing");
+    }
+    {
+        // A file that replies to a voice note that is still being transcribed waits for its words.
+        VoiceTextBot b;
+        Peer::VoiceEngineThatNeverRuns(*b.bot);
+        const int64_t recording = b.Record();
+        const json::Value file = b.SendFile(L"v.pdf", recording);
+        b.Settle();
+        CHECK(b.Texts().empty() && b.LastSaid().empty(), "it waits, and nothing is said yet");
+        b.Hear(L"two");
+        b.Settle();
+        CHECK(b.Topic() == L"two" && b.Under(b.Texts()[0]).rfind(clip + L" v.pdf | ", 0) == 0 && b.tg->reactions[file.I64At(L"message_id", 0)] == linked && b.Wrong().empty(), "then it is linked to them");
+    }
+    {
+        // The rocket takes the files along, and one linked afterwards still gets to the prompt while it waits.
+        VoiceTextBot b;
+        const auto ids = Fill(b, sayAll({ L"fix the login" }));
+        b.SendFile(L"log.pdf", ids[0]);
+        b.Settle();
+        CHECK(StartsWith(b.Press(ids[0], rocket), L"\U0001F680 Sent."), "sent");
+        const int64_t thread = b.tg->threads.empty() ? 0 : b.tg->threads.begin()->first;
+        const auto held = [&b, thread](size_t count) {
+            return [&b, thread, count] {
+                const auto h = Peer::HeldIn(*b.bot, thread);
+                return h && h->size() == count;
+            };
+        };
+        CHECK(b.WaitFor(held(1)), "the thread holds the prompt");
+        auto h = Peer::HeldIn(*b.bot, thread);
+        const std::wstring prompt = h && !h->empty() ? (*h)[0].StrAt(L"text") : std::wstring{};
+        const int64_t post = h && !h->empty() ? (*h)[0].I64At(L"message_id", 0) : 0;
+        CHECK(prompt.rfind(L"fix the login\n@\"", 0) == 0 && Msg::FindDropMentions(prompt).size() == 1, "the prompt is the words, with the file's mention on a line of its own");
+        CHECK(Shown(b.tg->chat[post].html).find(L"fix the login\n\U0001F4CE log.pdf") != std::wstring::npos, "and the thread shows the file by its name, never the temporary path");
+        const json::Value late = b.SendFile(L"more.pdf", ids[0]);
+        b.Settle();
+        CHECK(b.WaitFor(held(2)) && b.Under(ids[0]).find(L"\x2705") != std::wstring::npos && b.Wrong().empty(), "a file linked afterwards goes to the thread too, and the text stays sent");
+        h = Peer::HeldIn(*b.bot, thread);
+        const json::Value* quoted = h && h->size() == 2 ? Msg::QuotedMessageOf((*h)[1], thread) : nullptr;
+        CHECK(quoted && quoted->I64At(L"message_id", 0) == post && (*h)[1].I64At(L"message_id", 0) == late.I64At(L"message_id", 0), "as the owner's own message, replying to the prompt");
+        b.Settle();
+        CHECK(Shown(b.tg->chat[post].html).find(L"\U0001F4CE more.pdf") != std::wstring::npos, "which the thread's message names now");
+    }
 }
 
 void TestVoiceTextCrash()
@@ -3704,7 +3913,8 @@ void TestVoiceTextChat()
     bool every = true;
     for (const auto& [tap, data] : Msg::kVoiceTextTapData)
     {
-        every = every && (pressed[std::wstring{ data }] > 0 || tap == Msg::VoiceTextTap::BoxOff || tap == Msg::VoiceTextTap::SendAgain);
+        // (Files: these random deeds send no file, so no 📎 ever stands under a text; test 16 presses it.)
+        every = every && (pressed[std::wstring{ data }] > 0 || tap == Msg::VoiceTextTap::BoxOff || tap == Msg::VoiceTextTap::SendAgain || tap == Msg::VoiceTextTap::Files);
     }
     CHECK(wrong.empty(), "whatever is pressed, in whatever order, the topic shows each text once, whole, in its place, and every button acts on the words above it");
     CHECK(every && deeds > 5000 && strict > 3000, "every button was pressed on the way, and in most topics every message had to answer its own voice note");

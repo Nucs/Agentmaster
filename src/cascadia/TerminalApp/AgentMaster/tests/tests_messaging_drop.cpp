@@ -164,15 +164,15 @@ void TestMessagingDrop()
         CHECK(DecideDropRoute(true, true, 10, 61, 62, false) == DropRoute::HoldInBind, "route: a topic whose new-thread bind still hands over holds it");
         CHECK(DecideDropRoute(false, false, 0, 61, 62, false) == DropRoute::OpenThread, "route: the main view opens a new session's thread with it");
         CHECK(DecideDropRoute(false, false, 61, 61, 62, false) == DropRoute::RefuseSearch, "route: the Search topic reads words only");
-        CHECK(DecideDropRoute(false, false, 62, 61, 62, false) == DropRoute::RefuseVoiceText, "route: the voice2text topic takes words only, spoken or typed");
+        CHECK(DecideDropRoute(false, false, 62, 61, 62, false) == DropRoute::LinkToText, "route: the voice2text topic links it to a text");
         CHECK(DecideDropRoute(false, false, 63, 61, 62, true) == DropRoute::RefuseOrphan, "route: a recreated topic's old thread goes away in a moment");
         CHECK(DecideDropRoute(false, false, 63, 61, 62, false) == DropRoute::HoldForNewThread, "route: a thread no session owns yet holds it for its session");
-        for (const auto route : { DropRoute::RefuseSearch, DropRoute::RefuseVoiceText, DropRoute::RefuseOrphan })
+        for (const auto route : { DropRoute::RefuseSearch, DropRoute::RefuseOrphan })
         {
             const std::wstring why = DropRouteRefusalText(route);
             CHECK(!why.empty() && why.find_first_of(L"<>&") == std::wstring::npos, "route: a refusal says why, without markup");
         }
-        for (const auto route : { DropRoute::Take, DropRoute::HoldInBind, DropRoute::HoldForNewThread, DropRoute::OpenThread })
+        for (const auto route : { DropRoute::Take, DropRoute::HoldInBind, DropRoute::HoldForNewThread, DropRoute::OpenThread, DropRoute::LinkToText })
         {
             CHECK(DropRouteRefusalText(route).empty(), "route: a route that takes the file has no refusal");
         }
@@ -283,6 +283,77 @@ void TestMessagingDrop()
         {
             CHECK(data.size() <= 64 && data.rfind(kQueueCallbackPrefix, 0) != 0, "notice: the button data fits Telegram's 64 bytes and is no queue button's");
         }
+    }
+
+    // ---- 6b. a file sent as a reply (21.69): what a reply is, what a prompt takes, the order a new thread hands over ----
+    {
+        auto doc = With(L"document", Media(L"d1", L"a.pdf", L"application/pdf", 5));
+        auto typed = json::Value::MkObj();
+        typed.Set(L"message_id", Num(5));
+        auto reply = doc;
+        reply.Set(L"reply_to_message", typed);
+        CHECK(QuotedMessageOf(reply, 62) && QuotedMessageOf(reply, 62)->I64At(L"message_id", 0) == 5, "reply: the quoted message");
+        CHECK(!QuotedMessageOf(doc, 62), "reply: none");
+        auto created = json::Value::MkObj();
+        created.Set(L"message_id", Num(62));
+        auto inTopic = doc;
+        inTopic.Set(L"reply_to_message", created);
+        CHECK(!QuotedMessageOf(inTopic, 62), "reply: a topic's every message replies to its creation message, which is no reply");
+
+        auto own = reply;
+        own.Set(L"message_id", Num(9));
+        own.Set(L"message_thread_id", Num(62));
+        own.Set(std::wstring{ kDropMessageKey }, json::Value::MkBool(true));
+        const json::Value moved = DropMessageFor(own, 400, 77);
+        CHECK(moved.I64At(L"message_thread_id", 0) == 400 && moved.I64At(L"message_id", 0) == 9 && moved.Find(L"document") && !moved.Find(kDropMessageKey), "moved: the same message and file, in the other thread, without the service's marks");
+        CHECK(QuotedMessageOf(moved, 400) && QuotedMessageOf(moved, 400)->I64At(L"message_id", 0) == 77, "moved: it replies to the message it goes with there");
+
+        const std::wstring one = AddDropMentions(L"words", { CopyPath(L"1-a.pdf") });
+        CHECK(DropWordsOf(one) == L"words" && DropPathsIn(one).size() == 1 && !IsDropFilesOnly(one) && IsDropFilesOnly(AddDropMentions(L"", { CopyPath(L"1-a.pdf") })) && !IsDropFilesOnly(L""),
+              "prompt: its words, its files, and whether it is files alone");
+        const std::wstring more = AddToDropText(one, L"and more", { CopyPath(L"2-b.pdf") });
+        CHECK(more == L"words\nand more\n@\"" + CopyPath(L"1-a.pdf") + L"\" @\"" + CopyPath(L"2-b.pdf") + L"\"" && Breaks(more) == 2, "prompt: more words on a line of their own, every file on ONE last line");
+        CHECK(AddToDropText(L"words", L"", {}) == L"words", "prompt: nothing to add changes nothing");
+
+        // The held messages of a new thread: a file that replies to one goes right behind it.
+        const auto held = [](int64_t id, int64_t repliesTo, bool file, const wchar_t* album = nullptr) {
+            json::Value m = file ? With(L"document", Media(L"f", L"f.pdf", L"", 5)) : json::Value::MkObj();
+            if (!file)
+            {
+                m.Set(L"text", json::Value::MkStr(L"words"));
+            }
+            m.Set(L"message_id", Num(id));
+            if (repliesTo > 0)
+            {
+                auto q = json::Value::MkObj();
+                q.Set(L"message_id", Num(repliesTo));
+                m.Set(L"reply_to_message", q);
+            }
+            if (album)
+            {
+                m.Set(L"media_group_id", json::Value::MkStr(album));
+            }
+            return m;
+        };
+        const std::vector<json::Value> mixed{ held(1, 0, false), held(2, 0, false), held(3, 1, true), held(4, 3, true), held(5, 2, true, L"g"), held(6, 0, true, L"g"), held(7, 99, true) };
+        std::vector<size_t> order;
+        std::vector<bool> linked;
+        for (const auto& t : HeldHandOverOrder(mixed, 62))
+        {
+            order.push_back(t.index);
+            linked.push_back(t.linked);
+        }
+        CHECK(order == (std::vector<size_t>{ 0, 2, 3, 1, 4, 5, 6 }), "held: a file behind the message it replies to (a reply to a linked file too), an album with its first reply, others as sent");
+        CHECK(linked == (std::vector<bool>{ false, true, true, false, true, true, false }), "held: and it knows which are linked");
+        CHECK(HeldHandOverOrder({}, 62).empty(), "held: nothing is nothing");
+
+        CHECK(DropNotLinkedHtml({ L"a&b.pdf: it is 48 MB" }) == L"\U0001F4CE Not linked \x2014 a&amp;b.pdf: it is 48 MB.", "not linked: escaped, one line each");
+        CHECK(MessageForDisplay(With(L"document", Media(L"d", L"a.pdf", L"", 5), L"see")) == L"see\n\U0001F4CE a.pdf" && MessageForDisplay(With(L"photo", json::Value::MkArr())).empty(), "display: words, then the file by name");
+
+        WaitingDrop w;
+        w.files.push_back(DropFile{ 1, L"f1", L"u1", L"a.pdf", CopyPath(L"1-a.pdf"), true });
+        w.late = true;
+        CHECK(DropNoticeHtml(w) == L"\U0001F4CE <b>a.pdf</b> is in. The message it replies to is with Claude already. Your next message here goes with it.", "notice: a file that replied to a message Claude has says why it waits");
     }
 
     // ---- 7. the records ----
@@ -441,6 +512,18 @@ namespace
         static json::Value File(const std::wstring& fileId, const std::wstring& caption, int64_t id, const std::wstring& album = L"", int64_t size = 5000)
         {
             return Sent(With(L"document", Media(fileId, fileId + L".pdf", L"application/pdf", size), caption), id, kThread, album);
+        }
+
+        /// <summary>The same message, sent as a REPLY to another one.</summary>
+        /// <param name="message">The message.</param>
+        /// <param name="to">The message it replies to.</param>
+        /// <returns>The message, quoting.</returns>
+        static json::Value Reply(json::Value message, int64_t to)
+        {
+            auto quoted = json::Value::MkObj();
+            quoted.Set(L"message_id", Num(to));
+            message.Set(L"reply_to_message", std::move(quoted));
+            return message;
         }
 
         /// <summary>The user sends a message.</summary>
@@ -784,7 +867,10 @@ void TestMessagingDropService()
         CHECK(DropBot::Find(calls, L"/note") && std::count_if(calls.begin(), calls.end(), [](const DropBot::Seen& s) { return s.quotes != 0; }) == 1 && Peer::State(*b.bot).pendingDrops.empty(), "a refused album is answered once");
         Peer::SetDedicatedTopics(*b.bot, 61, 62);
         refused(DropBot::Sent(With(L"document", Media(L"x", L"x.pdf", L"", 9), L"find this"), 76, 61), L"reads words only", "the Search topic");
-        refused(DropBot::Sent(With(L"document", Media(L"x", L"x.pdf", L"", 9), L"read this"), 77, 62), L"takes voice notes and typed words only", "the voice2text topic");
+        // §21.69: the voice2text topic takes a file: with no text to link it to, it says how to link it.
+        b.Say(DropBot::Sent(With(L"document", Media(L"x", L"x.pdf", L"", 9)), 77, 62));
+        const auto vt = DropBot::Find(b.Flush(), L"No text has this file yet");
+        CHECK(vt && vt->quotes == 77, "the voice2text topic");
         b.registry->Update(L"s-1", [](SessionInfo& s) { s.live = false; });
         refused(DropBot::File(L"x", L"Book this", 78), L"This session is closed", "a closed session's topic");
         CHECK(b.downloads.empty(), "nothing was downloaded for any of them");
@@ -964,5 +1050,79 @@ void TestMessagingDropService()
         CHECK(picker() && DropBot::ReactionOn(started, 151) == kEyes, "that thread holds the file and asks where the session starts");
         b.Say(DropBot::Sent(With(L"document", Media(L"m2", L"m2.pdf", L"", 9), L"for the new one"), 152, 401));
         CHECK(DropBot::ReactionOn(b.Flush(), 152) == kEyes && Peer::State(*b.bot).pendingDrops.empty() && b.Queue().empty(), "a thread no session owns holds it for its session, like its words");
+    }
+
+    // ---- 16. a file sent as a reply to a waiting message is LINKED to it (21.69) ----
+    {
+        DropBot b;
+        b.Say(DropBot::Typed(L"compare with this", 201));
+        b.Flush();
+        b.Say(DropBot::Reply(DropBot::File(L"shot", L"", 202), 201));
+        CHECK(b.Queue().size() == 1 && Peer::State(*b.bot).waitingDrops.empty(), "linked: no prompt of its own and nothing waits, before the download");
+        b.Download();
+        b.Expect({ b.Prompt(L"compare with this", { L"shot" }) }, "linked: the message's prompt has the file");
+        const auto linked = b.registry->Get(L"s-1")->queue[0];
+        CHECK(linked.remoteSource == L"telegram:201" && linked.remoteParts.size() == 2 && linked.remoteParts[1].messageId == 202 && linked.remoteParts[1].linked, "linked: it keeps its own message, the file is a part behind it");
+        CHECK(DropBot::ReactionOn(b.Flush(), 202) == std::wstring{ kDropLinkedReaction }, "linked: the file's message says so");
+
+        // A lone cross replying to the FILE takes only the file.
+        b.Say(DropBot::Reply(DropBot::Typed(L"\x274C", 203), 202));
+        b.Expect({ L"compare with this" }, "a cross on a linked file takes only that file");
+        CHECK(DropBot::ReactionOn(b.Flush(), 202).empty(), "and its mark comes off");
+    }
+
+    // ---- 17. a reply to a voice note that is still being transcribed, and an album ----
+    {
+        DropBot b;
+        Peer::VoiceEngineThatNeverRuns(*b.bot);
+        b.Say(DropBot::Sent(With(L"voice", Media(L"v1", L"", L"audio/ogg", 900)), 210));
+        b.Say(DropBot::Reply(DropBot::File(L"pic", L"", 211), 210));
+        b.Download();
+        CHECK(b.Queue().size() == 1, "slot: the file joins the note's slot");
+        Peer::Transcribe(*b.bot, L"what is this");
+        Peer::DropTick(*b.bot);
+        b.Expect({ b.Prompt(L"what is this", { L"pic" }) }, "slot: the transcript and the file are one prompt");
+
+        DropBot a;
+        a.Say(DropBot::Typed(L"look at these", 220));
+        a.Say(DropBot::Reply(DropBot::File(L"a1", L"", 221, L"al"), 220));
+        a.Say(DropBot::File(L"a2", L"", 222, L"al"));
+        a.Say(DropBot::File(L"a3", L"", 223, L"al"));
+        a.Download();
+        a.Expect({ a.Prompt(L"look at these", { L"a1", L"a2", L"a3" }) }, "album: items that repeat no reply follow the first, all on one line");
+        CHECK(a.registry->Get(L"s-1")->queue[0].remoteParts.size() == 2, "album: one part");
+    }
+
+    // ---- 18. a reply to a message Claude has already, and a command as the caption ----
+    {
+        DropBot b;
+        b.Say(DropBot::Typed(L"already sent", 230));
+        b.registry->Update(L"s-1", [](SessionInfo& s) { s.queue[0].status = PromptStatus::Sent; });
+        b.Say(DropBot::Reply(DropBot::File(L"late", L"", 231), 230));
+        b.Download();
+        const auto told = DropBot::Find(b.Flush(), L"is with Claude already");
+        CHECK(told && b.Queue().size() == 1 && Peer::State(*b.bot).waitingDrops.count(kThread) == 1, "late: it waits for the next message, and the notice says why");
+        b.Say(DropBot::Typed(L"now use it", 232));
+        b.Expect({ L"already sent", b.Prompt(L"now use it", { L"late" }) }, "late: the next message takes it");
+
+        DropBot c;
+        c.Say(DropBot::Typed(L"type", 240));
+        c.Say(DropBot::Reply(DropBot::File(L"cmd", L"/review this", 241), 240));
+        c.Download();
+        const auto queue = c.Queue();
+        CHECK(queue.size() == 2 && queue[0] == L"type" && queue[1].find(L"/review this") == 0, "command: a caption that is a command is a prompt of its own, whatever it replies to");
+    }
+
+    // ---- 19. a reply to a message that still waits in the topic's lane ----
+    {
+        DropBot b;
+        b.Say(DropBot::File(L"first", L"look", 261));
+        b.Say(DropBot::Typed(L"and this", 262)); // behind the download
+        b.Say(DropBot::Reply(DropBot::File(L"pic", L"", 263), 262));
+        CHECK(b.Queue().empty() && Peer::State(*b.bot).pendingDrops.size() == 2, "lane: it waits behind what it replies to");
+        b.Download(); // the first file; the lane then hands over the message and the file linked to it
+        b.Download(); // the linked file's own copy
+        b.Expect({ b.Prompt(L"look", { L"first" }), b.Prompt(L"and this", { L"pic" }) }, "lane: it is linked in its turn");
+        CHECK(Peer::State(*b.bot).waitingDrops.empty() && Peer::State(*b.bot).pendingDrops.empty(), "lane: nothing is left");
     }
 }

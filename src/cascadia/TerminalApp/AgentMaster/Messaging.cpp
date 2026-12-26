@@ -7595,7 +7595,7 @@ namespace Agentmaster::Msg
             // not be made (stopping, or a flood pause on reactions): a lost prompt costs more than a stray one. The same removal
             // is then QUEUED under the reaction's own outbox key, so a 👀 still waiting in the outbox (it is replaced) or in flight
             // (it is sent first) can never come back after it; a prompt's ✍ (_queueRemotePrompt) replaces the removal in turn.
-            const auto handOver = [&](const json::Value& msg) {
+            const auto stillThere = [&](const json::Value& msg) {
                 const int64_t msgId = msg.I64At(L"message_id", 0);
                 if (msgId > 0 && _awaitCallSlot(L"setMessageReaction"))
                 {
@@ -7608,11 +7608,14 @@ namespace Agentmaster::Msg
                     {
                         _log(L"[msg] new thread " + std::to_wstring(b.threadId) + L": held message " + std::to_wstring(msgId) + L" was deleted in Telegram before " +
                              ShortId(s.id) + L" took it; left out (" + r.description + L")");
-                        return;
+                        return false;
                     }
                     _handleTickFlood(L"setMessageReaction", r); // a 429 paces the next direct calls; the message goes either way
                 }
                 _react(msgId, L""); // the queued removal (above); a no-op without an id
+                return true;
+            };
+            const auto handOver = [&](const json::Value& msg) {
                 // §21.43: a held VOICE NOTE (writing one in "All" opens the thread with it) is transcribed now that the session —
                 // and so its folder's vocabulary — exists: it goes to the voice lane, and a held message behind it waits there,
                 // in order, still read as held (_voiceTake's heldByNewThread). Any other message goes to the topic as before.
@@ -7624,16 +7627,55 @@ namespace Agentmaster::Msg
             };
             for (;;)
             {
-                for (const auto& msg : held)
+                // §21.69: a file that replies to one of them goes right behind it, so that it is linked to its prompt before that is sent.
+                std::vector<HeldTurn> order;
+                try
                 {
-                    try
+                    order = HeldHandOverOrder(held, b.threadId);
+                }
+                catch (...)
+                {
+                    // Rule #18. Recovery: as they were sent. A linked file may then come too late for its prompt; it waits for the next one.
+                    LogSwallowedException(L"MessagingService::_adoptBoundThreads (the held messages' order)");
+                    order.clear();
+                }
+                const auto turn = [&order](size_t n) { return order.empty() ? HeldTurn{ n, false } : order[n]; };
+                for (size_t from = 0, to = 0; from < held.size(); from = to)
+                {
+                    // One message with the files linked to it: all of them are asked for first, then handed over without a pause. Each ask is
+                    // a paced call of a second or more, and the prompt may be sent seconds after it is queued.
+                    for (to = from; to < held.size() && (to == from || turn(to).linked); ++to)
                     {
-                        handOver(msg);
+                        json::Value& msg = held[turn(to).index];
+                        try
+                        {
+                            if (!stillThere(msg))
+                            {
+                                msg = json::Value{}; // deleted: skipped below
+                            }
+                        }
+                        catch (...)
+                        {
+                            // Rule #18. Recovery: it goes unasked, as when no answer comes.
+                            LogSwallowedException(L"MessagingService::_adoptBoundThreads (is a held message still there)");
+                        }
                     }
-                    catch (...)
+                    for (size_t n = from; n < to; ++n)
                     {
-                        // Rule #18. Recovery: the next held message still goes; this one stays in the chat for the user to send again.
-                        LogSwallowedException(L"MessagingService::_adoptBoundThreads (a held message)");
+                        const json::Value& msg = held[turn(n).index];
+                        if (msg.type != json::Value::Type::Obj)
+                        {
+                            continue;
+                        }
+                        try
+                        {
+                            handOver(msg);
+                        }
+                        catch (...)
+                        {
+                            // Rule #18. Recovery: the next held message still goes; this one stays in the chat for the user to send again.
+                            LogSwallowedException(L"MessagingService::_adoptBoundThreads (a held message)");
+                        }
                     }
                 }
                 held.clear();
@@ -12273,7 +12315,7 @@ namespace Agentmaster::Msg
             {
                 for (const int64_t id : messageIds)
                 {
-                    _react(id, L"\x270D");
+                    _react(id, WaitingMarkOf(q, id));
                 }
             }
             PromptStatus want = q.status;
@@ -12341,7 +12383,8 @@ namespace Agentmaster::Msg
             const wchar_t* emoji = want == PromptStatus::Failed ? L"\U0001F44E" : (want == PromptStatus::Sent ? L"\U0001F468‍\U0001F4BB" : L"✍");
             for (const int64_t id : messageIds)
             {
-                _react(id, emoji); // §21.57: every message a merged prompt is made of
+                // §21.57: every message a merged prompt is made of. §21.69: one that waits again shows on a linked file that it is linked.
+                _react(id, want == PromptStatus::Pending ? WaitingMarkOf(q, id) : std::wstring_view{ emoji });
             }
             {
                 std::lock_guard lk{ _mtx };

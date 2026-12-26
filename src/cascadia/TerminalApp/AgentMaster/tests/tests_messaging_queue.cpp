@@ -129,6 +129,57 @@ void TestMessagingQueue()
         CHECK(MergedRemoteText({ RemotePromptPart{ 1, L"only" } }) == L"only", "one part is its own text");
     }
 
+    // ---- 2b. files LINKED to a waiting prompt (21.69) ----
+    {
+        const std::wstring a = L"C:\\Temp\\agentmaster\\3f2a\\102-a.pdf";
+        const std::wstring b = L"C:\\Temp\\agentmaster\\3f2a\\103-b.pdf";
+        const std::wstring c = L"C:\\Temp\\agentmaster\\3f2a\\104-c.pdf";
+        const auto files = [](const std::vector<std::wstring>& paths) { return AddDropMentions(L"", paths); };
+        CHECK(MergedRemoteText({ RemotePromptPart{ 1, L"one" }, RemotePromptPart{ 2, files({ a }), true }, RemotePromptPart{ 3, L"three" }, RemotePromptPart{ 4, files({ b }), true } }) ==
+                  L"one\nthree\n@\"" + a + L"\" @\"" + b + L"\"",
+              "merged: every part's words, then every file on ONE last line");
+
+        QueuedPrompt q = QPrompt(L"a", L"one", PromptStatus::Pending, 100);
+        CHECK(WaitingMarkOf(q, 100) == std::wstring_view{ L"\x270D" }, "a waiting message shows the queued mark");
+        CHECK(LinkDropToPrompt(q, 100, 0, 101, L"", { a }) == 101, "link: the file is a part of its own");
+        CHECK(q.text == L"one\n@\"" + a + L"\"" && q.remoteParts.size() == 2 && q.remoteParts[1].linked && PromptMessageIds(q) == (std::vector<int64_t>{ 100, 101 }), "link: the prompt has it, its message included");
+        CHECK(WaitingMarkOf(q, 101) == kDropLinkedReaction && WaitingMarkOf(q, 100) == std::wstring_view{ L"\x270D" }, "link: the file's message says it is linked");
+        CHECK(q.label == L"one" && MergedMessageCount(q.remoteParts) == 1 && LinkedFilesText(q.remoteParts) == L"a.pdf", "link: one message still, the file named apart");
+        // An album's next item joins that part; the caption makes it the part's message.
+        CHECK(LinkDropToPrompt(q, 0, 101, 102, L"", { b }) == 101 && q.remoteParts.size() == 2, "album: no new part");
+        CHECK(LinkDropToPrompt(q, 0, 101, 103, L"both", { c }) == 103 && q.remoteParts.size() == 2 && q.remoteParts[1].messageId == 103, "album: the item with the words names the part");
+        CHECK(q.text == L"one\nboth\n@\"" + a + L"\" @\"" + b + L"\" @\"" + c + L"\"" && LinkedFilesText(q.remoteParts) == L"3 files", "album: its words under the message's, all files on one line");
+
+        // A cross on a linked file takes only it; one on a merged message is left to the caller.
+        QueuedPrompt x = QPrompt(L"x", L"one", PromptStatus::Pending, 100);
+        LinkDropToPrompt(x, 100, 0, 101, L"", { a });
+        CHECK(!UnlinkDropFromPrompt(x, 100) && UnlinkDropFromPrompt(x, 101) && x.text == L"one" && x.remoteParts.size() == 1, "cross: the file only");
+
+        // The files of a message that was deleted wait for words; with words left the prompt goes on.
+        QueuedPrompt g = QPrompt(L"g", L"one", PromptStatus::Pending, 100);
+        LinkDropToPrompt(g, 100, 0, 101, L"", { a });
+        auto left = LeaveOutMessages(g, { 100 });
+        CHECK(left.whole && left.files.size() == 1 && left.files[0].messageId == 101 && g.remoteSource == L"telegram:100", "deleted: files alone never go; they come back to wait, the prompt as it was");
+        QueuedPrompt k = QPrompt(L"k", L"one", PromptStatus::Pending, 100);
+        LinkDropToPrompt(k, 100, 0, 101, L"keep these words", { a });
+        left = LeaveOutMessages(k, { 100 });
+        CHECK(!left.whole && k.remoteSource == L"telegram:101" && k.remoteParts.empty() && k.text == L"keep these words\n@\"" + a + L"\"", "deleted: a caption's words lead from then on");
+        QueuedPrompt l = QPrompt(L"l", L"one", PromptStatus::Pending, 100);
+        LinkDropToPrompt(l, 100, 0, 101, L"", { a });
+        left = LeaveOutMessages(l, { 101 });
+        CHECK(!left.whole && l.text == L"one" && l.remoteSource == L"telegram:100" && l.remoteParts.empty(), "deleted: a linked file alone leaves, the message stays");
+
+        CHECK(RemotePartWithFiles({ RemotePromptPart{ 1, L"one" }, RemotePromptPart{ 2, files({ a }), true }, RemotePromptPart{ 3, L"three" } }, 1) == L"one\n@\"" + a + L"\"",
+              "plus on a linked file queues the message it is linked to, with its files");
+        CHECK(RemotePartWithFiles({ RemotePromptPart{ 1, L"one" } }, 7).empty(), "plus past the parts: nothing");
+
+        // A reply means a prompt by its ticket, its messages, or a message that stands for one.
+        const QueueReplyTarget byTicket{ 999, 0, L"a" };
+        const QueueReplyTarget byEcho{ 998, 101, L"" };
+        CHECK(QueueReplyMeans(byTicket, q) && QueueReplyMeans(byEcho, x) == false && QueueReplyMeans(QueueReplyTarget{ 100, 0, L"" }, x), "reply: the ticket, a message of its own");
+        CHECK(QueueReplyMeans(QueueReplyTarget{ 998, 100, L"" }, x) && !QueueReplyMeans(QueueReplyTarget{}, x), "reply: what a message stands for; no target means nothing");
+    }
+
     // ---- 3. where a prompt stands ----
     {
         SessionInfo s = QSession(L"place");
@@ -500,12 +551,12 @@ void TestMessagingQueue()
         const json::Value plain = ToJson(p);
         CHECK(!plain.Find(L"remoteThreadId") && !plain.Find(L"remoteParts") && !plain.Find(L"remoteLeftOver"), "omitted at their defaults (the file is byte-unchanged)");
         p.remoteThreadId = 4242;
-        p.remoteParts = { RemotePromptPart{ 11, L"one" }, RemotePromptPart{ 12, L"two" } };
+        p.remoteParts = { RemotePromptPart{ 11, L"one" }, RemotePromptPart{ 12, L"two", true } };
         p.remoteLeftOver = true;
         const QueuedPrompt back = PromptFromJson(ToJson(p));
         CHECK(back.remoteThreadId == 4242 && back.remoteLeftOver && back.remoteParts.size() == 2 && back.remoteParts[1].messageId == 12 &&
-                  back.remoteParts[1].text == L"two",
-              "the thread, the parts and the left-over mark come back");
+                  back.remoteParts[1].text == L"two" && !back.remoteParts[0].linked && back.remoteParts[1].linked,
+              "the thread, the parts, which of them are linked files and the left-over mark come back");
         // A hand-edited file with a negative thread: the document is rebuilt without the good value (json::Value::Set appends, and
         // Find returns the FIRST member of a name), then given the bad one.
         const json::Value good = ToJson(p);
@@ -584,6 +635,10 @@ void TestMessagingQueue()
               "fill: its id, source, thread, the waited stamp and a left-over mark all stay");
         CHECK(!FillVoiceSlotPrompt(filled, L"other words") && filled.text == L"run the build again\nand tell me what failed",
               "fill: a second fill (an Undo's late words) never overwrites words");
+        QueuedPrompt withFile = slot;
+        LinkDropToPrompt(withFile, 777, 0, 778, L"", { L"C:\\Temp\\agentmaster\\3f2a\\778-s.pdf" });
+        CHECK(withFile.remoteTranscribing && withFile.text.empty() && withFile.label == slot.label, "fill: a file linked to a slot leaves it without words");
+        CHECK(FillVoiceSlotPrompt(withFile, L"about this") && withFile.text == L"about this\n@\"C:\\Temp\\agentmaster\\3f2a\\778-s.pdf\"", "fill: the transcript and the linked file are one prompt");
 
         // The ticket: "transcribing" first, the remembered steer on the line, no merge, posted with its keycap and Steer / Delete.
         SessionInfo s = QSession(L"slots");

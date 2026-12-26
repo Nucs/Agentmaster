@@ -37,6 +37,10 @@
 // A changed text offers ↩ Undo. A text over 256 characters is shown SHORTENED — its start, "...", its last one or two sentences (the
 // owner's rule) — and nothing is ever lost of it: 📋 shows it whole.
 //
+// A picture, a file or a video sent as a reply is LINKED to the text (LinkVoiceTextFiles; the owner, 2026-12-26: "they are 'linked' to that
+// message and will be attached to the prompt I sent"; MESSAGING.md §21.69): a 📎 row under the words names it, it follows the words wherever
+// they go, and 🚀 sends it with them. A tap on 📎 lists a text's files, each with a ✖. Copies and edits are of the words alone.
+//
 // How a message is kept right: BuildVoiceTextView says what a text's message must show NOW, and VoiceTextEntry::shown remembers what
 // Telegram last confirmed. The service edits a message whenever the two differ, whatever made them differ — a neighbor that came or
 // went, new words, /words, a new build's look — so no button's code has to remember which other messages it touches. The same goes
@@ -55,6 +59,7 @@
 #include <vector>
 
 #include "Json.h"
+#include "MessagingDrop.h" // DropFile (a text's linked files), their names and how a prompt that has some is shown
 #include "TelegramFormat.h" // TgWordsLinesOf / TgSplitWords (words over messages, never cut), TgEscapeHtml, TgPrefixUnits, TgClockText, kTelegramTopicColors
 
 namespace Agentmaster::Msg
@@ -176,6 +181,12 @@ namespace Agentmaster::Msg
     inline constexpr size_t kVoiceTextMergedMaxChars = 20000;
 
     /// <summary>
+    /// The most FILES one text takes (LinkVoiceTextFiles, a merge). Three full albums: more than one prompt is ever given, and it bounds
+    /// what the state store writes with every change, as the merge's limit does for the words.
+    /// </summary>
+    inline constexpr size_t kVoiceTextFilesMax = 30;
+
+    /// <summary>
     /// How long a question under a text ("Yes, delete it" / "Keep") stands before the usual buttons come back. Long enough to read it;
     /// left standing, a stray tap days later would delete a text.
     /// </summary>
@@ -213,8 +224,9 @@ namespace Agentmaster::Msg
         SendAgain, // the yes to "send it again?"
         Delete, // ❌ asks
         DeleteYes, // the yes to it
-        Keep, // the no to either question
+        Keep, // the no to either question, and the way back from the list of files
         Undo, // ↩ the words before the last change, or ↪ the change back
+        Files, // 📎 the list of the text's files, each with its ✖ (VoiceTextUnlinkData)
     };
 
     /// <summary>
@@ -234,7 +246,11 @@ namespace Agentmaster::Msg
         { VoiceTextTap::DeleteYes, L"v2t:delyes" },
         { VoiceTextTap::Keep, L"v2t:keep" },
         { VoiceTextTap::Undo, L"v2t:undo" },
+        { VoiceTextTap::Files, L"v2t:files" },
     };
+
+    /// <summary>What the data of a file's ✖ starts with; the message that brought the file follows (VoiceTextUnlinkData).</summary>
+    inline constexpr std::wstring_view kVoiceTextUnlinkPrefix = L"v2t:unlink:";
 
     /// <summary>The callback data of a tap.</summary>
     /// <param name="tap">The tap.</param>
@@ -266,6 +282,40 @@ namespace Agentmaster::Msg
         return VoiceTextTap::None;
     }
 
+    /// <summary>
+    /// The data of a file's ✖. It names the file by its MESSAGE, never by its place in the list: the list may have changed since the buttons
+    /// were drawn, and the tap would then take another file out.
+    /// </summary>
+    /// <param name="fileMessageId">The message that brought the file.</param>
+    /// <returns>The data (well under Telegram's 64 bytes).</returns>
+    /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+    inline std::wstring VoiceTextUnlinkData(int64_t fileMessageId)
+    {
+        return std::wstring{ kVoiceTextUnlinkPrefix } + std::to_wstring(fileMessageId);
+    }
+
+    /// <summary>The file a ✖ is for.</summary>
+    /// <param name="data">The callback data.</param>
+    /// <returns>The message that brought it; 0 for any other button's data.</returns>
+    inline constexpr int64_t ParseVoiceTextUnlink(std::wstring_view data) noexcept
+    {
+        if (data.substr(0, kVoiceTextUnlinkPrefix.size()) != kVoiceTextUnlinkPrefix)
+        {
+            return 0;
+        }
+        data.remove_prefix(kVoiceTextUnlinkPrefix.size());
+        int64_t id = 0;
+        for (const wchar_t c : data)
+        {
+            if (c < L'0' || c > L'9' || id > (int64_t{ 1 } << 53))
+            {
+                return 0; // no message's id (they fit a double): damaged, or a newer build's
+            }
+            id = id * 10 + (c - L'0');
+        }
+        return id;
+    }
+
     // ===== the texts the topic shows =================================================================================
 
     /// <summary>
@@ -289,8 +339,21 @@ namespace Agentmaster::Msg
         std::wstring other;
         /// <summary>`other` holds the NEWER words (an undo swapped them): the button says ↪ Redo.</summary>
         bool otherIsNewer{ false };
-        /// <summary>When 🚀 sent these very words to a new session (wall ms; 0 = never, or they changed since): the button is ✅.</summary>
+        /// <summary>
+        /// The FILES linked to these words (§21.69), in the order they were sent: 🚀 puts them into the prompt. Only their records: nothing is
+        /// downloaded before 🚀, since most texts wait here for a while and Telegram keeps the files. `eyes` says that the file's message
+        /// wears the bot's 🤝. ↩ Undo is about the words alone and leaves them as they are.
+        /// </summary>
+        std::vector<DropFile> files;
+        /// <summary>When 🚀 sent these very words, with these files, to a new session (wall ms; 0 = never, or they changed since): the button
+        /// is ✅.</summary>
         int64_t sentMs{ 0 };
+        /// <summary>
+        /// The new session's thread, and the message there that shows the sent words (both 0 = not sent, or by an earlier build). A file
+        /// that is linked after 🚀 finds the prompt by them while it still waits there.
+        /// </summary>
+        int64_t sentThreadId{ 0 };
+        int64_t sentMessageId{ 0 };
         /// <summary>
         /// These words are not in the chat yet: a change whose edit Telegram has not confirmed, or words a move took off their message. If
         /// their message turns out to be gone, they are posted again instead of being forgotten with it. Saved: a restart must not lose
@@ -299,12 +362,13 @@ namespace Agentmaster::Msg
         bool unseen{ false };
     };
 
-    /// <summary>A question under a text, in place of its usual buttons.</summary>
+    /// <summary>What stands under a text for a while, in place of its usual buttons: a question, or the list of its files.</summary>
     enum class VoiceTextAsk
     {
         None,
         Delete, // ❌: "Yes, delete it" / "Keep"
         SendAgain, // ✅: "Yes, send again" / "No"
+        Files, // 📎: a ✖ per file / "Back"
     };
 
     /// <summary>
@@ -464,9 +528,18 @@ namespace Agentmaster::Msg
                 o.Set(L"other", json::Value::MkStr(e.words.other));
                 o.Set(L"otherIsNewer", json::Value::MkBool(e.words.otherIsNewer));
             }
+            if (!e.words.files.empty())
+            {
+                o.Set(L"files", DropFilesToJson(e.words.files));
+            }
             if (e.words.sentMs > 0)
             {
                 o.Set(L"sentMs", json::Value::MkNum(static_cast<double>(e.words.sentMs)));
+                if (e.words.sentMessageId > 0)
+                {
+                    o.Set(L"sentThreadId", json::Value::MkNum(static_cast<double>(e.words.sentThreadId)));
+                    o.Set(L"sentMessageId", json::Value::MkNum(static_cast<double>(e.words.sentMessageId)));
+                }
             }
             if (e.words.unseen)
             {
@@ -525,7 +598,10 @@ namespace Agentmaster::Msg
             }
             e.words.other = o.StrAt(L"other");
             e.words.otherIsNewer = o.BoolAt(L"otherIsNewer", false) && !e.words.other.empty();
+            e.words.files = DropFilesFromJson(o.Find(L"files"));
             e.words.sentMs = o.I64At(L"sentMs", 0);
+            e.words.sentThreadId = o.I64At(L"sentThreadId", 0);
+            e.words.sentMessageId = o.I64At(L"sentMessageId", 0);
             e.words.unseen = o.BoolAt(L"unseen", false);
             if (!whole || e.words.text.empty() || (e.messageId <= 0 && e.words.noteMessageId <= 0))
             {
@@ -614,10 +690,10 @@ namespace Agentmaster::Msg
 
     /// <summary>
     /// The record that holds a note's words now, by the NOTE's message id (a voice note, or a typed message): the text it became, wherever a
-    /// move took it, or the one it was merged into.
+    /// move took it, or the one it was merged into. A linked FILE's message finds its text too: a reply to the picture is about that text.
     /// </summary>
     /// <param name="entries">The records.</param>
-    /// <param name="noteMessageId">The note's message (0 or less never matches).</param>
+    /// <param name="noteMessageId">The note's message, or a linked file's (0 or less never matches).</param>
     /// <returns>Its index, or std::wstring::npos.</returns>
     inline size_t FindVoiceTextEntryByNote(const std::vector<VoiceTextEntry>& entries, int64_t noteMessageId) noexcept
     {
@@ -628,7 +704,8 @@ namespace Agentmaster::Msg
         for (size_t i = 0; i < entries.size(); ++i)
         {
             const auto& w = entries[i].words;
-            if (w.noteMessageId == noteMessageId || std::find(w.mergedNotes.begin(), w.mergedNotes.end(), noteMessageId) != w.mergedNotes.end())
+            if (w.noteMessageId == noteMessageId || std::find(w.mergedNotes.begin(), w.mergedNotes.end(), noteMessageId) != w.mergedNotes.end() ||
+                std::any_of(w.files.begin(), w.files.end(), [noteMessageId](const DropFile& f) { return f.messageId == noteMessageId; }))
             {
                 return i;
             }
@@ -835,6 +912,7 @@ namespace Agentmaster::Msg
         Sheet, // 📝: Telegram's service message holds them, and shows none of them
         Reply, // "say the change": Claude's words; the owner's voice note is the instruction, and it stays
         Append, // a TYPED reply: its words are added to the text's end (AppendVoiceTextWords); it is deleted once the text shows them
+        Files, // a reply that brings FILES, with or without a caption (LinkVoiceTextFiles); it stays: the chat is where its picture is seen
     };
 
     /// <summary>
@@ -845,21 +923,34 @@ namespace Agentmaster::Msg
     /// <returns>True for a message of the topic itself.</returns>
     inline constexpr bool VoiceTextMessageStays(VoiceTextChangeFrom from) noexcept
     {
-        return from == VoiceTextChangeFrom::Box || from == VoiceTextChangeFrom::Reply || from == VoiceTextChangeFrom::Append;
+        return from == VoiceTextChangeFrom::Box || from == VoiceTextChangeFrom::Reply || from == VoiceTextChangeFrom::Append || from == VoiceTextChangeFrom::Files;
     }
 
-    /// <summary>What new words did to a text (ChangeVoiceTextWords, AppendVoiceTextWords).</summary>
+    /// <summary>What new words, or files, did to a text (ChangeVoiceTextWords, AppendVoiceTextWords, LinkVoiceTextFiles).</summary>
     enum class VoiceTextChangeResult
     {
-        Changed, // the text has the new words, the old ones are ↩ Undo's
+        Changed, // the text has the new words, the old ones are ↩ Undo's; or it has the files
         Same, // the words are what the text says already
         Empty, // there are no words: a text is deleted with ❌, never by an empty edit
         MovedOn, // the text changed since the edit began, and the edit would undo that
         TooLong, // the text would pass kVoiceTextMergedMaxChars with the words that were to be added
+        TooManyFiles, // the text would have more than kVoiceTextFilesMax files
     };
 
     namespace detail
     {
+        /// <summary>
+        /// What the text is now was never sent: its ✅ becomes 🚀 again, and the prompt 🚀 made is not this text's any more, so a file linked
+        /// from now on is not put into it.
+        /// </summary>
+        /// <param name="w">The text's words.</param>
+        inline void VoiceTextNotSentYet(VoiceTextWords& w) noexcept
+        {
+            w.sentMs = 0;
+            w.sentThreadId = 0;
+            w.sentMessageId = 0;
+        }
+
         /// <summary>
         /// Puts new words in a text's place: the old ones are kept for ↩ Undo, a ✅ goes — these words were never sent — and the words count as
         /// not in the chat until Telegram confirms the edit.
@@ -871,7 +962,7 @@ namespace Agentmaster::Msg
             w.other = std::move(w.text); // no allocation from here on: the words are never half changed
             w.text = std::move(text);
             w.otherIsNewer = false;
-            w.sentMs = 0;
+            VoiceTextNotSentYet(w);
             w.unseen = true;
         }
     }
@@ -930,7 +1021,65 @@ namespace Agentmaster::Msg
         return VoiceTextChangeResult::Changed;
     }
 
-    /// <summary>↩ Undo / ↪ Redo: the words and the ones kept beside them trade places.</summary>
+    /// <summary>
+    /// LINKS files to a text (§21.69): 🚀 sends them with its words. Their caption is words like any typed reply's and goes to the text's end
+    /// (AppendVoiceTextWords); ↩ takes those words out again, and a file's own ✖ the file (UnlinkVoiceTextFile).
+    /// </summary>
+    /// <param name="w">The text's words.</param>
+    /// <param name="files">The files, in the order they were sent (one, or an album's; none when all of it was too large, and only the caption is left).</param>
+    /// <param name="words">Their caption ("" = none).</param>
+    /// <param name="base">0: the caption goes to the text's end. Else it is an edit that ✏️ began, which the owner put a picture to before
+    /// sending it: the whole new text, made from the words with this VoiceTextBase, and it takes their place as that edit alone would.</param>
+    /// <returns>Changed; TooManyFiles or TooLong when either limit would be passed; MovedOn when the text changed after such an edit began.
+    /// `w` changes only for Changed: files and words both, or neither.</returns>
+    /// <exception cref="std::bad_alloc">If the list or the text cannot be allocated (`w` is then as it was).</exception>
+    inline VoiceTextChangeResult LinkVoiceTextFiles(VoiceTextWords& w, const std::vector<DropFile>& files, std::wstring_view words, uint32_t base = 0)
+    {
+        if (w.files.size() + files.size() > kVoiceTextFilesMax)
+        {
+            return VoiceTextChangeResult::TooManyFiles;
+        }
+        std::vector<DropFile> all = w.files;
+        all.insert(all.end(), files.begin(), files.end());
+        // The words first: only they can be refused from here on. No words, or an edit that changes none, refuse no file.
+        const VoiceTextChangeResult said = base != 0 ? ChangeVoiceTextWords(w, base, words) : AppendVoiceTextWords(w, words);
+        if (said == VoiceTextChangeResult::TooLong || said == VoiceTextChangeResult::MovedOn)
+        {
+            return said;
+        }
+        w.files.swap(all);
+        if (!files.empty())
+        {
+            detail::VoiceTextNotSentYet(w); // the words may be the same: they were never sent with these files
+        }
+        return VoiceTextChangeResult::Changed;
+    }
+
+    /// <summary>A file's ✖: takes it off its text. Its message stays in the chat, so sending it as a reply again links it again.</summary>
+    /// <param name="w">The text's words.</param>
+    /// <param name="fileMessageId">The message that brought the file (ParseVoiceTextUnlink).</param>
+    /// <returns>The file that is off; nullopt when the text has none of that message (a tap on an old list). Its `eyes` says that the bot's 🤝
+    /// has to come off its message: an album wears one for all its files, and keeps it while any of them is linked.</returns>
+    inline std::optional<DropFile> UnlinkVoiceTextFile(VoiceTextWords& w, int64_t fileMessageId) noexcept
+    {
+        const auto at = std::find_if(w.files.begin(), w.files.end(), [fileMessageId](const DropFile& f) { return fileMessageId > 0 && f.messageId == fileMessageId; });
+        if (at == w.files.end())
+        {
+            return std::nullopt;
+        }
+        std::optional<DropFile> off{ std::move(*at) };
+        const auto next = w.files.erase(at);
+        if (off->eyes && next != w.files.end() && !next->eyes)
+        {
+            // The rest of its album (only the first file of each message or album has the mark): the next one answers for the 🤝 now.
+            next->eyes = true;
+            off->eyes = false;
+        }
+        detail::VoiceTextNotSentYet(w);
+        return off;
+    }
+
+    /// <summary>↩ Undo / ↪ Redo: the words and the ones kept beside them trade places. The text's files stay as they are.</summary>
     /// <param name="w">The text's words.</param>
     /// <returns>False when there is nothing to go back to.</returns>
     inline bool UndoVoiceTextWords(VoiceTextWords& w) noexcept
@@ -941,7 +1090,7 @@ namespace Agentmaster::Msg
         }
         w.text.swap(w.other);
         w.otherIsNewer = !w.otherIsNewer;
-        w.sentMs = 0; // the other words may never have been sent
+        detail::VoiceTextNotSentYet(w); // the other words may never have been sent
         w.unseen = true;
         return true;
     }
@@ -1222,6 +1371,7 @@ namespace Agentmaster::Msg
         NoNeighbor, // there is no text on that side
         Busy, // a step with one of the two waits for Telegram, or the neighbor's message is not where the list has it yet
         TooLong, // a merge would pass kVoiceTextMergedMaxChars
+        TooManyFiles, // a merge would pass kVoiceTextFilesMax
     };
 
     /// <summary>A move's or a merge's plan: the verdict, and the two records it is about.</summary>
@@ -1229,7 +1379,7 @@ namespace Agentmaster::Msg
     {
         VoiceTextNeighborVerdict verdict{ VoiceTextNeighborVerdict::Unknown };
         size_t tapped{ std::wstring::npos }; // the tapped text's record (found for every verdict but Unknown)
-        size_t neighbor{ std::wstring::npos }; // the record beside it (Go, TooLong)
+        size_t neighbor{ std::wstring::npos }; // the record beside it (Go, TooLong, TooManyFiles)
         std::wstring merged; // the words of both (a merge's Go only)
     };
 
@@ -1265,7 +1415,7 @@ namespace Agentmaster::Msg
     /// <param name="entries">The records, top to bottom.</param>
     /// <param name="messageId">The message the tapped button sits on.</param>
     /// <param name="up">⬆️; false = ⬇️.</param>
-    /// <returns>The plan (never TooLong).</returns>
+    /// <returns>The plan (never TooLong or TooManyFiles).</returns>
     inline VoiceTextNeighborPlan PlanVoiceTextMove(const std::vector<VoiceTextEntry>& entries, int64_t messageId, bool up) noexcept
     {
         VoiceTextNeighborPlan plan;
@@ -1303,6 +1453,11 @@ namespace Agentmaster::Msg
         VoiceTextNeighborPlan plan = PlanVoiceTextMove(entries, messageId, true);
         if (plan.verdict != VoiceTextNeighborVerdict::Go)
         {
+            return plan;
+        }
+        if (entries[plan.neighbor].words.files.size() + entries[plan.tapped].words.files.size() > kVoiceTextFilesMax)
+        {
+            plan.verdict = VoiceTextNeighborVerdict::TooManyFiles;
             return plan;
         }
         std::wstring merged = JoinVoiceText(entries[plan.neighbor].words.text, entries[plan.tapped].words.text);
@@ -1384,7 +1539,7 @@ namespace Agentmaster::Msg
 
     /// <summary>
     /// The step of a move that posts nothing (VoiceTextMovePosts): two texts trade their words, and with them everything that belongs to the
-    /// words (✅, ↩ Undo). Any question or unfolded look ends: it was about the words that left. ⚠ Each message goes on answering the voice
+    /// words (✅, ↩ Undo, the linked files). Any question or unfolded look ends: it was about the words that left. ⚠ Each message goes on answering the voice
     /// note it was posted for, which is the other text's now.
     /// </summary>
     /// <param name="a">One text.</param>
@@ -1401,23 +1556,26 @@ namespace Agentmaster::Msg
     }
 
     /// <summary>
-    /// The step of a merge: the upper text takes the words and the notes of the lower one. It is a new text: never sent, with nothing to
-    /// undo (the lower message is deleted, so an undo could not bring it back).
+    /// The step of a merge: the upper text takes the words, the files and the notes of the lower one. It is a new text: never sent, with
+    /// nothing to undo (the lower message is deleted, so an undo could not bring it back).
     /// </summary>
     /// <param name="above">The upper text (changed).</param>
     /// <param name="below">The lower one (left as it is; its record goes next).</param>
     /// <param name="merged">The words of both (the plan's).</param>
-    /// <exception cref="std::bad_alloc">If a note's id cannot be added (`above` keeps its words then).</exception>
+    /// <exception cref="std::bad_alloc">If a note's id or a file cannot be added (`above` keeps its words then).</exception>
     inline void MergeVoiceTextWords(VoiceTextEntry& above, const VoiceTextEntry& below, std::wstring merged)
     {
         auto& w = above.words;
-        w.mergedNotes.reserve(w.mergedNotes.size() + below.words.mergedNotes.size() + 1); // the only step that can throw: nothing is half merged
+        std::vector<DropFile> files = w.files; // these two are the only steps that can throw: nothing is half merged
+        files.insert(files.end(), below.words.files.begin(), below.words.files.end());
+        w.mergedNotes.reserve(w.mergedNotes.size() + below.words.mergedNotes.size() + 1);
         w.mergedNotes.push_back(below.words.noteMessageId);
         w.mergedNotes.insert(w.mergedNotes.end(), below.words.mergedNotes.begin(), below.words.mergedNotes.end());
+        w.files.swap(files);
         w.text = std::move(merged);
         w.other.clear();
         w.otherIsNewer = false;
-        w.sentMs = 0;
+        detail::VoiceTextNotSentYet(w);
         above.ask = VoiceTextAsk::None;
         above.askUntilMs = 0;
         above.unfoldUntilMs = 0;
@@ -1867,6 +2025,15 @@ namespace Agentmaster::Msg
 
     // ===== the view ==================================================================================================
 
+    /// <summary>What the 📎 row under a text says: the one file's name ("photo" for a picture, which has none), or how many there are.</summary>
+    /// <param name="files">The text's files (not empty).</param>
+    /// <returns>The words behind the 📎.</returns>
+    /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+    inline std::wstring VoiceTextFilesLabel(const std::vector<DropFile>& files)
+    {
+        return files.size() == 1 ? DropShownName(files.front().name) : std::to_wstring(files.size()) + L" files";
+    }
+
     inline VoiceTextView BuildVoiceTextView(const std::vector<VoiceTextEntry>& entries, size_t index, const VoiceTextLook& look, int64_t nowMs)
     {
         VoiceTextView v;
@@ -1883,7 +2050,25 @@ namespace Agentmaster::Msg
         const bool fits = whole.size() <= kTelegramMessageMaxChars;
         v.html = isShort || (fits && nowMs < e.unfoldUntilMs) ? whole : TgEscapeHtml(ShortVoiceText(w.text));
 
-        if (e.ask != VoiceTextAsk::None && nowMs < e.askUntilMs)
+        // The list of the files ends by itself once the last one was taken out: there is nothing left to list.
+        const bool asks = e.ask != VoiceTextAsk::None && nowMs < e.askUntilMs && (e.ask != VoiceTextAsk::Files || !w.files.empty());
+        if (asks && e.ask == VoiceTextAsk::Files)
+        {
+            // One file to a row while they are few, so a long name can be read; then two, or the list would push the text off the screen.
+            const size_t perRow = w.files.size() <= 8 ? 1 : 2;
+            for (size_t i = 0; i < w.files.size(); ++i)
+            {
+                if (i % perRow == 0)
+                {
+                    v.rows.emplace_back();
+                }
+                v.rows.back().push_back(VoiceTextButton{ L"\x2716 " + std::to_wstring(i + 1) + L". " + DropShownName(w.files[i].name),
+                                                         VoiceTextButtonKind::Callback, VoiceTextUnlinkData(w.files[i].messageId), {} });
+            }
+            v.rows.push_back({ tap(L"\x25C0 Back", VoiceTextTap::Keep) });
+            return v;
+        }
+        if (asks)
         {
             // A question takes the buttons' place, so the next tap can only answer it.
             if (e.ask == VoiceTextAsk::Delete)
@@ -1901,6 +2086,11 @@ namespace Agentmaster::Msg
         const bool below = index + 1 < entries.size();
         const bool words = look.wordButtons;
         const auto label = [words](const wchar_t* sign, const wchar_t* word) { return words ? std::wstring{ sign } + L" " + word : std::wstring{ sign }; };
+        if (!w.files.empty())
+        {
+            // Right under the words, and never IN them: the message holds the owner's words alone, so a copy takes nothing else along.
+            v.rows.push_back({ tap(L"\U0001F4CE " + VoiceTextFilesLabel(w.files), VoiceTextTap::Files) });
+        }
         if (!w.other.empty())
         {
             // A row of its own, with its word in either look: it is there only after a change, and it must be found at once.
@@ -2066,6 +2256,7 @@ namespace Agentmaster::Msg
             return std::wstring{ kVoiceTextBusyToast };
         case VoiceTextNeighborVerdict::Unknown:
         case VoiceTextNeighborVerdict::TooLong:
+        case VoiceTextNeighborVerdict::TooManyFiles:
         default:
             return std::wstring{ kVoiceTextUnknownToast };
         }
@@ -2087,6 +2278,8 @@ namespace Agentmaster::Msg
             return std::wstring{ kVoiceTextBusyToast };
         case VoiceTextNeighborVerdict::TooLong:
             return L"Too long to merge: together they pass " + std::to_wstring(kVoiceTextMergedMaxChars) + L" characters.";
+        case VoiceTextNeighborVerdict::TooManyFiles:
+            return L"Too many files to merge: a text takes " + std::to_wstring(kVoiceTextFilesMax) + L" at most.";
         case VoiceTextNeighborVerdict::Unknown:
         default:
             return std::wstring{ kVoiceTextUnknownToast };
@@ -2110,6 +2303,21 @@ namespace Agentmaster::Msg
     /// <summary>The toast of the yes to ❌. What a text came from stays in the chat, a recording as well as a typed message: it was never the bot's.</summary>
     inline constexpr std::wstring_view kVoiceTextDeletedToast = L"Deleted. Your own message stays.";
 
+    /// <summary>The toast of 📎: what the list that takes the buttons' place is for.</summary>
+    inline constexpr std::wstring_view kVoiceTextFilesToast = L"Tap a file to take it off this text.";
+
+    /// <summary>The toast of a ✖ whose file is not on the text any more (a list drawn before it went).</summary>
+    inline constexpr std::wstring_view kVoiceTextNoSuchFileToast = L"That file is not on this text any more.";
+
+    /// <summary>The toast of a file's ✖.</summary>
+    /// <param name="name">The name it was sent under ("" for a picture).</param>
+    /// <returns>The toast.</returns>
+    /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+    inline std::wstring VoiceTextUnlinkedToast(std::wstring_view name)
+    {
+        return L"\x2716 " + DropShownName(name) + L" is off this text. Its message stays.";
+    }
+
     /// <summary>The question the ✅ of a sent text asks, over the chat (the buttons below it answer it).</summary>
     /// <param name="sentMs">When it was sent.</param>
     /// <param name="nowMs">The wall clock.</param>
@@ -2121,16 +2329,16 @@ namespace Agentmaster::Msg
     }
 
     /// <summary>
-    /// The words of a sent text as the new session's thread shows them: the bot's "👤 You" line, then the words, whole. They are the
-    /// session's first prompt, and this message is that prompt's (its reactions and its ticket land here).
+    /// The words of a sent text as the new session's thread shows them: the bot's "👤 You" line, then the words, whole, and its linked files
+    /// by their names. They are the session's first prompt, and this message is that prompt's (its reactions and its ticket land here).
     /// </summary>
     /// <param name="nowMs">The wall clock.</param>
-    /// <param name="words">The words (escaped here).</param>
+    /// <param name="prompt">The prompt: the words, and the files' mentions behind them (AddDropMentions). Escaped here.</param>
     /// <returns>Telegram HTML.</returns>
     /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
-    inline std::wstring VoiceTextPromptHtml(int64_t nowMs, std::wstring_view words)
+    inline std::wstring VoiceTextPromptHtml(int64_t nowMs, std::wstring_view prompt)
     {
-        return L"\U0001F464 You \x00B7 " + TgClockText(nowMs, nowMs) + L" \x00B7 from " + std::wstring{ kVoiceTextTopicName } + L"\n" + TgEscapeHtml(words);
+        return L"\U0001F464 You \x00B7 " + TgClockText(nowMs, nowMs) + L" \x00B7 from " + std::wstring{ kVoiceTextTopicName } + L"\n" + TgEscapeHtml(DropTextForDisplay(prompt));
     }
 
     /// <summary>
@@ -2174,6 +2382,8 @@ namespace Agentmaster::Msg
                 return L"That text changed after you started your edit, so the edit was not used. Here it is, to copy:";
             case VoiceTextChangeFrom::Reply:
                 return L"That text changed while Claude was working on it, so Claude's words were not used. Say it again to start from the text as it is now.";
+            case VoiceTextChangeFrom::Files:
+                return L"That text changed after you started this edit, so neither the edit nor what you sent with it was used. Your words are still in your message: tap \x270F\xFE0F again to start from the text as it is now, and reply to the text with the file.";
             case VoiceTextChangeFrom::Box:
             default:
                 return L"That text changed after you started this edit, so the edit was not used. Your words are still in your message: tap \x270F\xFE0F again to start from the text as it is now.";
@@ -2183,9 +2393,51 @@ namespace Agentmaster::Msg
             return from == VoiceTextChangeFrom::Reply ? L"Claude found nothing to change in it." : L"";
         case VoiceTextChangeResult::TooLong:
             return L"Too long to add to that text: together they pass " + std::to_wstring(kVoiceTextMergedMaxChars) + L" characters. Your words are a text of their own.";
+        case VoiceTextChangeResult::TooManyFiles: // files alone meet it, and VoiceTextFilesHtml speaks for them
         case VoiceTextChangeResult::Changed:
         default:
             return {};
+        }
+    }
+
+    /// <summary>What became of files sent in the topic when they were not simply linked (VoiceTextFilesHtml).</summary>
+    enum class VoiceTextFilesAnswer
+    {
+        NoText, // they reply to no text, and have no caption to make one of: nothing has them
+        Gone, // the text they reply to is not kept any more
+        TooLong, // the text cannot take their caption (kVoiceTextMergedMaxChars)
+        TooMany, // the text cannot take so many files (kVoiceTextFilesMax)
+        SentWithout, // they are linked, but the text had gone to its session before they came
+    };
+
+    /// <summary>
+    /// What the bot says about files that were not simply linked to a text: where they are now, and what to do. A caption is never lost: its
+    /// words become a text of their own, which has the files. Telegram HTML.
+    /// </summary>
+    /// <param name="answer">What happened.</param>
+    /// <param name="one">There is one file (false = an album).</param>
+    /// <param name="ownText">Their caption became a text of its own, with the files (Gone, TooLong and TooMany only).</param>
+    /// <returns>The text.</returns>
+    /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+    inline std::wstring VoiceTextFilesHtml(VoiceTextFilesAnswer answer, bool one, bool ownText)
+    {
+        const std::wstring notLinked = one ? L"the file was not linked. Reply with it to another text." : L"the files were not linked. Reply with them to another text.";
+        const std::wstring now = ownText ? std::wstring{ L"your caption is a text of its own, with the " } + (one ? L"file." : L"files.") : notLinked;
+        switch (answer)
+        {
+        case VoiceTextFilesAnswer::Gone:
+            return L"That text is not here any more (deleted, or too old), so " + now;
+        case VoiceTextFilesAnswer::TooLong:
+            return L"Together with that text it would pass " + std::to_wstring(kVoiceTextMergedMaxChars) + L" characters, so " + now;
+        case VoiceTextFilesAnswer::TooMany:
+            return L"A text takes " + std::to_wstring(kVoiceTextFilesMax) + L" files at most, so " + now;
+        case VoiceTextFilesAnswer::SentWithout:
+            return one ? L"\U0001F4CE That text went to its session before the file came. \U0001F680 sends it again, with the file." :
+                         L"\U0001F4CE That text went to its session before the files came. \U0001F680 sends it again, with the files.";
+        case VoiceTextFilesAnswer::NoText:
+        default:
+            return one ? L"\U0001F4CE No text has this file yet. Send it as a <b>reply</b> to a text to link it, or reply to it with words: they become a text that has the file." :
+                         L"\U0001F4CE No text has these files yet. Send them as a <b>reply</b> to a text to link them, or with a caption: it becomes a text that has the files.";
         }
     }
 
@@ -2206,6 +2458,7 @@ namespace Agentmaster::Msg
             return L"That text is not here any more (deleted, or too old), so nothing was changed.";
         case VoiceTextChangeFrom::Append:
             return L"That text is not here any more (deleted, or too old), so your words are a text of their own.";
+        case VoiceTextChangeFrom::Files: // whether they have a caption decides what is said: VoiceTextFilesHtml, never this
         case VoiceTextChangeFrom::Box:
         default:
             return L"The text you edited is not here any more (deleted, or too old). Your words are still in your message.";
@@ -2270,7 +2523,8 @@ namespace Agentmaster::Msg
                    L"\U0001F4DD  edit it in a full-screen editor\n"
                    L"\U0001F680  start a new session with it\n"
                    L"\x274C  delete it\n"
-                   L"Or <b>reply</b> to a text: words you type are added to it, on a new line; a voice note says what to change, and Claude changes it. "
+                   L"Or <b>reply</b> to a text: words you type are added to it, on a new line; a picture, a file or a video is linked to it and goes with it "
+                   L"when you \U0001F680 it (\U0001F4CE lists the files, and takes one off again); a voice note says what to change, and Claude changes it. "
                    L"\x21A9 brings the old words back.\n"
                    L"/words puts words on the buttons, /icons brings the icons back.";
         }
@@ -2292,7 +2546,7 @@ namespace Agentmaster::Msg
     /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
     inline std::wstring VoiceTextHelpHtml()
     {
-        return L"<b>voice2text</b> \x2014 a voice note here comes back as text, and a message you type becomes one as you wrote it. Under each text:\n" +
+        return L"<b>voice2text</b> \x2014 a voice note here comes back as text, and a message you type, or a file's caption, becomes one as you wrote it. Under each text:\n" +
                detail::VoiceTextButtonsGuide() +
                L"\n\n/newsession opens a new session's thread; /search &lt;words&gt; asks the \U0001F50E Search topic. Sessions take voice notes in "
                L"their own topics, and the Search topic takes one as a search.";

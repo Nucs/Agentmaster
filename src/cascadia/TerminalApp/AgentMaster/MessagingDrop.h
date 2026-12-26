@@ -18,6 +18,12 @@
 //   - a name with right-to-left letters: the box is read back in visual order, so the delivery refuses it (flow defect PQR-K9): the
 //     saved name is plain ASCII (SafeDropFileName).
 //
+// A file sent as a REPLY is LINKED to the message it replies to and goes with that message's prompt (MESSAGING.md §21.69; the user,
+// 2026-12-26: "If i send a picture, file or video, relying to a message, they are 'linked' to that message and will be attached to the
+// prompt I sent"). What a reply is (QuotedMessageOf), a prompt that takes one more file (AddToDropText) and the order in which a new
+// thread hands linked files over (HeldHandOverOrder) are here; the queue's half is in MessagingQueueTickets.h, voice2text's in
+// MessagingVoiceText.h.
+//
 // This header is the pure half (no Telegram call, no service, no file access): what a message carries, where it goes, the names, the
 // mentions and how a prompt that has them is shown, the texts, and the records' JSON. The m5 suite pins every rule
 // (tests_messaging_drop.cpp); the service is Messaging.Drop.cpp. The CAPTION's reading is in MessagingModels.h (ReadDropCaption: it
@@ -82,6 +88,13 @@ namespace Agentmaster::Msg
 
     /// <summary>The folder of %TEMP% that holds the temporary copies; each profile has its own 4-hex-digit folder in it (DropProfileTag).</summary>
     inline constexpr std::wstring_view kDropFolderName = L"agentmaster";
+
+    /// <summary>
+    /// The bot's reaction on a file's message once the file is LINKED (§21.69): 🤝, the one a merged message wears (kMergedReaction).
+    /// It says "this goes with the message it replies to"; how far that prompt got shows on that message (✍, 👌) as always. One of the
+    /// reactions a bot may set, in the Bot API list's own spelling.
+    /// </summary>
+    inline constexpr std::wstring_view kDropLinkedReaction = L"\U0001F91D";
 
     // ===== what a message carries =====================================================================================
 
@@ -167,17 +180,64 @@ namespace Agentmaster::Msg
         return words.empty() ? msg.StrAt(L"caption") : words;
     }
 
+    /// <summary>
+    /// The message a message REPLIES to: what a file is linked to (§21.69), what a lone ❌ or ➕ is about (§21.57.7), which text new
+    /// words are for (§21.66). ⚠ In a topic EVERY message carries a reply_to_message: with nothing quoted it is the topic's creation
+    /// message, whose id is the thread's. That is no reply, and a reader that takes it for one would link every file sent there.
+    /// </summary>
+    /// <param name="msg">The Telegram message.</param>
+    /// <param name="threadId">Its thread (0 = the main view).</param>
+    /// <returns>The quoted message, inside <paramref name="msg"/> (it lives as long as that does); null when nothing is quoted.</returns>
+    inline const json::Value* QuotedMessageOf(const json::Value& msg, int64_t threadId)
+    {
+        const json::Value* quoted = msg.Find(L"reply_to_message");
+        if (!quoted || quoted->type != json::Value::Type::Obj)
+        {
+            return nullptr;
+        }
+        const int64_t id = quoted->I64At(L"message_id", 0);
+        return id <= 0 || id == threadId || quoted->Find(L"forum_topic_created") ? nullptr : quoted;
+    }
+
+    /// <summary>
+    /// A file's message as if it had been sent in ANOTHER thread, as a reply to a message there: how a file that was linked to a voice2text
+    /// text after its 🚀 gets to the prompt 🚀 made of that text (§21.69). It stays the user's own message, its id included: deleting it in
+    /// Telegram still leaves the file out, and its reactions follow the prompt.
+    /// </summary>
+    /// <param name="msg">The file's message.</param>
+    /// <param name="threadId">The thread it is for.</param>
+    /// <param name="repliedTo">The message there that it goes with.</param>
+    /// <returns>The copy. The service's own marks ("am_…") stay behind: they are about the place the message came from.</returns>
+    /// <exception cref="std::bad_alloc">If the copy cannot be allocated.</exception>
+    inline json::Value DropMessageFor(const json::Value& msg, int64_t threadId, int64_t repliedTo)
+    {
+        auto out = json::Value::MkObj();
+        for (const auto& [key, value] : msg.members)
+        {
+            // Left out, not replaced: json::Value::Set adds a member, and a second one of the same name would never be read.
+            if (key != L"message_thread_id" && key != L"reply_to_message" && key.rfind(L"am_", 0) != 0)
+            {
+                out.Set(key, value);
+            }
+        }
+        out.Set(L"message_thread_id", json::Value::MkNum(static_cast<double>(threadId)));
+        auto quoted = json::Value::MkObj();
+        quoted.Set(L"message_id", json::Value::MkNum(static_cast<double>(repliedTo)));
+        out.Set(L"reply_to_message", std::move(quoted));
+        return out;
+    }
+
     // ===== where a file goes ==========================================================================================
 
     /// <summary>Where a dropped file goes (DecideDropRoute): the place a TYPED message of its thread goes.</summary>
     enum class DropRoute
     {
-        Take, // a session's topic: downloaded now
+        Take, // a session's topic: linked to the waiting message it replies to (§21.69), else a prompt of its own; downloaded now
         HoldInBind, // a session's topic whose new-thread bind still hands messages over: held behind them
         HoldForNewThread, // a thread no session owns yet: held by its new-thread wizard, downloaded once the session is up
         OpenThread, // the chat's main view: opens a new session's thread, which holds it (as words written there do, §21.48)
+        LinkToText, // the 🎤 voice2text topic: linked to the text it replies to, or a text of its own with its caption (§21.69)
         RefuseSearch, // the 🔎 Search topic: it reads words
-        RefuseVoiceText, // the 🎤 voice2text topic: it takes words, spoken or typed
         RefuseOrphan, // a recreated topic's old thread, about to be deleted
     };
 
@@ -208,7 +268,7 @@ namespace Agentmaster::Msg
         }
         if (threadId == voiceTextThread)
         {
-            return DropRoute::RefuseVoiceText;
+            return DropRoute::LinkToText;
         }
         return orphan ? DropRoute::RefuseOrphan : DropRoute::HoldForNewThread;
     }
@@ -223,14 +283,13 @@ namespace Agentmaster::Msg
         {
         case DropRoute::RefuseSearch:
             return L"\U0001F4CE The Search topic reads words only. Send the file in a session's topic, with what to do with it as its caption.";
-        case DropRoute::RefuseVoiceText:
-            return L"\U0001F4CE This topic takes voice notes and typed words only. Send the file in a session's topic, with what to do with it as its caption.";
         case DropRoute::RefuseOrphan:
             return L"\U0001F4CE This topic is being made again and goes away in a moment; send the file in its new topic.";
         case DropRoute::Take:
         case DropRoute::HoldInBind:
         case DropRoute::HoldForNewThread:
         case DropRoute::OpenThread:
+        case DropRoute::LinkToText:
         default:
             return {};
         }
@@ -436,6 +495,20 @@ namespace Agentmaster::Msg
         return out;
     }
 
+    /// <summary>The temporary copies a prompt names, in order: the paths of its mentions (FindDropMentions says which count as ours).</summary>
+    /// <param name="text">The prompt.</param>
+    /// <returns>The paths (empty for a prompt without files).</returns>
+    /// <exception cref="std::bad_alloc">If the list cannot be allocated.</exception>
+    inline std::vector<std::wstring> DropPathsIn(std::wstring_view text)
+    {
+        std::vector<std::wstring> paths;
+        for (auto& m : FindDropMentions(text))
+        {
+            paths.push_back(std::move(m.path));
+        }
+        return paths;
+    }
+
     /// <summary>
     /// A prompt with files put after its words: the words, a line break, every mention on ONE line. A text that has mentions already
     /// gets the new ones behind them. One line and one break on purpose: a third line break would collapse the paste (this file's
@@ -476,12 +549,85 @@ namespace Agentmaster::Msg
     /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
     inline std::wstring ReplaceDropWords(std::wstring_view prompt, std::wstring_view words)
     {
-        std::vector<std::wstring> paths;
-        for (auto& m : FindDropMentions(prompt))
-        {
-            paths.push_back(std::move(m.path));
-        }
+        const std::vector<std::wstring> paths = DropPathsIn(prompt);
         return paths.empty() ? std::wstring{ words } : AddDropMentions(words, paths);
+    }
+
+    /// <summary>
+    /// The WORDS of a prompt that may have files: the text without our mentions. A text that has none comes back exactly as it is, so a
+    /// caller can put every prompt through this. Where a mention stood between words (a prompt of the PC's, an older merge) the pieces
+    /// around it are lines of their own.
+    /// </summary>
+    /// <param name="text">The prompt.</param>
+    /// <returns>The words ("" for files alone).</returns>
+    /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+    inline std::wstring DropWordsOf(std::wstring_view text)
+    {
+        const std::vector<DropMention> mentions = FindDropMentions(text);
+        if (mentions.empty())
+        {
+            return std::wstring{ text };
+        }
+        std::wstring out;
+        const auto add = [&out](std::wstring_view piece) {
+            const size_t first = piece.find_first_not_of(L" \t\r\n");
+            if (first == std::wstring_view::npos)
+            {
+                return; // the space between two mentions, the line break before the first
+            }
+            if (!out.empty())
+            {
+                out += L'\n';
+            }
+            out.append(piece.substr(first, piece.find_last_not_of(L" \t\r\n") - first + 1));
+        };
+        size_t from = 0;
+        for (const auto& m : mentions)
+        {
+            add(text.substr(from, m.begin - from));
+            from = m.end;
+        }
+        add(text.substr(from));
+        return out;
+    }
+
+    /// <summary>
+    /// Is this text dropped files and NOTHING else? Such a prompt has no words, so nothing tells Claude what to do with the files: when
+    /// the message they were linked to goes, they wait for the user's words instead of being sent (§21.69).
+    /// </summary>
+    /// <param name="text">The prompt (an empty one has no files either: false).</param>
+    /// <returns>True for one or more of our mentions without a word around them.</returns>
+    /// <exception cref="std::bad_alloc">If the text cannot be read.</exception>
+    inline bool IsDropFilesOnly(std::wstring_view text)
+    {
+        return !FindDropMentions(text).empty() && DropWordsOf(text).empty();
+    }
+
+    /// <summary>
+    /// A prompt that takes MORE words and files (§21.69): the new words on a line of their own under the ones it has, and every file, the
+    /// old ones and the new, on ONE last line. Never put a file after the words that brought it instead: a line per file collapses the
+    /// paste (this file's header).
+    /// </summary>
+    /// <param name="text">The prompt as it is ("" = nothing yet).</param>
+    /// <param name="words">The words to add ("" = none; the white space around them goes).</param>
+    /// <param name="paths">The files to add.</param>
+    /// <returns>The prompt.</returns>
+    /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+    inline std::wstring AddToDropText(std::wstring_view text, std::wstring_view words, const std::vector<std::wstring>& paths)
+    {
+        std::wstring all = DropWordsOf(text);
+        const size_t first = words.find_first_not_of(L" \t\r\n");
+        if (first != std::wstring_view::npos)
+        {
+            if (!all.empty())
+            {
+                all += L'\n';
+            }
+            all.append(words.substr(first, words.find_last_not_of(L" \t\r\n") - first + 1));
+        }
+        std::vector<std::wstring> files = DropPathsIn(text);
+        files.insert(files.end(), paths.begin(), paths.end());
+        return files.empty() ? all : AddDropMentions(all, files);
     }
 
     /// <summary>A dropped file's name as the user knows it, from its temporary copy's path: "invoice.pdf"; "photo" for a nameless picture.</summary>
@@ -541,8 +687,104 @@ namespace Agentmaster::Msg
         std::wstring uniqueId; // Telegram's file_unique_id
         std::wstring name; // its own name, for the texts ("" = a photo)
         std::wstring path; // the temporary copy
-        bool eyes{ false }; // its message wears the bot's 👀 (an album's first message only), taken off once its prompt is queued
+        // Its message (an album's first one only) wears a mark of the bot's that must come off: a waiting file's 👀 once its prompt is
+        // queued; in voice2text a linked file's 🤝 once it is unlinked (§21.69).
+        bool eyes{ false };
     };
+
+    /// <summary>The temporary copies of some files, for AddDropMentions and AddToDropText.</summary>
+    /// <param name="files">The files.</param>
+    /// <returns>Their paths, in the same order.</returns>
+    /// <exception cref="std::bad_alloc">If the list cannot be allocated.</exception>
+    inline std::vector<std::wstring> DropPathsOf(const std::vector<DropFile>& files)
+    {
+        std::vector<std::wstring> paths;
+        paths.reserve(files.size());
+        for (const auto& f : files)
+        {
+            paths.push_back(f.path);
+        }
+        return paths;
+    }
+
+    /// <summary>One message of a new thread's hand-over, in its turn (HeldHandOverOrder).</summary>
+    struct HeldTurn
+    {
+        size_t index{ 0 }; // the message's place in the held list
+        bool linked{ false }; // a file that goes with the message handed over right before it, or before other files of that one
+    };
+
+    /// <summary>
+    /// The order in which a new thread's held messages go to its session (§21.17, §21.69): as they were sent, but a file that REPLIES to
+    /// one of them comes right behind it. The first prompt is delivered seconds after it is queued, and a hand-over makes one paced
+    /// Telegram call per message (~1.2 s), so a file handed over in its own place could miss the prompt it was linked to.
+    /// </summary>
+    /// <remarks>
+    /// A reply to a linked file is linked to that file's message; an album's reply counts for every item of the album, since Telegram
+    /// need not repeat it on each. Only a reply to a message held BEFORE the file is followed, so every message comes exactly once
+    /// whatever the list holds.
+    /// </remarks>
+    /// <param name="held">The held messages, in the order they arrived.</param>
+    /// <param name="threadId">Their thread (tells a real reply from Telegram's own, QuotedMessageOf).</param>
+    /// <returns>One turn per held message.</returns>
+    /// <exception cref="std::bad_alloc">If the order cannot be allocated.</exception>
+    inline std::vector<HeldTurn> HeldHandOverOrder(const std::vector<json::Value>& held, int64_t threadId)
+    {
+        const size_t none = held.size();
+        std::vector<bool> file(held.size(), false);
+        std::vector<size_t> to(held.size(), none); // the message each file goes behind, always an earlier one: no circle is possible
+        for (size_t i = 0; i < held.size(); ++i)
+        {
+            file[i] = DroppedFileOf(held[i]).has_value();
+            const json::Value* quoted = file[i] ? QuotedMessageOf(held[i], threadId) : nullptr;
+            const int64_t target = quoted ? quoted->I64At(L"message_id", 0) : 0;
+            for (size_t j = 0; target > 0 && j < i; ++j)
+            {
+                if (held[j].I64At(L"message_id", 0) == target)
+                {
+                    to[i] = j;
+                    break;
+                }
+            }
+        }
+        for (size_t i = 0; i < held.size(); ++i)
+        {
+            const std::wstring album = file[i] && to[i] == none ? held[i].StrAt(L"media_group_id") : std::wstring{};
+            for (size_t j = 0; !album.empty() && j < held.size(); ++j)
+            {
+                if (to[j] < i && held[j].StrAt(L"media_group_id") == album)
+                {
+                    to[i] = to[j];
+                    break;
+                }
+            }
+        }
+        const auto rootOf = [&to, none](size_t i) {
+            while (to[i] != none)
+            {
+                i = to[i];
+            }
+            return i;
+        };
+        std::vector<HeldTurn> order;
+        order.reserve(held.size());
+        for (size_t i = 0; i < held.size(); ++i)
+        {
+            if (to[i] != none)
+            {
+                continue; // it has its turn behind the message it is linked to
+            }
+            order.push_back(HeldTurn{ i, false });
+            for (size_t j = i + 1; j < held.size(); ++j)
+            {
+                if (to[j] != none && rootOf(j) == i)
+                {
+                    order.push_back(HeldTurn{ j, true });
+                }
+            }
+        }
+        return order;
+    }
 
     /// <summary>The files that WAIT in one topic for the user's words (MessagingState::waitingDrops, by thread).</summary>
     struct WaitingDrop
@@ -556,6 +798,7 @@ namespace Agentmaster::Msg
         uint64_t serial{ 0 }; // which waiting this is (a new one of the same topic has another): a late answer to an old notice is told apart
         bool noticeDue{ true }; // post the notice (anew): the files changed since the last one, or none was posted
         std::vector<std::wstring> failed; // the files that could not be taken, as "name: why" (said once, by the next notice)
+        bool late{ false }; // a file replied to a message the session has already: the next notice says why it waits (§21.69, once)
     };
 
     /// <summary>A file's record as JSON (DropFilesFromJson reads it).</summary>
@@ -696,6 +939,7 @@ namespace Agentmaster::Msg
             moved.files.insert(moved.files.end(), w.files.begin(), w.files.end());
             moved.words += (moved.words.empty() || w.words.empty() ? L"" : L"\n") + w.words;
             moved.failed.insert(moved.failed.end(), w.failed.begin(), w.failed.end());
+            moved.late = moved.late || w.late;
             if (w.noticeId > 0) // the new notice takes its place (one still on its way is deleted by its own answer: the serial moved)
             {
                 moved.noticeId = w.noticeId;
@@ -731,6 +975,23 @@ namespace Agentmaster::Msg
         return line.empty() ? std::wstring{ L"photo" } : line;
     }
 
+    /// <summary>
+    /// A message as TEXT, for the places that repeat the user's words to them (a new session given up copies what it held): its words, a
+    /// dropped file by its name, never a temporary path. A file alone gives "📎 photo", so it is not passed over as if nothing was sent.
+    /// </summary>
+    /// <param name="msg">The message (or the one 🚀 made of a voice2text text, whose words may name files already).</param>
+    /// <returns>The text (not escaped); "" for a message with neither words nor a file.</returns>
+    /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+    inline std::wstring MessageForDisplay(const json::Value& msg)
+    {
+        std::wstring out = DropTextForDisplay(MessageWords(msg));
+        if (const auto f = DroppedFileOf(msg))
+        {
+            out += (out.empty() ? L"\U0001F4CE " : L"\n\U0001F4CE ") + DropShownName(f->name);
+        }
+        return out;
+    }
+
     /// <summary>Why a file over the bots' limit is not taken, after its name ("it is 48 MB, and …").</summary>
     /// <param name="bytes">The file's size.</param>
     /// <returns>The reason (no markup, no full stop).</returns>
@@ -739,6 +1000,22 @@ namespace Agentmaster::Msg
     {
         // Rounded up: a file just over the limit must not read "it is 20 MB, and … 20 MB at most".
         return L"it is " + std::to_wstring((bytes + (1 << 20) - 1) >> 20) + L" MB, and Telegram lets a bot download 20 MB at most";
+    }
+
+    /// <summary>
+    /// Why a bot cannot download this file at all, known before any try. Asked wherever a file is taken, also where nothing is downloaded yet
+    /// (a voice2text text): the user must hear it when they send the file, not when its prompt goes.
+    /// </summary>
+    /// <param name="f">The file.</param>
+    /// <returns>The reason, without markup or a full stop; "" when it can be downloaded.</returns>
+    /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+    inline std::wstring DropUnusableWhy(const DroppedFile& f)
+    {
+        if (f.size > static_cast<int64_t>(kDropMaxBytes))
+        {
+            return DropTooLargeWhy(f.size);
+        }
+        return f.fileId.empty() ? std::wstring{ L"Telegram named no file to download" } : std::wstring{};
     }
 
     /// <summary>The reply when no file of a message could be taken: nothing went to the session.</summary>
@@ -753,6 +1030,23 @@ namespace Agentmaster::Msg
             html += (i ? L"\n" : L"") + TgEscapeHtml(failed[i]);
         }
         return html + (failed.size() == 1 ? L"." : L"") + L"\nNothing went to the session.";
+    }
+
+    /// <summary>
+    /// The reply to files sent as a REPLY that a bot may not download (DropTooLargeWhy), one line each: they are linked to nothing, while
+    /// the rest of their album is (§21.69).
+    /// </summary>
+    /// <param name="refused">The files, each as "name: why" (not escaped; not empty).</param>
+    /// <returns>Telegram HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+    inline std::wstring DropNotLinkedHtml(const std::vector<std::wstring>& refused)
+    {
+        std::wstring html;
+        for (const auto& f : refused)
+        {
+            html += (html.empty() ? L"\U0001F4CE Not linked \x2014 " : L"\n\U0001F4CE Not linked \x2014 ") + TgEscapeHtml(f) + L".";
+        }
+        return html;
     }
 
     /// <summary>The reply under a file whose caption is one of the bot's own commands: neither is done, and it says how to do each.</summary>
@@ -789,6 +1083,11 @@ namespace Agentmaster::Msg
         if (!w.words.empty())
         {
             return html + L" Your prompt waits: send it without the rest?";
+        }
+        if (w.late)
+        {
+            // §21.69: it was sent as a reply, so the user expects it with that message. Said, or they would wait for an answer about it.
+            html += one ? L" The message it replies to is with Claude already." : L" The message they reply to is with Claude already.";
         }
         return html + (one ? L" Your next message here goes with it." : L" Your next message here goes with them.");
     }

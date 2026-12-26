@@ -13,6 +13,12 @@
 //                by /steer, taken by an open question card, asked about as backlog); without, the file WAITS for the next plain message
 //                (_joinWaitingDrop) and _dropTick posts the notice with ▶ Send it alone and 🗑 Drop it
 //
+// The way of a file sent as a REPLY (§21.69; the user, 2026-12-26: "they are 'linked' to that message and will be attached to the prompt I
+// sent"): when that message still waits in the queue, the file becomes a part of its prompt right away (_dropLink) and is downloaded in the
+// background (_dropFetchAhead); nothing waits for the download, since the check before the send fetches what is not in yet. When what it
+// replies to may still be in the topic's lane, it is held behind that. When Claude has the message already, it waits for the next one, and
+// the notice says why. In the voice2text topic the same reply links it to a text (_dropInVoiceText → Messaging.VoiceText.cpp).
+//
 // The copies are TEMPORARY (the user's pick): deleted once Windows has restarted, and one that a waiting prompt still needs is fetched
 // from Telegram again just before that prompt goes (_dropFetchMissing).
 
@@ -28,6 +34,7 @@
 #include <chrono>
 #include <iterator>
 #include <unordered_set>
+#include <utility>
 
 #include "ClaudeSpawn.h" // LogNav, ShortId, LogSwallowedException
 #include "SessionRegistry.h"
@@ -42,6 +49,8 @@ namespace Agentmaster::Msg
         constexpr size_t kPendingDropsMax = 60;
         /// <summary>The most refused albums remembered: each is needed only for the second its other items take to come.</summary>
         constexpr size_t kRefusedAlbumsMax = 20;
+        /// <summary>The same for the albums that were linked (LinkedAlbum).</summary>
+        constexpr size_t kLinkedAlbumsMax = 20;
 
         /// <summary>Now, as Unix ms.</summary>
         /// <returns>The time.</returns>
@@ -110,7 +119,8 @@ namespace Agentmaster::Msg
             }
             ::CreateDirectoryW(path.substr(0, tag).c_str(), nullptr); // there already, nearly always: the create below tells
             ::CreateDirectoryW(path.substr(0, leaf).c_str(), nullptr);
-            const std::wstring part = path + L".part";
+            // Each thread writes a part file of its own: the drop thread and the check before a send may fetch one file side by side.
+            const std::wstring part = path + L"." + std::to_wstring(::GetCurrentThreadId()) + L".part";
             DWORD error = ERROR_SUCCESS;
             const HANDLE file = ::CreateFileW(part.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
             if (file == INVALID_HANDLE_VALUE)
@@ -129,13 +139,20 @@ namespace Agentmaster::Msg
                     error = ERROR_DISK_FULL; // WriteFile succeeds with fewer bytes only when no more fit
                 }
                 ::CloseHandle(file);
+                bool there = false;
                 if (error == ERROR_SUCCESS && !::MoveFileExW(part.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING))
                 {
                     error = ::GetLastError();
+                    // The other thread put the same file there a moment ago, and Claude may be reading it already: that one serves.
+                    there = ::GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
                 }
                 if (error != ERROR_SUCCESS)
                 {
                     ::DeleteFileW(part.c_str());
+                }
+                if (there)
+                {
+                    return {};
                 }
             }
             if (error == ERROR_SUCCESS)
@@ -144,21 +161,6 @@ namespace Agentmaster::Msg
             }
             return error == ERROR_DISK_FULL ? std::wstring{ L"the PC's temp folder is full" } : L"the PC could not save it in its temp folder (error " + std::to_wstring(error) + L")";
         }
-
-        /// <summary>The paths of files, in order (what AddDropMentions takes).</summary>
-        /// <param name="files">The files.</param>
-        /// <returns>The paths.</returns>
-        /// <exception cref="std::bad_alloc">If the list cannot be allocated.</exception>
-        std::vector<std::wstring> PathsOf(const std::vector<DropFile>& files)
-        {
-            std::vector<std::wstring> paths;
-            paths.reserve(files.size());
-            for (const auto& f : files)
-            {
-                paths.push_back(f.path);
-            }
-            return paths;
-        }
     }
 
     // ===== taking a file ===================================================================================================
@@ -166,6 +168,18 @@ namespace Agentmaster::Msg
     std::wstring MessagingService::_dropPathFor(int64_t messageId, const DroppedFile& f) const
     {
         return DropRootFolder() + L"\\" + DropProfileTag(_profile) + L"\\" + SafeDropFileName(messageId, f);
+    }
+
+    DropFile MessagingService::_dropFileOf(const json::Value& msg, const DroppedFile& f, bool eyes) const
+    {
+        DropFile file;
+        file.messageId = msg.I64At(L"message_id", 0);
+        file.fileId = f.fileId;
+        file.uniqueId = f.uniqueId;
+        file.name = f.name;
+        file.path = _dropPathFor(file.messageId, f);
+        file.eyes = eyes;
+        return file;
     }
 
     void MessagingService::_dropAddLocked(DropBatch& b, const json::Value& msg, const DroppedFile& f, std::wstring path)
@@ -178,16 +192,8 @@ namespace Agentmaster::Msg
         item.file.path = std::move(path);
         item.file.eyes = b.items.empty(); // the first message wears the 👀 (Telegram puts an album's reaction on its first item anyway)
         item.size = f.size;
-        if (f.size > static_cast<int64_t>(kDropMaxBytes))
-        {
-            item.settled = true;
-            item.why = DropTooLargeWhy(f.size);
-        }
-        else if (f.fileId.empty())
-        {
-            item.settled = true;
-            item.why = L"Telegram named no file to download";
-        }
+        item.why = DropUnusableWhy(f);
+        item.settled = !item.why.empty();
         const DropCaption caption = ReadDropCaption(msg.StrAt(L"caption"));
         if (caption.kind == DropCaptionKind::Prompt || caption.kind == DropCaptionKind::Steer)
         {
@@ -290,18 +296,22 @@ namespace Agentmaster::Msg
         return true;
     }
 
-    bool MessagingService::_dropTake(const json::Value& msg, const std::wstring& sessionId, int64_t threadId, bool bindHandingOver, bool edited, bool heldByNewThread)
+    bool MessagingService::_dropTake(const json::Value& msg, const std::wstring& sessionId, int64_t threadId, bool bindHandingOver, bool edited, bool heldByNewThread, bool fromLane)
     {
         const std::optional<DroppedFile> file = DroppedFileOf(msg);
         if (!file)
         {
             return false;
         }
+        const int64_t messageId = msg.I64At(L"message_id", 0);
+        if (fromLane && !edited)
+        {
+            _dropForgetPending({ messageId }); // recorded when it was held there; a download it still needs records it anew
+        }
         if (!edited && _dropJoinAlbum(msg, *file, threadId))
         {
             return true;
         }
-        const int64_t messageId = msg.I64At(L"message_id", 0);
         const std::wstring album = msg.StrAt(L"media_group_id");
         DropRoute route = DropRoute::Take;
         {
@@ -316,9 +326,18 @@ namespace Agentmaster::Msg
                 _holdForNewThread(threadId, msg, true); // the wizard's copy takes the edit
                 return true;
             }
+            if (route == DropRoute::LinkToText)
+            {
+                return false; // one that waits in the lane takes the edit there (the caller asks it); a text keeps the words it got
+            }
             // In a session's topic: a file still coming in or waiting, else (false) the caller looks in the bind that still hands over and
             // for a queued prompt, as for any edited message.
             return (route != DropRoute::Take && route != DropRoute::HoldInBind) || _dropEdited(msg, *file, sessionId, threadId);
+        }
+        if (route == DropRoute::LinkToText)
+        {
+            _dropInVoiceText(msg, threadId, fromLane); // before the refusals: a caption there is words, whatever it looks like, and nothing is downloaded yet
+            return true;
         }
 
         // Everything that refuses a file, BEFORE a download or a folder pick: its thread, a caption that is a command, its size, a closed
@@ -367,10 +386,16 @@ namespace Agentmaster::Msg
             _holdForNewThread(threadId, msg, false); // 👀 and the picker; the hand-over brings it back with the session
             return true;
         }
+        const DropLinked linked = _dropLink(msg, *file, sessionId, threadId, heldByNewThread, fromLane);
+        if (linked == DropLinked::Done)
+        {
+            return true; // §21.69: it goes with the message it replies to
+        }
 
         auto batch = std::make_shared<DropBatch>();
         batch->threadId = threadId;
         batch->album = album;
+        batch->late = linked == DropLinked::Late;
         batch->quietMs = album.empty() ? 0 : (heldByNewThread ? kDropHeldAlbumQuietMs : kDropAlbumQuietMs);
         _dropAddLocked(*batch, msg, *file, _dropPathFor(messageId, *file)); // nobody else has the batch yet: no lock needed
         VoiceLaneItem item;
@@ -390,7 +415,15 @@ namespace Agentmaster::Msg
             if (!stopping)
             {
                 item.seq = ++_voiceSeq;
-                _voiceLanes[threadId].push_back(std::move(item)); // read in its turn; its download starts now
+                auto& lane = _voiceLanes[threadId]; // read in its turn; its download starts now
+                if (fromLane)
+                {
+                    lane.push_front(std::move(item)); // this IS its turn: what was sent after it waits in the lane already
+                }
+                else
+                {
+                    lane.push_back(std::move(item));
+                }
                 _dropBatches.push_back(batch);
             }
         }
@@ -407,6 +440,276 @@ namespace Agentmaster::Msg
              L" KB" + (album.empty() ? L"" : L", an album") + (words == 0 ? L", no caption" : L", caption " + std::to_wstring(words) + L" chars") + L")");
         LogNav(L"remote telegram file " + ShortId(sessionId) + L" msg=" + std::to_wstring(messageId) + (words == 0 ? L" no-caption" : L" caption"));
         return true;
+    }
+
+    // ===== a file sent as a reply (§21.69) =================================================================================
+
+    MessagingService::DropLinked MessagingService::_dropLink(const json::Value& msg, const DroppedFile& file, const std::wstring& sessionId, int64_t threadId, bool heldByNewThread, bool fromLane)
+    {
+        const DropCaption caption = ReadDropCaption(msg.StrAt(L"caption"));
+        if (caption.kind == DropCaptionKind::Refused || caption.kind == DropCaptionKind::Steer || (!caption.words.empty() && caption.words.front() == L'/'))
+        {
+            return DropLinked::No; // a command is a prompt of its own: in the middle of another one it would be plain words
+        }
+        const int64_t messageId = msg.I64At(L"message_id", 0);
+        const std::wstring album = msg.StrAt(L"media_group_id");
+        const json::Value* quoted = QuotedMessageOf(msg, threadId);
+        const int64_t repliedTo = quoted ? quoted->I64At(L"message_id", 0) : 0;
+        std::optional<LinkedAlbum> before; // an earlier item of its album is linked already: it follows that one
+        bool behindLane = false; // the topic's lane still holds something: what it replies to may be in there
+        bool behindAlbum = false; // ... or an earlier item of its album is
+        {
+            std::lock_guard lk{ _voiceMtx };
+            const auto known = std::find_if(_dropLinkedAlbums.begin(), _dropLinkedAlbums.end(), [&](const LinkedAlbum& a) { return !album.empty() && a.threadId == threadId && a.album == album; });
+            if (known != _dropLinkedAlbums.end())
+            {
+                before = *known;
+            }
+            if (const auto lane = _voiceLanes.find(threadId); !fromLane && lane != _voiceLanes.end())
+            {
+                behindLane = true;
+                behindAlbum = std::any_of(lane->second.begin(), lane->second.end(), [&album](const VoiceLaneItem& x) {
+                    return !album.empty() && !x.isVoice && !x.drop && x.msg.StrAt(L"media_group_id") == album;
+                });
+            }
+        }
+        if (repliedTo <= 0 && !before && !behindAlbum)
+        {
+            return DropLinked::No; // the usual case: it replies to nothing
+        }
+        QueueReplyTarget target;
+        {
+            std::lock_guard lk{ _mtx };
+            target = _queueReplyTargetLocked(repliedTo);
+        }
+        std::wstring promptId; // the waiting prompt it goes with
+        bool went = false; // Claude has that message already
+        if (const auto s = _session(sessionId))
+        {
+            // The newest first: a message that was queued again stands in the queue twice, and only the last one can still wait.
+            for (auto q = s->queue.rbegin(); q != s->queue.rend() && promptId.empty(); ++q)
+            {
+                if (!IsTopicPrompt(*q) || !(before ? q->id == before->promptId : QueueReplyMeans(target, *q)))
+                {
+                    continue;
+                }
+                std::wstring folder;
+                if (!PromptWaits(*q))
+                {
+                    went = went || q->status == PromptStatus::Sent;
+                }
+                else if (!ParseAddDirCommandText(q->text, folder)) // /add-dir's argument is a folder: a file behind it would break the path
+                {
+                    promptId = q->id;
+                }
+            }
+        }
+        if (!promptId.empty())
+        {
+            const std::wstring why = DropUnusableWhy(file); // a file of an album only: one sent alone was refused before this
+            const DropFile copy = _dropFileOf(msg, file, false);
+            const std::vector<std::wstring> paths = why.empty() ? std::vector<std::wstring>{ copy.path } : std::vector<std::wstring>{};
+            if (why.empty())
+            {
+                _dropFetchAhead({ copy }); // before the prompt names it: the prompt may go the moment it does
+            }
+            LinkedAlbum now{ album, threadId, promptId, 0, before ? before->partId : 0 };
+            bool linked = false;
+            std::wstring_view mark; // the reaction its part shows from now on ("" = the one it has)
+            std::vector<int64_t> ids;
+            _registry->Update(sessionId, [&](SessionInfo& live) {
+                const auto q = std::find_if(live.queue.begin(), live.queue.end(), [&promptId](const QueuedPrompt& x) { return x.id == promptId; });
+                if (q == live.queue.end() || !PromptWaits(*q))
+                {
+                    return; // it went since the look above: the scheduler read its text in the update that marked it sent
+                }
+                now.behind = before ? before->behind : PromptHasMessage(*q, target.messageId) ? target.messageId : target.standsFor;
+                if (!paths.empty() || !caption.words.empty())
+                {
+                    const std::wstring_view had = now.partId == 0 ? std::wstring_view{} : WaitingMarkOf(*q, now.partId);
+                    now.partId = LinkDropToPrompt(*q, now.behind, now.partId, messageId, caption.words, paths);
+                    mark = WaitingMarkOf(*q, now.partId);
+                    mark = mark == had ? std::wstring_view{} : mark; // an album wears one for all of its items
+                }
+                ids = PromptMessageIds(*q);
+                live.readUnixMs = WallMs(); // any action in a topic marks its session READ on the PC
+                linked = true;
+            });
+            if (linked)
+            {
+                if (!album.empty())
+                {
+                    std::lock_guard lk{ _voiceMtx };
+                    _dropLinkedAlbums.erase(std::remove_if(_dropLinkedAlbums.begin(), _dropLinkedAlbums.end(), [&now](const LinkedAlbum& a) { return a.threadId == now.threadId && a.album == now.album; }),
+                                            _dropLinkedAlbums.end());
+                    _dropLinkedAlbums.push_back(now);
+                    if (_dropLinkedAlbums.size() > kLinkedAlbumsMax)
+                    {
+                        _dropLinkedAlbums.pop_front();
+                    }
+                }
+                {
+                    std::lock_guard lk{ _mtx };
+                    const int64_t was = before ? before->partId : 0;
+                    if (was != 0 && was != now.partId)
+                    {
+                        // This item has the caption, so the part is named by it now: what stood for the old name stands for the new one.
+                        for (auto& pair : _voiceEchoNotes)
+                        {
+                            pair.second = pair.second == was ? now.partId : pair.second;
+                        }
+                        _voiceEchoNotes[was] = now.partId;
+                    }
+                    if (now.partId != 0 && now.partId != messageId)
+                    {
+                        _voiceEchoNotes[messageId] = now.partId; // a ❌ or ➕ REPLY to any picture of the album means its part (§21.57.7)
+                    }
+                    while (_voiceEchoNotes.size() > kVoiceEchoNotesMax)
+                    {
+                        _voiceEchoNotes.erase(_voiceEchoNotes.begin());
+                    }
+                    ++_ticketGen[promptId]; // its line names the file
+                    _stateDirty = true;
+                    _tickRequested = true;
+                }
+                _tickCv.notify_all();
+                _noteReactedWhere(promptId, sessionId, std::move(ids)); // its mark comes off with the prompt's, by whatever way that leaves the queue
+                if (!mark.empty())
+                {
+                    _react(now.partId, mark);
+                }
+                if (!why.empty())
+                {
+                    _reply(threadId, DropNotLinkedHtml({ DropShownName(file.name) + L": " + why }), false, json::Value{}, messageId);
+                }
+                _noteTopicPosted(threadId); // the user's message is the bottom of the topic now: the sticky card follows it (§21.5)
+                _log(L"[msg] " + ShortId(sessionId) + L" file message " + std::to_wstring(messageId) + L" replies to a waiting message (" + DropShownName(file.name) + L", " +
+                     std::to_wstring(file.size / 1024) + L" KB, caption " + std::to_wstring(caption.words.size()) + L" chars): " +
+                     (why.empty() ? std::wstring{ L"linked to" } : L"not taken (" + why + L"); its caption, if any, goes with") + L" prompt " + ShortId(promptId));
+                LogNav(L"remote telegram file " + ShortId(sessionId) + L" msg=" + std::to_wstring(messageId) + L" -> linked");
+                return DropLinked::Done;
+            }
+            went = true;
+        }
+        if (behindLane && (behindAlbum || !went))
+        {
+            // What it replies to is not in the queue. It may be on its way there: a typed message, a voice note or another file that the lane
+            // still holds. So it waits behind them, and asks again in its turn.
+            _dropNotePending(threadId, msg); // before the tick can take it out again: a record made after that would never be forgotten
+            if (_holdInLane(msg, sessionId, threadId, false, heldByNewThread))
+            {
+                _react(messageId, kVoiceHeardMark);
+                _registry->UpdateQuiet(sessionId, [](SessionInfo& s) { s.readUnixMs = WallMs(); });
+                _log(L"[msg] " + ShortId(sessionId) + L" file message " + std::to_wstring(messageId) + L" waits behind what its topic still works on: it may reply to that");
+                return DropLinked::Done;
+            }
+            _dropForgetPending({ messageId });
+            return _dropLink(msg, file, sessionId, threadId, heldByNewThread, true); // the lane ran empty meanwhile: what was in it can be found now
+        }
+        return went && caption.words.empty() ? DropLinked::Late : DropLinked::No; // with words of its own it is a prompt of its own
+    }
+
+    void MessagingService::_dropFetchAhead(const std::vector<DropFile>& files)
+    {
+        auto batch = std::make_shared<DropBatch>(); // in no lane: nobody reads it, and nothing waits for it
+        for (const auto& f : files)
+        {
+            DropItem item;
+            item.file = f;
+            item.file.eyes = false; // only the record that puts a mark says so
+            {
+                std::lock_guard lk{ _mtx };
+                RememberDropFile(_state.dropFiles, item.file);
+                _stateDirty = true;
+            }
+            if (::GetFileAttributesW(f.path.c_str()) == INVALID_FILE_ATTRIBUTES)
+            {
+                batch->items.push_back(std::move(item));
+            }
+        }
+        if (batch->items.empty())
+        {
+            return;
+        }
+        {
+            std::lock_guard lk{ _voiceMtx };
+            if (_voiceStopping)
+            {
+                return; // the check before the prompt's send fetches them (_dropFetchMissing)
+            }
+            _dropBatches.push_back(std::move(batch));
+        }
+        _dropCv.notify_all();
+    }
+
+    void MessagingService::_dropPutWaiting(int64_t threadId, const std::wstring& sessionId, const std::vector<DropFile>& files, const std::wstring& words, const std::vector<std::wstring>& failed, bool late)
+    {
+        std::lock_guard lk{ _mtx };
+        WaitingDrop& w = _state.waitingDrops[threadId];
+        if (w.files.empty())
+        {
+            w.serial = ++_dropSerial;
+        }
+        w.sessionId = sessionId;
+        w.files.insert(w.files.end(), files.begin(), files.end());
+        w.words += (w.words.empty() || words.empty() ? L"" : L"\n") + words;
+        w.failed.insert(w.failed.end(), failed.begin(), failed.end());
+        w.late = w.late || late;
+        w.noticeDue = true;
+        _stateDirty = true;
+    }
+
+    void MessagingService::_dropWaitAgain(const std::wstring& sessionId, const std::vector<RemotePromptPart>& parts)
+    {
+        const int64_t threadId = _threadOf(sessionId);
+        std::vector<DropFile> files;
+        std::wstring words;
+        for (const auto& part : parts)
+        {
+            if (!part.linked || threadId <= 0)
+            {
+                continue;
+            }
+            const std::wstring own = DropWordsOf(part.text);
+            words += (words.empty() || own.empty() ? L"" : L"\n") + own;
+            bool first = true;
+            for (const std::wstring& path : DropPathsIn(part.text))
+            {
+                DropFile f;
+                f.messageId = part.messageId;
+                f.name = DropNameOfPath(path); // one the bot no longer remembers still has its copy, and a name in it
+                {
+                    std::lock_guard lk{ _mtx };
+                    const auto& known = _state.dropFiles;
+                    if (const auto it = std::find_if(known.begin(), known.end(), [&path](const DropFile& x) { return x.path == path; }); it != known.end())
+                    {
+                        f = *it;
+                    }
+                }
+                f.path = path;
+                f.eyes = std::exchange(first, false); // a part is one message, or an album, which wears one mark
+                files.push_back(std::move(f));
+            }
+        }
+        if (files.empty())
+        {
+            return;
+        }
+        for (const auto& f : files)
+        {
+            if (f.eyes)
+            {
+                _react(f.messageId, kVoiceHeardMark); // 👀 again instead of the prompt's 🤝: it waits for the user
+            }
+        }
+        _dropPutWaiting(threadId, sessionId, files, words, {}, false);
+        {
+            std::lock_guard lk{ _mtx };
+            _tickRequested = true; // the notice says so now, not a period later
+        }
+        _tickCv.notify_all();
+        _log(L"[msg] " + ShortId(sessionId) + L" " + std::to_wstring(files.size()) + L" linked file(s) lost the words they were sent with: they wait for others");
+        LogNav(L"remote telegram file " + ShortId(sessionId) + L" -> waits again files=" + std::to_wstring(files.size()));
     }
 
     bool MessagingService::_dropEdited(const json::Value& msg, const DroppedFile& file, const std::wstring& sessionId, int64_t threadId)
@@ -485,7 +788,7 @@ namespace Agentmaster::Msg
             return false; // sent meanwhile (a tap, a message)
         }
         json::Value said = msg;
-        said.Set(L"text", json::Value::MkStr((caption.kind == DropCaptionKind::Steer ? L"/steer " : L"") + AddDropMentions(caption.words, PathsOf(w->files))));
+        said.Set(L"text", json::Value::MkStr((caption.kind == DropCaptionKind::Steer ? L"/steer " : L"") + AddDropMentions(caption.words, DropPathsOf(w->files))));
         said.Set(std::wstring{ kDropMessageKey }, json::Value::MkBool(true));
         said.Set(L"am_voice_live", json::Value::MkBool(true)); // the edit is live, however old the message is
         _handleTopicMessage(sessionId, said, threadId);
@@ -500,14 +803,38 @@ namespace Agentmaster::Msg
             _openNewSessionThread(L"", msg, 0, true);
             return;
         }
+        _dropGatherAlbum(album, 0, msg); // _dropTick opens the thread once no more items came
+    }
+
+    void MessagingService::_dropGatherAlbum(const std::wstring& album, int64_t threadId, const json::Value& msg)
+    {
         std::lock_guard lk{ _voiceMtx };
-        auto it = std::find_if(_dropMainAlbums.begin(), _dropMainAlbums.end(), [&](const MainViewAlbum& a) { return a.album == album; });
-        if (it == _dropMainAlbums.end())
+        auto it = std::find_if(_dropGathered.begin(), _dropGathered.end(), [&](const GatheredAlbum& a) { return a.threadId == threadId && a.album == album; });
+        if (it == _dropGathered.end())
         {
-            it = _dropMainAlbums.insert(_dropMainAlbums.end(), MainViewAlbum{ album, {}, 0 });
+            it = _dropGathered.insert(_dropGathered.end(), GatheredAlbum{ album, threadId, {}, 0 });
         }
         it->messages.push_back(msg);
-        it->closeAtMs = UptimeMs() + kDropAlbumQuietMs; // _dropTick opens the thread once no more items came
+        it->closeAtMs = UptimeMs() + kDropAlbumQuietMs;
+    }
+
+    void MessagingService::_dropInVoiceText(const json::Value& msg, int64_t threadId, bool fromLane)
+    {
+        json::Value own = msg;
+        if (const int64_t note = msg.Find(kVoiceTextRepliedToKey) ? 0 : _voiceTextRepliedTo(msg, threadId); note > 0)
+        {
+            own.Set(std::wstring{ kVoiceTextRepliedToKey }, json::Value::MkNum(static_cast<double>(note)));
+        }
+        if (!fromLane && _holdInLane(own, {}, threadId, false, false))
+        {
+            return; // behind a voice note that is still being transcribed: it may reply to that very note, whose text is not there yet
+        }
+        if (const std::wstring album = msg.StrAt(L"media_group_id"); !album.empty())
+        {
+            _dropGatherAlbum(album, threadId, own);
+            return;
+        }
+        _takeVoiceTextFiles({ own }, threadId);
     }
 
     // ===== the drop thread =================================================================================================
@@ -792,20 +1119,7 @@ namespace Agentmaster::Msg
                 {
                     _react(first, L""); // the 👀 is on the album's first message, and that one is not among the waiting files
                 }
-                {
-                    std::lock_guard lk{ _mtx };
-                    WaitingDrop& w = _state.waitingDrops[threadId];
-                    if (w.files.empty())
-                    {
-                        w.serial = ++_dropSerial;
-                    }
-                    w.sessionId = item.sessionId;
-                    w.files.insert(w.files.end(), in.begin(), in.end());
-                    w.words += (w.words.empty() || b.words.empty() ? L"" : L"\n") + b.words;
-                    w.failed.insert(w.failed.end(), failed.begin(), failed.end());
-                    w.noticeDue = true;
-                    _stateDirty = true;
-                }
+                _dropPutWaiting(threadId, item.sessionId, in, b.words, failed, b.late);
                 _dropForgetPending(ids);
                 LogNav(L"remote telegram file " + ShortId(item.sessionId) + L" -> waits files=" + std::to_wstring(in.size()) + (failed.empty() ? L"" : L" not-taken=" + std::to_wstring(failed.size())));
                 return;
@@ -816,7 +1130,7 @@ namespace Agentmaster::Msg
             }
             // The message, read as the text it stands for: every rule of a typed one applies but the three no file can be (kDropMessageKey).
             json::Value said = b.message;
-            said.Set(L"text", json::Value::MkStr((b.steer ? L"/steer " : L"") + AddDropMentions(b.words, PathsOf(in))));
+            said.Set(L"text", json::Value::MkStr((b.steer ? L"/steer " : L"") + AddDropMentions(b.words, DropPathsOf(in))));
             said.Set(std::wstring{ kDropMessageKey }, json::Value::MkBool(true));
             if (item.liveAtArrival)
             {
@@ -882,13 +1196,13 @@ namespace Agentmaster::Msg
                 _dropResume();
             }
 
-            // The main view's albums that are complete, and the topics whose lane still holds something (no notice before it is read).
-            std::vector<MainViewAlbum> albums;
+            // The gathered albums that are complete, and the topics whose lane still holds something (no notice before it is read).
+            std::vector<GatheredAlbum> albums;
             std::unordered_set<int64_t> busy;
             {
                 std::lock_guard lk{ _voiceMtx };
                 const int64_t now = UptimeMs();
-                for (auto it = _dropMainAlbums.begin(); it != _dropMainAlbums.end();)
+                for (auto it = _dropGathered.begin(); it != _dropGathered.end();)
                 {
                     if (now < it->closeAtMs)
                     {
@@ -896,7 +1210,7 @@ namespace Agentmaster::Msg
                         continue;
                     }
                     albums.push_back(std::move(*it));
-                    it = _dropMainAlbums.erase(it);
+                    it = _dropGathered.erase(it);
                 }
                 for (const auto& [thread, lane] : _voiceLanes)
                 {
@@ -908,6 +1222,11 @@ namespace Agentmaster::Msg
             }
             for (const auto& a : albums)
             {
+                if (a.threadId != 0)
+                {
+                    _takeVoiceTextFiles(a.messages, a.threadId);
+                    continue;
+                }
                 _openNewSessionThread(L"", a.messages.front(), 0, true, { a.messages.begin() + 1, a.messages.end() });
             }
 
@@ -978,6 +1297,7 @@ namespace Agentmaster::Msg
                     notices.push_back(Notice{ thread, w.serial, DropNoticeHtml(w), DropNoticeButtons(w), w.noticeId, w.noticeAtMs, w.files.back().messageId });
                     w.noticeDue = false;
                     w.failed.clear();
+                    w.late = false;
                     w.noticeId = -1;
                     _stateDirty = true;
                 }
@@ -1095,7 +1415,7 @@ namespace Agentmaster::Msg
             return std::nullopt;
         }
         LogNav(L"remote telegram file thread=" + std::to_wstring(threadId) + L" -> joined files=" + std::to_wstring(w->files.size()));
-        return (steer ? L"/steer " : L"") + AddDropMentions(steer ? cmd.args : cmd.text, PathsOf(w->files));
+        return (steer ? L"/steer " : L"") + AddDropMentions(steer ? cmd.args : cmd.text, DropPathsOf(w->files));
     }
 
     std::wstring MessagingService::_onDropTap(const std::wstring& data, int64_t threadId, int64_t messageId)
@@ -1132,7 +1452,7 @@ namespace Agentmaster::Msg
             LogNav(L"remote telegram file " + ShortId(sessionId) + L" dropped files=" + std::to_wstring(w->files.size()));
             return L"\U0001F5D1 Dropped.";
         }
-        if (_queueRemotePrompt(sessionId, AddDropMentions(w->words, PathsOf(w->files)), w->files.front().messageId, threadId, false))
+        if (_queueRemotePrompt(sessionId, AddDropMentions(w->words, DropPathsOf(w->files)), w->files.front().messageId, threadId, false))
         {
             LogNav(L"remote telegram file " + ShortId(sessionId) + L" sent alone files=" + std::to_wstring(w->files.size()));
             return L"\x25B6 Queued.";

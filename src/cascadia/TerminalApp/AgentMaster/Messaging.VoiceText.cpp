@@ -6,14 +6,16 @@
 // a message shows, every rule of the buttons, the texts) is MessagingVoiceText.h; the note's way in is the voice path
 // (Messaging.Voice.cpp: _voiceTake routes it here by DecideVoiceNoteRoute's TranscribeForText, _voiceRun gives it the fleet's
 // vocabulary, _voiceDeliver hands its words to _voiceTextPost, or to _takeVoiceTextReply when the note replies to a text). A TYPED message
-// needs none of that (_takeVoiceTextTyped): its words are a text at once, or are added to the text it replies to. Plain C++ (no WinRT,
-// no PCH).
+// needs none of that (_takeVoiceTextTyped): its words are a text at once, or are added to the text it replies to. A picture, a file or a
+// video sent as a reply is LINKED to the text (§21.69: _takeVoiceTextFiles; Messaging.Drop.cpp's _dropInVoiceText brings it here), and 🚀
+// sends the words with it. Nothing is downloaded before 🚀. Plain C++ (no WinRT, no PCH).
 //
 // The threads:
 //   tick   _ensureVoiceTextTopic (the topic made when missing, checked once per start); _voiceTextPost (a note's words); _voiceTextSync:
-//          whatever does not stand where it should, or does not show what it should, is posted again or edited, one message at a time
-//   poll   _onVoiceTextTap: the buttons; _handleVoiceTextMessage: an edit from the input box, typed words, /words; the editor page's answer
-//          (_onVoiceTextSheetData); an edit or /words written in the chat's "All" view (_takeVoiceTextElsewhere)
+//          whatever does not stand where it should, or does not show what it should, is posted again or edited, one message at a time; an
+//          album of files, once it is complete, and a file that waited behind a voice note (_takeVoiceTextFiles)
+//   poll   _onVoiceTextTap: the buttons; _handleVoiceTextMessage: an edit from the input box, typed words, /words; a file; the editor page's
+//          answer (_onVoiceTextSheetData); an edit or /words written in the chat's "All" view (_takeVoiceTextElsewhere)
 //   send   the answers: _onVoiceTextPosted, _onVoiceTextPostedAgain, _onVoiceTextShown, and the second halves of the steps (a move, a
 //          merge, 🚀)
 //   worker _runVoiceTextRewrite (Claude changes a text); the new thread's picker (_holdForNewThread)
@@ -30,6 +32,7 @@
 //   - a step between two messages changes the records only when Telegram has taken it, and its texts are `busy` until then;
 //   - new words that find their text busy wait for it, in the order they were sent in; ones that cannot be used are told, and shown when
 //     nothing else shows them — a typed reply's become a text of their own;
+//   - a file's own message is never deleted: one that could not be linked still stands in the chat, with the reason under it;
 //   - a message found deleted takes its text with it only if the chat had shown those very words (VoiceTextWords::unseen).
 
 #include "Messaging.h"
@@ -40,13 +43,15 @@
 #include <cstdint>
 #include <functional>
 #include <initializer_list>
+#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
 #include <vector>
 
 #include "ClaudeSpawn.h" // LogNav, LogSwallowedException
-#include "MessagingNewThread.h" // NewThreadNameForMessage
+#include "MessagingDrop.h" // DroppedFileOf, AddDropMentions, DropMessageFor (§21.69)
+#include "MessagingNewThread.h" // NewThreadNameForMessage, kNewThreadHeldMax
 #include "MessagingVoiceText.h"
 
 namespace Agentmaster::Msg
@@ -116,21 +121,17 @@ namespace Agentmaster::Msg
         }
 
         /// <summary>
-        /// The message a message REPLIES to (0 = none). ⚠ In a topic every message carries a reply_to_message: with nothing quoted it is the
-        /// topic's creation message, whose id is the thread's.
+        /// Whether a message replies to one of the BOT's: words that do were meant to be added somewhere, and the user must hear when they were
+        /// not. A reply to a message of their own says nothing of the kind: that one has no text any more, or it never had one.
         /// </summary>
         /// <param name="msg">The message.</param>
         /// <param name="threadId">Its topic.</param>
-        /// <returns>The quoted message, or null.</returns>
-        const json::Value* QuotedMessage(const json::Value& msg, int64_t threadId)
+        /// <returns>True when it quotes a bot's message.</returns>
+        bool RepliesToBot(const json::Value& msg, int64_t threadId)
         {
-            const json::Value* quoted = msg.Find(L"reply_to_message");
-            if (!quoted || quoted->type != json::Value::Type::Obj)
-            {
-                return nullptr;
-            }
-            const int64_t id = quoted->I64At(L"message_id", 0);
-            return id <= 0 || id == threadId || quoted->Find(L"forum_topic_created") ? nullptr : quoted;
+            const json::Value* quoted = QuotedMessageOf(msg, threadId);
+            const json::Value* from = quoted ? quoted->Find(L"from") : nullptr;
+            return from && from->type == json::Value::Type::Obj && from->BoolAt(L"is_bot", false);
         }
     }
 
@@ -317,7 +318,7 @@ namespace Agentmaster::Msg
         _saveStateIfDirty(false);
     }
 
-    void MessagingService::_voiceTextPost(int64_t threadId, int64_t noteMessageId, const std::wstring& text, const std::wstring& correctionError)
+    void MessagingService::_voiceTextPost(int64_t threadId, int64_t noteMessageId, const std::wstring& text, const std::wstring& correctionError, const std::vector<DropFile>& files)
     {
         const std::wstring words = NormalizeVoiceTextWords(text);
         if (words.empty())
@@ -338,6 +339,7 @@ namespace Agentmaster::Msg
                 VoiceTextEntry e;
                 e.words.noteMessageId = noteMessageId;
                 e.words.text = words;
+                e.words.files = files;
                 e.words.unseen = true; // until Telegram has taken it: a restart before that posts it then
                 AppendVoiceTextEntry(_state.voiceTextEntries, std::move(e));
                 _stateDirty = true;
@@ -348,6 +350,13 @@ namespace Agentmaster::Msg
         {
             _voiceTextSaveNow(); // the words exist nowhere else yet
             _voiceTextPostEntry(noteMessageId);
+            for (const DropFile& file : files)
+            {
+                if (file.eyes)
+                {
+                    _react(file.messageId, kDropLinkedReaction); // 🤝: it goes with this text (an album wears one, on its first item)
+                }
+            }
         }
         else
         {
@@ -363,7 +372,8 @@ namespace Agentmaster::Msg
             _reply(threadId, VoiceTextNotCorrectedHtml(correctionError), false, json::Value{}, noteMessageId);
         }
         _log(L"[msg] voice2text topic: note " + std::to_wstring(noteMessageId) + L" goes up as text (" + std::to_wstring(words.size()) + L" chars" +
-             (correctionError.empty() ? L"" : L", not corrected: said under it") + (recorded ? L"" : L", without buttons: its topic was made again") + L")");
+             (files.empty() ? std::wstring{} : L", " + std::to_wstring(files.size()) + L" file(s)") + (correctionError.empty() ? L"" : L", not corrected: said under it") +
+             (recorded ? L"" : L", without buttons: its topic was made again") + L")");
     }
 
     void MessagingService::_voiceTextPostEntry(int64_t noteMessageId)
@@ -807,6 +817,10 @@ namespace Agentmaster::Msg
                 return std::wstring{ kVoiceTextBusyToast }; // its text stands further down already, and this message goes in a moment
             }
         }
+        if (const int64_t file = ParseVoiceTextUnlink(data); file > 0)
+        {
+            return _voiceTextUnlink(messageId, file); // a ✖ of the list below: it names its file, so it is no plain tap
+        }
         switch (tap)
         {
         case VoiceTextTap::Up:
@@ -831,6 +845,8 @@ namespace Agentmaster::Msg
             return _voiceTextAsk(messageId, VoiceTextAsk::None);
         case VoiceTextTap::Undo:
             return _voiceTextUndo(messageId);
+        case VoiceTextTap::Files:
+            return _voiceTextAsk(messageId, VoiceTextAsk::Files);
         case VoiceTextTap::None:
         default:
             return {}; // a button of a newer build: this one does not know it
@@ -1369,6 +1385,7 @@ namespace Agentmaster::Msg
 
     std::wstring MessagingService::_voiceTextAsk(int64_t messageId, VoiceTextAsk ask)
     {
+        std::wstring toast = ask == VoiceTextAsk::Delete ? L"Delete this text?" : std::wstring{ ask == VoiceTextAsk::Files ? kVoiceTextFilesToast : std::wstring_view{} };
         {
             std::lock_guard lk{ _mtx };
             auto& entries = _state.voiceTextEntries;
@@ -1382,16 +1399,60 @@ namespace Agentmaster::Msg
             {
                 return std::wstring{ kVoiceTextBusyToast };
             }
+            if (ask == VoiceTextAsk::Files && e.words.files.empty())
+            {
+                ask = VoiceTextAsk::None; // a 📎 drawn before the last file went: there is nothing to list, and the edit below takes it away
+                toast = kVoiceTextNoSuchFileToast;
+            }
             e.ask = ask;
             e.askUntilMs = ask == VoiceTextAsk::None ? 0 : WallMs() + kVoiceTextAskMs;
             _voiceTextLookAtMs = ask == VoiceTextAsk::None ? _voiceTextLookAtMs : (std::min)(_voiceTextLookAtMs, e.askUntilMs);
         }
         _voiceTextShow(messageId, SendPriority::Final);
-        return ask == VoiceTextAsk::Delete ? L"Delete this text?" : L"";
+        return toast;
+    }
+
+    std::wstring MessagingService::_voiceTextUnlink(int64_t messageId, int64_t fileMessageId)
+    {
+        std::optional<DropFile> off;
+        {
+            std::lock_guard lk{ _mtx };
+            auto& entries = _state.voiceTextEntries;
+            const size_t at = FindVoiceTextEntry(entries, messageId);
+            if (at == std::wstring::npos)
+            {
+                return std::wstring{ kVoiceTextUnknownToast };
+            }
+            VoiceTextEntry& e = entries[at];
+            if (e.busy)
+            {
+                return std::wstring{ kVoiceTextBusyToast };
+            }
+            off = UnlinkVoiceTextFile(e.words, fileMessageId);
+            // The list stays for the next file, with its time beginning anew; the last one takes it along.
+            const bool more = !e.words.files.empty();
+            e.ask = more ? VoiceTextAsk::Files : VoiceTextAsk::None;
+            e.askUntilMs = more ? WallMs() + kVoiceTextAskMs : 0;
+            _voiceTextLookAtMs = more ? (std::min)(_voiceTextLookAtMs, e.askUntilMs) : _voiceTextLookAtMs;
+        }
+        if (!off)
+        {
+            _voiceTextShow(messageId, SendPriority::Final); // the ✖ of a list drawn before: the user gets the one that is true now
+            return std::wstring{ kVoiceTextNoSuchFileToast };
+        }
+        _voiceTextSaveNow(); // before the message stops naming it: a restart would link it again
+        _voiceTextShow(messageId, SendPriority::Final);
+        if (off->eyes)
+        {
+            _react(off->messageId, L"");
+        }
+        _log(L"[msg] voice2text: file message " + std::to_wstring(fileMessageId) + L" taken off message " + std::to_wstring(messageId));
+        return VoiceTextUnlinkedToast(off->name);
     }
 
     std::wstring MessagingService::_voiceTextDelete(int64_t messageId)
     {
+        std::vector<DropFile> files; // of a text that was never sent: they stay in the chat, and go with nothing any more
         {
             std::lock_guard lk{ _mtx };
             auto& entries = _state.voiceTextEntries;
@@ -1405,6 +1466,11 @@ namespace Agentmaster::Msg
                 return std::wstring{ kVoiceTextBusyToast };
             }
             _state.voiceTextLeaving.push_back({ messageId, entries[at].words.noteMessageId, entries[at].postedMs, VoiceTextLeft::Deleted });
+            if (entries[at].words.sentMs == 0)
+            {
+                // A file that did go to a session keeps its 🤝: it says so, and there is nothing to take back.
+                files = std::move(entries[at].words.files);
+            }
             entries.erase(entries.begin() + static_cast<std::ptrdiff_t>(at));
             _stateDirty = true;
             _voiceTextTouchLocked(); // the texts around it may be the first or the last now
@@ -1412,6 +1478,13 @@ namespace Agentmaster::Msg
         _tickCv.notify_all();
         _voiceTextSaveNow(); // a crash before the delete is through: the next start knows that the message is to go
         _voiceTextSweep();
+        for (const DropFile& file : files)
+        {
+            if (file.eyes)
+            {
+                _react(file.messageId, L"");
+            }
+        }
         _log(L"[msg] voice2text: message " + std::to_wstring(messageId) + L" deleted by its owner");
         return std::wstring{ kVoiceTextDeletedToast };
     }
@@ -1449,6 +1522,7 @@ namespace Agentmaster::Msg
     {
         const int64_t now = WallMs();
         std::wstring words;
+        std::vector<DropFile> files;
         std::wstring asked;
         {
             std::lock_guard lk{ _mtx };
@@ -1473,6 +1547,7 @@ namespace Agentmaster::Msg
             else
             {
                 words = e.words.text;
+                files = e.words.files;
                 e.ask = VoiceTextAsk::None;
                 e.busy = true;
             }
@@ -1495,6 +1570,10 @@ namespace Agentmaster::Msg
                 giveUp();
                 return L"Telegram refuses new threads right now. Try again at " + TgClockText(until, now) + L".";
             }
+            // §21.69: the prompt names the files' temporary copies, as a caption's prompt does. They are fetched from now on, while the user
+            // answers the thread's questions; what is not there yet when the prompt goes is fetched then.
+            const std::wstring prompt = AddDropMentions(words, DropPathsOf(files));
+            _dropFetchAhead(files);
             OutItem item;
             item.prio = SendPriority::Final;
             item.method = L"createForumTopic";
@@ -1502,10 +1581,10 @@ namespace Agentmaster::Msg
             item.params.Set(L"chat_id", json::Value::MkNum(static_cast<double>(_ownerId)));
             item.params.Set(L"name", json::Value::MkStr(NewThreadNameForMessage(words))); // as Telegram names a thread opened from "All"
             auto self = weak_from_this();
-            item.onDone = [self, messageId, words](const TgResult& r) {
+            item.onDone = [self, messageId, prompt](const TgResult& r) {
                 if (const auto me = self.lock())
                 {
-                    me->_onVoiceTextThreadMade(messageId, words, r);
+                    me->_onVoiceTextThreadMade(messageId, prompt, r);
                 }
             };
             _enqueue(std::move(item));
@@ -1518,7 +1597,7 @@ namespace Agentmaster::Msg
         return L"\U0001F680 Opening a thread for it\x2026";
     }
 
-    void MessagingService::_onVoiceTextThreadMade(int64_t messageId, const std::wstring& words, const TgResult& r) noexcept
+    void MessagingService::_onVoiceTextThreadMade(int64_t messageId, const std::wstring& prompt, const TgResult& r) noexcept
     {
         try
         {
@@ -1550,11 +1629,11 @@ namespace Agentmaster::Msg
             auto self = weak_from_this();
             // The words are posted IN the thread, so the session's topic shows what it was started with; that post is the prompt's message.
             _sendText(
-                thread, VoiceTextPromptHtml(WallMs(), words), true, SendPriority::Final, L"", json::Value{},
-                [self, messageId, thread, words](const TgResult& posted) {
+                thread, VoiceTextPromptHtml(WallMs(), prompt), true, SendPriority::Final, L"", json::Value{},
+                [self, messageId, thread, prompt](const TgResult& posted) {
                     if (const auto me = self.lock())
                     {
-                        me->_onVoiceTextPromptPosted(messageId, thread, words, posted);
+                        me->_onVoiceTextPromptPosted(messageId, thread, prompt, posted);
                     }
                 },
                 0, false, nullptr, nullptr, false);
@@ -1568,7 +1647,7 @@ namespace Agentmaster::Msg
         }
     }
 
-    void MessagingService::_onVoiceTextPromptPosted(int64_t messageId, int64_t threadId, const std::wstring& words, const TgResult& r) noexcept
+    void MessagingService::_onVoiceTextPromptPosted(int64_t messageId, int64_t threadId, const std::wstring& prompt, const TgResult& r) noexcept
     {
         try
         {
@@ -1593,7 +1672,12 @@ namespace Agentmaster::Msg
             held.Set(L"date", json::Value::MkNum(static_cast<double>(WallMs() / 1000)));
             held.Set(L"chat", user);
             held.Set(L"from", std::move(user));
-            held.Set(L"text", json::Value::MkStr(words));
+            held.Set(L"text", json::Value::MkStr(prompt));
+            if (!FindDropMentions(prompt).empty())
+            {
+                // Read as a dropped file's caption is (§21.68.3): never as the session's note or a side question, which would lose the files.
+                held.Set(std::wstring{ kDropMessageKey }, json::Value::MkBool(true));
+            }
             // On a worker of its own, as every opened thread (_openNewSessionThread): the picker looks at every listed folder, and this is
             // the send loop's thread, which every other message waits for.
             std::thread([self = weak_from_this(), threadId, held = std::move(held)]() noexcept {
@@ -1615,9 +1699,12 @@ namespace Agentmaster::Msg
                 auto& entries = _state.voiceTextEntries;
                 if (const size_t at = FindVoiceTextEntry(entries, messageId); at != std::wstring::npos)
                 {
-                    entries[at].words.sentMs = WallMs();
-                    entries[at].words.other.clear(); // sent as it is: there is nothing left to undo
-                    entries[at].words.otherIsNewer = false;
+                    VoiceTextWords& w = entries[at].words;
+                    w.sentMs = WallMs();
+                    w.sentThreadId = threadId; // a file linked to the text from now on finds its prompt by these two, while it waits there
+                    w.sentMessageId = posted;
+                    w.other.clear(); // sent as it is: there is nothing left to undo
+                    w.otherIsNewer = false;
                     _stateDirty = true;
                 }
             }
@@ -1625,7 +1712,7 @@ namespace Agentmaster::Msg
             _voiceTextShow(messageId, SendPriority::Final, true); // ✅, still in the tap's scope
             _toastScopeTaps(L"\U0001F680 Sent. Its thread is first in the list and asks for the folder.");
             _log(L"[msg] voice2text: message " + std::to_wstring(messageId) + L" sent to a new session's thread " + std::to_wstring(threadId) + L" (" +
-                 std::to_wstring(words.size()) + L" chars)");
+                 std::to_wstring(prompt.size()) + L" chars)");
         }
         catch (...)
         {
@@ -1797,6 +1884,22 @@ namespace Agentmaster::Msg
         return true;
     }
 
+    std::pair<int64_t, uint32_t> MessagingService::_voiceTextOfEdit(const VoiceTextBoxEdit& edit) const
+    {
+        if (edit.marked)
+        {
+            return { edit.noteMessageId, edit.base };
+        }
+        std::lock_guard lk{ _mtx };
+        const auto& entries = _state.voiceTextEntries;
+        const size_t at = ClosestVoiceText(entries, edit.words);
+        if (at == std::wstring::npos)
+        {
+            return { 0, 0 };
+        }
+        return { entries[at].words.noteMessageId, VoiceTextBase(entries[at].words.text) }; // guessed: it can only mean the text as it is
+    }
+
     void MessagingService::_takeVoiceTextBoxEdit(const VoiceTextBoxEdit& edit, size_t length, int64_t messageId, int64_t threadId, VoiceTextChangeFrom from, int64_t openedThread)
     {
         const std::wstring how = std::wstring{ edit.marked ? L"marked" : L"marker lost" } + (from == VoiceTextChangeFrom::Elsewhere ? L", from outside the topic" : L"");
@@ -1807,24 +1910,15 @@ namespace Agentmaster::Msg
             LogNav(L"remote telegram voice2text edit (" + how + L") -> refused:split");
             return;
         }
-        VoiceTextChange change{ edit.noteMessageId, edit.base, edit.words, messageId, from, openedThread };
-        if (!edit.marked)
-        {
-            std::lock_guard lk{ _mtx };
-            if (const size_t at = ClosestVoiceText(_state.voiceTextEntries, edit.words); at != std::wstring::npos)
-            {
-                change.noteMessageId = _state.voiceTextEntries[at].words.noteMessageId;
-                change.base = VoiceTextBase(_state.voiceTextEntries[at].words.text); // guessed: it can only mean the text as it is
-            }
-        }
-        if (change.noteMessageId == 0)
+        const auto [noteMessageId, base] = _voiceTextOfEdit(edit);
+        if (noteMessageId == 0)
         {
             _reply(threadId, VoiceTextEditLostHtml(), false, json::Value{}, messageId);
             LogNav(L"remote telegram voice2text edit (" + how + L") -> refused:which");
             return;
         }
-        LogNav(L"remote telegram voice2text edit (" + how + L") note=" + std::to_wstring(change.noteMessageId) + L" chars=" + std::to_wstring(edit.words.size()));
-        _voiceTextChange(std::move(change));
+        LogNav(L"remote telegram voice2text edit (" + how + L") note=" + std::to_wstring(noteMessageId) + L" chars=" + std::to_wstring(edit.words.size()));
+        _voiceTextChange(VoiceTextChange{ noteMessageId, base, edit.words, messageId, from, openedThread });
     }
 
     void MessagingService::_takeVoiceTextTyped(const json::Value& msg, const std::wstring& typed, int64_t threadId)
@@ -1845,12 +1939,110 @@ namespace Agentmaster::Msg
             return;
         }
         LogNav(L"remote telegram voice2text typed msg=" + std::to_wstring(messageId) + L" chars=" + std::to_wstring(words.size()));
-        _voiceTextPost(threadId, messageId, words, {});
-        // A reply to something of the bot's that is no text it keeps was meant to be added somewhere: said, or the user would look for the words
-        // there. One to a message of their own needs no remark: it has no text any more, or it never had one.
-        const json::Value* quoted = QuotedMessage(msg, threadId);
-        const json::Value* from = quoted ? quoted->Find(L"from") : nullptr;
-        if (from && from->type == json::Value::Type::Obj && from->BoolAt(L"is_bot", false))
+        std::vector<DropFile> files;
+        if (std::optional<DropFile> loose = _voiceTextQuotedFile(msg, threadId))
+        {
+            files.push_back(std::move(*loose)); // words for a picture that was sent before them: one text with both
+        }
+        _voiceTextPost(threadId, messageId, words, {}, files);
+        if (RepliesToBot(msg, threadId))
+        {
+            // To something of the bot's that is no text it keeps: said, or the user would look for the words there.
+            _reply(threadId, VoiceTextReplyLostHtml(), false, json::Value{}, messageId);
+        }
+    }
+
+    std::optional<DropFile> MessagingService::_voiceTextQuotedFile(const json::Value& msg, int64_t threadId) const
+    {
+        const json::Value* quoted = QuotedMessageOf(msg, threadId);
+        if (!quoted || RepliesToBot(msg, threadId))
+        {
+            return std::nullopt;
+        }
+        const std::optional<DroppedFile> file = DroppedFileOf(*quoted);
+        if (!file || !DropUnusableWhy(*file).empty())
+        {
+            return std::nullopt; // the user heard when it came that a bot cannot take it
+        }
+        return _dropFileOf(*quoted, *file, true);
+    }
+
+    void MessagingService::_takeVoiceTextFiles(const std::vector<json::Value>& messages, int64_t threadId)
+    {
+        const int64_t messageId = messages.front().I64At(L"message_id", 0);
+        VoiceTextChange change;
+        change.messageId = messageId;
+        change.from = VoiceTextChangeFrom::Files;
+        std::vector<std::wstring> refused;
+        int64_t edited = 0; // the text whose ✏️ edit is the caption
+        for (const json::Value& msg : messages)
+        {
+            if (const std::optional<DroppedFile> file = DroppedFileOf(msg))
+            {
+                if (const std::wstring why = DropUnusableWhy(*file); why.empty())
+                {
+                    change.files.push_back(_dropFileOf(msg, *file, change.files.empty())); // an album wears one mark, on its first item
+                    change.messages.push_back(msg);
+                }
+                else
+                {
+                    refused.push_back(DropShownName(file->name) + L": " + why);
+                }
+            }
+            if (change.noteMessageId == 0)
+            {
+                change.noteMessageId = _voiceTextRepliedTo(msg, threadId); // of an album, the first item that says it speaks for all
+            }
+            // The caption is WORDS here, whatever it looks like, as every recording's in this topic is: nothing runs from this topic.
+            const std::wstring caption = msg.StrAt(L"caption");
+            const VoiceTextBoxEdit edit = ReadVoiceTextBoxEdit(caption, _linkBot());
+            if (edit.isEdit && edited == 0)
+            {
+                // ✏️ had put a text into the input box, and the user added a picture before sending it.
+                const auto [note, base] = _voiceTextOfEdit(edit);
+                edited = note;
+                change.base = base;
+                if (edited > 0)
+                {
+                    change.words = JoinVoiceText(edit.words, change.words);
+                    continue;
+                }
+            }
+            change.words = JoinVoiceText(change.words, TypedVoiceTextWords(edit.isEdit ? std::wstring_view{ edit.words } : std::wstring_view{ caption }));
+        }
+        change.noteMessageId = edited > 0 ? edited : change.noteMessageId; // the text it came out of, whatever the message replies to
+        const bool one = change.files.size() == 1;
+        LogNav(L"remote telegram voice2text files msg=" + std::to_wstring(messageId) + L" files=" + std::to_wstring(change.files.size()) + L" refused=" + std::to_wstring(refused.size()) +
+               L" caption=" + std::to_wstring(change.words.size()) + (change.noteMessageId > 0 ? L" -> note=" + std::to_wstring(change.noteMessageId) : std::wstring{ L" -> no text" }));
+        if (!refused.empty())
+        {
+            change.messages.clear(); // a prompt 🚀 has made already must get all of it or nothing: 🚀 again sends what there is
+            _reply(threadId, DropNotLinkedHtml(refused), false, json::Value{}, messageId);
+        }
+        if (change.noteMessageId > 0)
+        {
+            if (!change.files.empty() || !change.words.empty())
+            {
+                _voiceTextChange(std::move(change));
+            }
+            return;
+        }
+        if (change.words.empty())
+        {
+            if (!change.files.empty())
+            {
+                _reply(threadId, VoiceTextFilesHtml(VoiceTextFilesAnswer::NoText, one, false), false, json::Value{}, messageId);
+            }
+            return;
+        }
+        // Words with files, for no text: a text of their own.
+        std::vector<DropFile> files = std::move(change.files);
+        if (std::optional<DropFile> loose = _voiceTextQuotedFile(messages.front(), threadId))
+        {
+            files.insert(files.begin(), std::move(*loose));
+        }
+        _voiceTextPost(threadId, messageId, change.words, {}, files);
+        if (RepliesToBot(messages.front(), threadId))
         {
             _reply(threadId, VoiceTextReplyLostHtml(), false, json::Value{}, messageId);
         }
@@ -1863,7 +2055,7 @@ namespace Agentmaster::Msg
         {
             return known;
         }
-        const json::Value* quoted = QuotedMessage(msg, threadId);
+        const json::Value* quoted = QuotedMessageOf(msg, threadId);
         if (!quoted)
         {
             return 0;
@@ -2008,6 +2200,7 @@ namespace Agentmaster::Msg
         bool known = false;
         bool waits = false;
         VoiceTextChangeResult result = VoiceTextChangeResult::MovedOn;
+        VoiceTextLinked was; // a change that brings files
         {
             std::lock_guard lk{ _mtx };
             auto& entries = _state.voiceTextEntries;
@@ -2029,7 +2222,20 @@ namespace Agentmaster::Msg
                     VoiceTextEntry& e = entries[at];
                     known = true;
                     textMessageId = e.messageId;
-                    result = change.from == VoiceTextChangeFrom::Append ? AppendVoiceTextWords(e.words, change.words) : ChangeVoiceTextWords(e.words, change.base, change.words);
+                    if (change.from == VoiceTextChangeFrom::Files)
+                    {
+                        was.sentMs = e.words.sentMs; // what 🚀 has sent until now: linking makes a text that was never sent
+                        was.sentThreadId = e.words.sentThreadId;
+                        was.sentMessageId = e.words.sentMessageId;
+                        result = LinkVoiceTextFiles(e.words, change.files, change.words, change.base);
+                        was.base = VoiceTextBase(e.words.text);
+                        was.files = e.words.files.size();
+                        was.prompt = was.sentMs > 0 ? AddDropMentions(e.words.text, DropPathsOf(e.words.files)) : std::wstring{};
+                    }
+                    else
+                    {
+                        result = change.from == VoiceTextChangeFrom::Append ? AppendVoiceTextWords(e.words, change.words) : ChangeVoiceTextWords(e.words, change.base, change.words);
+                    }
                     if (result == VoiceTextChangeResult::Changed)
                     {
                         e.ask = VoiceTextAsk::None;
@@ -2050,6 +2256,15 @@ namespace Agentmaster::Msg
         if (waits)
         {
             _tickCv.notify_all();
+            return;
+        }
+        if (change.from == VoiceTextChangeFrom::Files)
+        {
+            was.known = known;
+            was.result = result;
+            was.threadId = threadId;
+            was.textMessageId = textMessageId;
+            _voiceTextFilesDone(change, was);
             return;
         }
         const std::wstring how = change.from == VoiceTextChangeFrom::Reply  ? L"Claude" :
@@ -2114,6 +2329,151 @@ namespace Agentmaster::Msg
               result == VoiceTextChangeResult::TooLong ? L"together they are too long" :
                                                          L"it changed meanwhile") +
              L")");
+    }
+
+    // ===== files linked to a text (§21.69) ===========================================================================
+
+    void MessagingService::_voiceTextFilesDone(const VoiceTextChange& change, const VoiceTextLinked& was)
+    {
+        const bool one = change.files.size() == 1;
+        const std::wstring what = L"[msg] voice2text: " + std::to_wstring(change.files.size()) + L" file(s) of message " + std::to_wstring(change.messageId) +
+                                  (change.words.empty() ? std::wstring{} : L" with a caption of " + std::to_wstring(change.words.size()) + L" chars");
+        if (was.known && was.result == VoiceTextChangeResult::Changed)
+        {
+            _voiceTextSaveNow(); // before the chat says so
+            for (const DropFile& file : change.files)
+            {
+                if (file.eyes)
+                {
+                    _react(file.messageId, kDropLinkedReaction); // first: where a queued prompt takes the file below, its own mark comes after this one
+                }
+            }
+            const bool sent = was.sentMs > 0 && !change.files.empty();
+            // An edit that came with the picture has replaced the words that went: that prompt cannot become this text any more.
+            const bool caught = sent && change.base == 0 && _linkToSentPrompt(was.sentThreadId, was.sentMessageId, change.messages, VoiceTextPromptHtml(was.sentMs, was.prompt));
+            if (caught)
+            {
+                {
+                    std::lock_guard lk{ _mtx };
+                    auto& entries = _state.voiceTextEntries;
+                    const size_t at = FindVoiceTextEntryByNote(entries, change.noteMessageId);
+                    VoiceTextWords* const w = at == std::wstring::npos ? nullptr : &entries[at].words;
+                    if (w && w->sentMs == 0 && w->files.size() == was.files && VoiceTextBase(w->text) == was.base) // else it changed since: that was never sent
+                    {
+                        w->sentMs = was.sentMs; // its session gets it as it is now, so it is sent, as before
+                        w->sentThreadId = was.sentThreadId;
+                        w->sentMessageId = was.sentMessageId;
+                        w->other.clear(); // a caption taken back here would not leave the prompt
+                        w->otherIsNewer = false;
+                    }
+                }
+                _voiceTextSaveNow();
+            }
+            _voiceTextShow(was.textMessageId, SendPriority::Final);
+            if (sent && !caught)
+            {
+                _reply(was.threadId, VoiceTextFilesHtml(VoiceTextFilesAnswer::SentWithout, one, false), false, json::Value{}, change.messageId);
+            }
+            _log(what + L" linked to the text of note " + std::to_wstring(change.noteMessageId) +
+                 (caught ? L"; its prompt still waits and has them too" : sent ? L"; its prompt went without them" : L""));
+            return;
+        }
+        if (was.known && was.result == VoiceTextChangeResult::MovedOn)
+        {
+            // An edit ✏️ began, sent with a picture, of a text that changed since. Both are still in the user's message.
+            _reply(was.threadId, VoiceTextNotChangedHtml(was.result, change.from), false, json::Value{}, change.messageId);
+            _log(what + L" not used: the text of note " + std::to_wstring(change.noteMessageId) + L" changed after that edit began");
+            return;
+        }
+        // The text is gone, or it cannot take them: the caption is a text of its own, which has them.
+        const bool ownText = !change.words.empty();
+        if (ownText)
+        {
+            _voiceTextPost(was.threadId, change.messageId, change.words, {}, change.files);
+        }
+        std::wstring told;
+        if (change.files.empty())
+        {
+            // None of them could be taken, which was said when they came: what is left is a typed reply's words.
+            told = was.known ? VoiceTextNotChangedHtml(was.result, VoiceTextChangeFrom::Append) : VoiceTextGoneHtml(VoiceTextChangeFrom::Append);
+        }
+        else
+        {
+            const VoiceTextFilesAnswer answer = !was.known                                      ? VoiceTextFilesAnswer::Gone :
+                                                was.result == VoiceTextChangeResult::TooLong ? VoiceTextFilesAnswer::TooLong :
+                                                                                               VoiceTextFilesAnswer::TooMany;
+            told = VoiceTextFilesHtml(answer, one, ownText);
+        }
+        _reply(was.threadId, told, false, json::Value{}, change.messageId);
+        _log(what + L" not linked to the text of note " + std::to_wstring(change.noteMessageId) + L" (" +
+             (!was.known ? L"it is gone" : was.result == VoiceTextChangeResult::TooLong ? L"together they are too long" : L"it has too many files") + L")" +
+             (ownText ? L"; the caption is a text of its own" : L""));
+    }
+
+    bool MessagingService::_linkToSentPrompt(int64_t threadId, int64_t promptMessageId, const std::vector<json::Value>& messages, const std::wstring& html)
+    {
+        if (threadId <= 0 || promptMessageId <= 0 || messages.empty())
+        {
+            return false; // sent by a build that kept no address, or a file of them could not be taken
+        }
+        std::vector<json::Value> copies;
+        copies.reserve(messages.size());
+        for (const json::Value& msg : messages)
+        {
+            copies.push_back(DropMessageFor(msg, threadId, promptMessageId));
+        }
+        std::wstring sessionId;
+        bool waits = false; // the thread's session is not up yet: the files wait there with the words
+        bool picker = false;
+        {
+            // One look for all three: a bind leaves its list only once its topic is recorded (_adoptBoundThreads), so the thread is in one of them.
+            std::lock_guard lk{ _mtx };
+            const auto hold = [&copies](std::vector<json::Value>& held) {
+                if (held.size() + copies.size() > kNewThreadHeldMax)
+                {
+                    return false;
+                }
+                held.insert(held.end(), copies.begin(), copies.end());
+                return true;
+            };
+            const auto bind = std::find_if(_threadBinds.begin(), _threadBinds.end(), [threadId](const ThreadBind& b) { return b.threadId == threadId; });
+            if (const auto nt = _newThreads.find(threadId); nt != _newThreads.end())
+            {
+                waits = picker = hold(nt->second.held);
+                nt->second.lastUseMs = waits ? WallMs() : nt->second.lastUseMs;
+            }
+            else if (bind != _threadBinds.end())
+            {
+                waits = hold(bind->held); // the words are in there, or were handed over a moment ago: these come after them either way
+            }
+            else
+            {
+                const auto topic = std::find_if(_state.topics.begin(), _state.topics.end(), [threadId](const auto& t) { return t.second.threadId == threadId; });
+                sessionId = topic == _state.topics.end() ? std::wstring{} : topic->first;
+            }
+            _stateDirty = _stateDirty || waits; // the held messages are saved with their wizard, or their bind (§21.25)
+        }
+        if (waits)
+        {
+            if (html.size() <= kTelegramMessageMaxChars) // a longer one is spread over messages, of which only the last is known
+            {
+                _editText(promptMessageId, html, SendPriority::Final, L"", json::Value{});
+            }
+            if (picker)
+            {
+                _showNewThreadPicker(threadId); // it counts what the thread holds
+            }
+            return true;
+        }
+        bool all = !sessionId.empty();
+        for (const json::Value& msg : copies)
+        {
+            const std::optional<DroppedFile> file = DroppedFileOf(msg);
+            // Every one is asked for, also after one that failed: an album's items are linked one by one, and those that can be are.
+            const bool linked = !sessionId.empty() && file && _dropLink(msg, *file, sessionId, threadId, false, true) == DropLinked::Done;
+            all = all && linked;
+        }
+        return all;
     }
 
     // ===== leaving the chat ==========================================================================================

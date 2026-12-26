@@ -6,7 +6,8 @@
 // lifecycle on telegram" — then the decisions of §21.57.3: a TICKET under each waiting message, the number's keycap on its line and
 // on its buttons; ⚡ Steer, 🗑 Delete, ⏫ Move Up, 🔗 Merge (after an approved preview, the second text on a NEW line); ↩ Undo; a
 // reply of ❌ removes, a reply of ➕ queues a message again; a message deleted in Telegram is left out at its send; and LEFT-OVER
-// messages (their session closed or parked while they waited) follow the runner like the PC's own queue.
+// messages (their session closed or parked while they waited) follow the runner like the PC's own queue. A FILE sent as a reply to a
+// waiting message is LINKED to it (§21.69): a part of its prompt, like a merged message, that never counts as a message of its own.
 //
 // It WRAPS the one queue (SessionInfo::queue): every control is an operation the PC's Prompt Queue already has (Send now, Delete,
 // Move up) or a plain queueing; the ticket is a VIEW of the queue, rebuilt from it at every tick, so a change made at the PC shows
@@ -22,6 +23,7 @@
 #include <algorithm> // std::find, std::any_of
 #include <cstddef>
 #include <cstdint>
+#include <iterator> // std::make_move_iterator
 #include <map>
 #include <optional>
 #include <string>
@@ -30,6 +32,7 @@
 #include <vector>
 
 #include "Json.h"
+#include "MessagingDrop.h" // a prompt's files: its words and paths apart, a file's name (§21.68, §21.69)
 #include "MessagingFromQueue.h" // IsTopicPrompt (a prompt typed in the topic), TurnInFlightState (through MessagingSessionControl.h)
 #include "MessagingModels.h" // RemoteCommand / RemoteKind (an edit's reading), WithTopicTitleRowAfterHeader (the ticket's title row)
 #include "SessionModels.h" // QueuedPrompt, RemotePromptPart, SessionInfo, SessionState, PromptStatus, AutorunnerMode
@@ -287,24 +290,281 @@ namespace Agentmaster::Msg
     }
 
     /// <summary>
-    /// The text of a merged prompt: its parts' texts in order, each on a NEW LINE after the one before (the user's rule: "The merge
-    /// is at a new line at the bottom. no just appending"). One part gives its own text.
+    /// What a REPLY in a session's topic points at: the message itself, and what the service knows it to stand for. One reading for the
+    /// ❌ and ➕ gestures (§21.57.7) and for a file that is linked to a waiting message (§21.69).
     /// </summary>
-    /// <param name="parts">The parts.</param>
+    struct QueueReplyTarget
+    {
+        int64_t messageId{ 0 }; // the message replied to
+        int64_t standsFor{ 0 }; // the user's message it repeats or belongs to: a voice note's for its 🎤 echo, an album's part for another of its pictures (0 = none)
+        std::wstring ticketOf; // the prompt whose ticket it is ("" = no ticket)
+    };
+
+    /// <summary>Is the reply about this prompt?</summary>
+    /// <param name="target">What the reply points at.</param>
+    /// <param name="q">The queued prompt.</param>
+    /// <returns>True for the prompt's ticket, one of its messages, or a message that stands for one.</returns>
+    inline bool QueueReplyMeans(const QueueReplyTarget& target, const QueuedPrompt& q) noexcept
+    {
+        return (!target.ticketOf.empty() && q.id == target.ticketOf) || PromptHasMessage(q, target.messageId) || PromptHasMessage(q, target.standsFor);
+    }
+
+    /// <summary>
+    /// The text of a prompt made of several messages (🔗 Merge, a linked file): its parts' WORDS in order, each on a NEW LINE after the
+    /// one before (the user's rule: "The merge is at a new line at the bottom. no just appending"), and the files of all of them on ONE
+    /// last line — a line of files per part would collapse the paste (MessagingDrop.h). One part gives its own text, as it is.
+    /// </summary>
+    /// <param name="parts">The parts. One without words (a file alone, a voice note still being transcribed) adds no line.</param>
     /// <returns>The prompt's text.</returns>
     /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
     inline std::wstring MergedRemoteText(const std::vector<RemotePromptPart>& parts)
     {
-        std::wstring out;
-        for (size_t i = 0; i < parts.size(); ++i)
+        if (parts.size() == 1)
         {
-            if (i > 0)
-            {
-                out += L'\n';
-            }
-            out += parts[i].text;
+            return parts.front().text;
         }
-        return out;
+        std::wstring words;
+        std::vector<std::wstring> files;
+        for (const auto& part : parts)
+        {
+            const std::wstring own = DropWordsOf(part.text);
+            if (!own.empty())
+            {
+                if (!words.empty())
+                {
+                    words += L'\n';
+                }
+                words += own;
+            }
+            std::vector<std::wstring> paths = DropPathsIn(part.text);
+            files.insert(files.end(), std::make_move_iterator(paths.begin()), std::make_move_iterator(paths.end()));
+        }
+        return files.empty() ? words : AddDropMentions(words, files);
+    }
+
+    /// <summary>A phone prompt's LABEL (the line every list of the queue shows): its first line, a dropped file by its name.</summary>
+    /// <param name="text">The prompt's text.</param>
+    /// <returns>The label.</returns>
+    /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+    inline std::wstring RemotePromptLabel(std::wstring_view text)
+    {
+        return TgFirstLine(DropTextForDisplay(text), 56);
+    }
+
+    /// <summary>
+    /// Puts a prompt's text and label together again after one of its parts changed. ⚠ A voice note's SLOT (§21.65) keeps its empty text
+    /// and its "transcribing" label: its own words are not in yet, and files or a caption must never go out without them.
+    /// </summary>
+    /// <param name="q">The queued prompt (the caller's registry Update); it has parts.</param>
+    /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+    inline void RejoinRemoteParts(QueuedPrompt& q)
+    {
+        if (q.remoteTranscribing)
+        {
+            return;
+        }
+        q.text = MergedRemoteText(q.remoteParts);
+        q.label = RemotePromptLabel(q.text);
+    }
+
+    // ===== linked files (§21.69) ========================================================================================
+
+    /// <summary>
+    /// LINKS a file to a waiting prompt: it becomes a part of the prompt, right behind the message it replies to, and goes with it. The
+    /// prompt keeps its place, its message and its ticket; an edit of the caption, a deleted file message and a ❌ reply each find the
+    /// part by its message.
+    /// </summary>
+    /// <remarks>
+    /// Call it inside the registry Update that found the prompt WAITING: the scheduler reads the text in the same update that marks a
+    /// prompt sent, so a file linked there is in it, and one that came later is told so instead (WaitingDrop::late).
+    /// </remarks>
+    /// <param name="q">The prompt: one of the topic's (IsTopicPrompt), a voice note's slot included.</param>
+    /// <param name="repliedTo">The message the file replies to (one the prompt does not know, such as its ticket: the file goes last).</param>
+    /// <param name="albumPart">The part an earlier item of the same ALBUM made, by its message id (0 = the first item, or no album).</param>
+    /// <param name="messageId">The file's message.</param>
+    /// <param name="words">The file's caption ("" = none): a line of its own in the prompt.</param>
+    /// <param name="paths">The files' temporary copies. None (a file too large to take, of which only the caption is left): the words are then
+    /// a message merged in, not a linked file.</param>
+    /// <returns>The message id its part has now: what the album's next item passes as <paramref name="albumPart"/>.</returns>
+    /// <exception cref="std::bad_alloc">If the parts or the text cannot be allocated.</exception>
+    inline int64_t LinkDropToPrompt(QueuedPrompt& q, int64_t repliedTo, int64_t albumPart, int64_t messageId, std::wstring_view words, const std::vector<std::wstring>& paths)
+    {
+        if (q.remoteParts.empty())
+        {
+            q.remoteParts = PromptPartsOf(q); // the prompt's own message is its first part from now on
+        }
+        const auto withId = [&q](int64_t id) {
+            return id <= 0 ? q.remoteParts.end() : std::find_if(q.remoteParts.begin(), q.remoteParts.end(), [id](const RemotePromptPart& p) { return p.messageId == id; });
+        };
+        int64_t made = messageId;
+        if (const auto album = withId(albumPart); album != q.remoteParts.end())
+        {
+            // An album is ONE part: ❌ on any of its pictures takes all of them, as deleting the album in Telegram does.
+            album->text = AddToDropText(album->text, words, paths);
+            album->linked = album->linked || !paths.empty();
+            if (!words.empty() && messageId > 0)
+            {
+                album->messageId = messageId; // the item that has the caption: an edit of it is found by this id
+            }
+            made = album->messageId;
+        }
+        else
+        {
+            const auto owner = withId(repliedTo);
+            auto at = owner == q.remoteParts.end() ? owner : owner + 1;
+            while (at != q.remoteParts.end() && at->linked)
+            {
+                ++at; // behind the files that were linked before it
+            }
+            q.remoteParts.insert(at, RemotePromptPart{ messageId, AddDropMentions(words, paths), !paths.empty() });
+        }
+        RejoinRemoteParts(q);
+        return made;
+    }
+
+    /// <summary>
+    /// The mark a WAITING prompt puts on one of its messages: ✍, or 🤝 on a file linked to it. Asked wherever a prompt comes (back) into the
+    /// queue, so a picture never turns from "goes with that message" into a prompt of its own.
+    /// </summary>
+    /// <param name="q">The queued prompt.</param>
+    /// <param name="messageId">One of its messages (PromptMessageIds).</param>
+    /// <returns>The reaction, in the Bot API list's own spelling.</returns>
+    inline std::wstring_view WaitingMarkOf(const QueuedPrompt& q, int64_t messageId) noexcept
+    {
+        const bool linked = std::any_of(q.remoteParts.begin(), q.remoteParts.end(), [messageId](const RemotePromptPart& p) { return p.linked && p.messageId == messageId; });
+        return linked ? kDropLinkedReaction : std::wstring_view{ L"\x270D" };
+    }
+
+    /// <summary>
+    /// Takes a LINKED file out of a waiting prompt again (a ❌ reply to its message); the rest of the prompt stays as it is. A part that
+    /// was MERGED in is left alone: a ❌ on it means the whole prompt, as it always did.
+    /// </summary>
+    /// <param name="q">The queued prompt (the caller's registry Update).</param>
+    /// <param name="messageId">The message the ❌ replies to (an album's item already named by its part).</param>
+    /// <returns>True when it was a linked file of this prompt and is out.</returns>
+    /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+    inline bool UnlinkDropFromPrompt(QueuedPrompt& q, int64_t messageId)
+    {
+        const auto at = std::find_if(q.remoteParts.begin(), q.remoteParts.end(), [messageId](const RemotePromptPart& p) { return messageId > 0 && p.linked && p.messageId == messageId; });
+        if (at == q.remoteParts.end())
+        {
+            return false;
+        }
+        q.remoteParts.erase(at);
+        RejoinRemoteParts(q);
+        return true;
+    }
+
+    /// <summary>What is left of a waiting prompt once messages of it were deleted in Telegram (LeaveOutMessages).</summary>
+    struct PromptLeftOut
+    {
+        bool whole{ false }; // nothing that can be sent is left: the prompt leaves the queue
+        std::vector<RemotePromptPart> files; // `whole` only: files whose words are gone; they wait for new ones
+    };
+
+    /// <summary>
+    /// Leaves messages the user DELETED in Telegram out of a waiting prompt (§21.57.6). Files that were linked to deleted words never go
+    /// alone, since nothing would tell Claude what to do with them: with no words left at all, they come back to the caller, to wait for the
+    /// user's next message.
+    /// </summary>
+    /// <remarks>
+    /// A prompt whose OWN message is gone stands for the first one left from then on (its reactions, its ticket's quote, the check before a
+    /// steer): a prompt that went on naming a deleted message would be refused as deleted at every later try.
+    /// </remarks>
+    /// <param name="q">The queued prompt (the caller's registry Update, which takes it out of the queue for `whole`).</param>
+    /// <param name="gone">The deleted messages.</param>
+    /// <returns>What is left. For `whole`, <paramref name="q"/> is as it was.</returns>
+    /// <exception cref="std::bad_alloc">If the parts or the text cannot be allocated.</exception>
+    inline PromptLeftOut LeaveOutMessages(QueuedPrompt& q, const std::vector<int64_t>& gone)
+    {
+        const auto isGone = [&gone](int64_t id) { return std::find(gone.begin(), gone.end(), id) != gone.end(); };
+        std::vector<RemotePromptPart> parts = PromptPartsOf(q);
+        parts.erase(std::remove_if(parts.begin(), parts.end(), [&isGone](const RemotePromptPart& p) { return isGone(p.messageId); }), parts.end());
+        PromptLeftOut left;
+        // A voice note's slot (§21.65) has no words yet, but they are coming: its part counts as one with words.
+        if (!std::any_of(parts.begin(), parts.end(), [](const RemotePromptPart& p) { return !p.linked || !IsDropFilesOnly(p.text); }))
+        {
+            left.whole = true;
+            left.files = std::move(parts);
+            return left;
+        }
+        // A message of words goes first, before files that lost theirs; with none left, the first file that has a caption.
+        auto lead = std::find_if(parts.begin(), parts.end(), [](const RemotePromptPart& p) { return !p.linked; });
+        if (lead == parts.end())
+        {
+            lead = std::find_if(parts.begin(), parts.end(), [](const RemotePromptPart& p) { return !IsDropFilesOnly(p.text); });
+        }
+        std::rotate(parts.begin(), lead, lead + 1);
+        parts.front().linked = false;
+        if (isGone(TopicMessageIdOf(q)))
+        {
+            q.remoteSource = L"telegram:" + std::to_wstring(parts.front().messageId);
+        }
+        q.remoteParts = std::move(parts);
+        RejoinRemoteParts(q);
+        if (q.remoteParts.size() == 1)
+        {
+            q.remoteParts.clear(); // a plain prompt again: its one message is remoteSource
+        }
+        return left;
+    }
+
+    /// <summary>
+    /// One message of a prompt made of several, as a prompt of its OWN (a ➕ reply to it): its words with the files linked to it. Asked
+    /// about a linked file it answers for the message that file is linked to: the file alone would be a prompt without words.
+    /// </summary>
+    /// <param name="parts">The prompt's parts.</param>
+    /// <param name="at">The part whose message the reply is to.</param>
+    /// <returns>The text ("" for an index past the parts).</returns>
+    /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+    inline std::wstring RemotePartWithFiles(const std::vector<RemotePromptPart>& parts, size_t at)
+    {
+        if (at >= parts.size())
+        {
+            return {};
+        }
+        while (at > 0 && parts[at].linked)
+        {
+            --at;
+        }
+        std::vector<RemotePromptPart> own{ parts[at] };
+        for (size_t i = at + 1; i < parts.size() && parts[i].linked; ++i)
+        {
+            own.push_back(parts[i]);
+        }
+        return MergedRemoteText(own);
+    }
+
+    /// <summary>The files linked to a prompt, for its ticket's line: "invoice.pdf", "3 files", "" for none.</summary>
+    /// <param name="parts">The prompt's parts.</param>
+    /// <returns>The words (not escaped).</returns>
+    /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+    inline std::wstring LinkedFilesText(const std::vector<RemotePromptPart>& parts)
+    {
+        std::vector<std::wstring> paths;
+        for (const auto& part : parts)
+        {
+            if (part.linked)
+            {
+                const std::vector<std::wstring> own = DropPathsIn(part.text);
+                paths.insert(paths.end(), own.begin(), own.end());
+            }
+        }
+        if (paths.empty())
+        {
+            return {};
+        }
+        return paths.size() == 1 ? DropShownName(DropNameOfPath(paths.front())) : std::to_wstring(paths.size()) + L" files";
+    }
+
+    /// <summary>
+    /// How many MESSAGES a prompt was merged from (its ticket's "🔗 2 messages"): a linked file is not one, the ticket names it apart.
+    /// </summary>
+    /// <param name="parts">The prompt's parts (empty for a plain prompt).</param>
+    /// <returns>The count, at least 1.</returns>
+    inline size_t MergedMessageCount(const std::vector<RemotePromptPart>& parts) noexcept
+    {
+        return (std::max)(size_t{ 1 }, static_cast<size_t>(std::count_if(parts.begin(), parts.end(), [](const RemotePromptPart& p) { return !p.linked; })));
     }
 
     // ===== where a prompt stands in the queue ===========================================================================
@@ -581,7 +841,8 @@ namespace Agentmaster::Msg
         std::wstring promptId; // the prompt (its buttons' data)
         size_t position{ 1 }; // Live / MergePreview: the prompt's place (its keycap)
         TicketWhy why{ TicketWhy::None }; // Live: why it waits
-        size_t partCount{ 1 }; // Live: how many messages the prompt is made of (2+ after a merge)
+        size_t partCount{ 1 }; // Live: how many messages the prompt is made of (2+ after a merge; MergedMessageCount)
+        std::wstring linkedFiles; // Live, §21.69: the files linked to it (LinkedFilesText; "" = none)
         int64_t editedAtMs{ 0 }; // Live: when the user last edited its message (0 = never)
         bool canSteer{ true }; // Live: ⚡ Steer is offered (the session is open)
         bool canMoveUp{ false }; // Live: ⏫ Move Up is offered (a waiting prompt is above it)
@@ -635,6 +896,10 @@ namespace Agentmaster::Msg
             if (f.partCount >= 2)
             {
                 line += L" \x00B7 \U0001F517 " + std::to_wstring(f.partCount) + L" messages";
+            }
+            if (!f.linkedFiles.empty())
+            {
+                line += L" \x00B7 \U0001F4CE " + TgEscapeHtml(f.linkedFiles); // the 🤝 on the file's own message says it too
             }
             if (f.editedAtMs > 0)
             {

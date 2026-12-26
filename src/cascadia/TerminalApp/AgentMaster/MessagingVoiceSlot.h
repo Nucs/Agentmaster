@@ -28,6 +28,7 @@
 #include <utility>
 #include <vector>
 
+#include "MessagingQueueTickets.h" // RejoinRemoteParts (files linked to a note while it was transcribed, §21.69)
 #include "Scheduler.h" // kAnswersQuestionOk (the user's own words answer an open question themselves, D30)
 #include "SessionModels.h" // QueuedPrompt, PromptStatus, PromptGate, PromptOrigin, kTranscribingPromptLabel
 #include "TelegramFormat.h" // TgEscapeHtml, TgFirstLine
@@ -166,8 +167,9 @@ namespace Agentmaster::Msg
 
     /// <summary>
     /// The transcript FILLS a slot: the words become the prompt's text and label, and the slot is an ordinary phone prompt from now
-    /// on — its id, its place, its source, its "waited" stamp, its left-over mark and its ticket all stay. A prompt that is not a
-    /// slot any more (filled already, or never one) is left as it is, so a second fill can never overwrite words.
+    /// on — its id, its place, its source, its "waited" stamp, its left-over mark and its ticket all stay. Files that were LINKED to
+    /// the note while it was transcribed (§21.69) go with its words. A prompt that is not a slot any more (filled already, or never
+    /// one) is left as it is, so a second fill can never overwrite words.
     /// </summary>
     /// <param name="q">The queued prompt (the caller's registry Update, under its lock).</param>
     /// <param name="words">The words as they go to the session (the topic's reading of the transcript).</param>
@@ -179,9 +181,15 @@ namespace Agentmaster::Msg
         {
             return false;
         }
+        q.remoteTranscribing = false; // first: RejoinRemoteParts leaves a slot alone
+        if (!q.remoteParts.empty())
+        {
+            q.remoteParts.front().text = std::move(words); // the note is always the first part (LinkDropToPrompt made it)
+            RejoinRemoteParts(q);
+            return true;
+        }
         q.label = TgFirstLine(words, 56);
         q.text = std::move(words);
-        q.remoteTranscribing = false;
         return true;
     }
 

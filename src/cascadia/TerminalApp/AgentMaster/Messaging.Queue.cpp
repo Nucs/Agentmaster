@@ -38,9 +38,6 @@ namespace Agentmaster::Msg
             return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
         }
 
-        /// <summary>The ✍ a waiting phone prompt's messages show (the reaction _queueRemotePrompt sets).</summary>
-        constexpr std::wstring_view kQueuedMark = L"\x270D";
-
         /// <summary>
         /// A beat between a message's queueing and its ticket's post: the queue takes a message at a ready moment within seconds
         /// (the 5 s remote settle), and a ticket posted and deleted again in that time would only flash in the topic.
@@ -508,7 +505,8 @@ namespace Agentmaster::Msg
         if (rec.phase == TicketPhase::Live && q && s)
         {
             f.why = why;
-            f.partCount = (std::max)(size_t{ 1 }, q->remoteParts.size());
+            f.partCount = MergedMessageCount(q->remoteParts);
+            f.linkedFiles = LinkedFilesText(q->remoteParts); // §21.69
             f.editedAtMs = rec.editedAtMs;
             f.canSteer = s->live;
             f.canMoveUp = above != nullptr && s->live;
@@ -649,7 +647,21 @@ namespace Agentmaster::Msg
                                 {
                                     q.remoteSource = L"telegram:" + std::to_wstring(id);
                                     q.remoteThreadId = threadId;
-                                    q.remoteParts.clear();
+                                    if (!q.remoteTranscribing)
+                                    {
+                                        q.remoteParts.clear();
+                                        break;
+                                    }
+                                    // §21.69: a voice note's words are still to come, and the files linked to it are nowhere but in its
+                                    // parts. Those stay, without the messages that went with the old topic.
+                                    for (auto& part : q.remoteParts)
+                                    {
+                                        part.messageId = 0;
+                                    }
+                                    if (!q.remoteParts.empty())
+                                    {
+                                        q.remoteParts.front().messageId = id;
+                                    }
                                     break;
                                 }
                             }
@@ -912,7 +924,7 @@ namespace Agentmaster::Msg
             nav(already ? L"armed:already" : L"armed:transcribing");
             return std::wstring{ already ? kVoiceSteerAlreadyArmedToast : kVoiceSteerArmedToast };
         }
-        const QueuedPrompt copy = *found;
+        QueuedPrompt copy = *found;
         const SteerAction action = DecideSteer(copy.text, s->live, s->started, s->external, s->state, s->pendingBoxState);
         if (action == SteerAction::Closed || action == SteerAction::Usage)
         {
@@ -922,9 +934,17 @@ namespace Agentmaster::Msg
         // §21.57.6: the user may have deleted the message since it was queued: a deleted message is never sent.
         if (action == SteerAction::Send && IsTopicPrompt(copy) && !_remotePreSendCheck(sessionId, copy))
         {
-            nav(L"left-out:deleted");
-            _syncTicketsOf(sessionId);
-            return L"That message was deleted in Telegram: it is left out.";
+            // One message of a merged prompt, or a linked file, may be all that was deleted: the rest still waits, and it is what the user
+            // wants sent.
+            const auto after = _session(sessionId);
+            const QueuedPrompt* rest = after ? FindPrompt(*after, promptId) : nullptr;
+            if (!rest || !PromptWaits(*rest))
+            {
+                nav(L"left-out:deleted");
+                _syncTicketsOf(sessionId);
+                return L"That message was deleted in Telegram: it is left out.";
+            }
+            copy = *rest;
         }
         const bool sendNow = action == SteerAction::Send;
         const int64_t now = WallMs();
@@ -1203,10 +1223,12 @@ namespace Agentmaster::Msg
             }
             _stateDirty = true;
         }
+        const int64_t own = TopicMessageIdOf(u.prompt);
         for (const int64_t id : ids)
         {
-            // §21.65: a voice note put back while its words are still being transcribed wears its 👀 again (the user's pick), not ✍.
-            _react(id, u.prompt.remoteTranscribing ? kVoiceHeardMark : kQueuedMark);
+            // §21.65: a voice note put back while its words are still being transcribed wears its 👀 again (the user's pick), not ✍. §21.69:
+            // a file that was linked to it, or to any other message, wears its 🤝.
+            _react(id, u.prompt.remoteTranscribing && id == own ? kVoiceHeardMark : WaitingMarkOf(u.prompt, id));
         }
         _log(L"[msg] " + ShortId(u.sessionId) + L" queued prompt put back by Undo (message " + IdsText(ids) + L")");
         LogNav(L"remote telegram queue undo " + ShortId(u.sessionId) + L" -> restored");
@@ -1354,9 +1376,8 @@ namespace Agentmaster::Msg
             std::vector<RemotePromptPart> parts = PromptPartsOf(*upper);
             const std::vector<RemotePromptPart> lowerParts = PromptPartsOf(*li);
             parts.insert(parts.end(), lowerParts.begin(), lowerParts.end());
-            upper->remoteParts = parts;
-            upper->text = MergedRemoteText(parts); // a NEW line between them (the user's rule)
-            upper->label = TgFirstLine(upper->text, 56);
+            upper->remoteParts = std::move(parts);
+            RejoinRemoteParts(*upper); // a NEW line between them (the user's rule), every file of both on one last line
             if (upper->remoteQueuedBusyUnixMs == 0)
             {
                 // §21.44: the merged prompt waited if either part did — its "sent from the queue" line is then posted.
@@ -1475,7 +1496,7 @@ namespace Agentmaster::Msg
         }
         for (const int64_t id : ids)
         {
-            _react(id, kQueuedMark);
+            _react(id, WaitingMarkOf(p, id));
         }
         if (!s->started && !s->external && _hooks.sessionAction)
         {
@@ -1586,41 +1607,37 @@ namespace Agentmaster::Msg
             }
             if (gone.empty())
             {
+                // §21.69: a file may have been linked to the prompt while this asked Telegram. The text that goes is the one the prompt has
+                // when it is marked sent, so that file's copy must be here too.
+                const auto s = _session(sessionId);
+                const QueuedPrompt* fresh = s ? FindPrompt(*s, prompt.id) : nullptr;
+                if (fresh && PromptWaits(*fresh) && fresh->text != prompt.text)
+                {
+                    _dropFetchMissing(sessionId, *fresh);
+                }
                 return true;
             }
-            // The user deleted the message (or some parts of a merged prompt): those leave the queue.
+            // The user deleted the message (or some parts of a merged prompt, or a linked file): those leave the queue.
             bool whole = false;
             bool changed = false;
+            std::vector<RemotePromptPart> files; // §21.69: linked files whose words are gone
+            std::vector<int64_t> left; // the messages of what is left
             _registry->Update(sessionId, [&](SessionInfo& ss) {
                 const auto it = std::find_if(ss.queue.begin(), ss.queue.end(), [&](const QueuedPrompt& x) { return x.id == prompt.id; });
-                if (it == ss.queue.end() || !PromptWaits(*it))
+                if (it == ss.queue.end() || !PromptWaits(*it) || std::none_of(gone.begin(), gone.end(), [&](int64_t id) { return PromptHasMessage(*it, id); }))
                 {
                     return;
                 }
-                std::vector<RemotePromptPart> parts = PromptPartsOf(*it);
-                parts.erase(std::remove_if(parts.begin(), parts.end(), [&](const RemotePromptPart& part) {
-                                return std::find(gone.begin(), gone.end(), part.messageId) != gone.end();
-                            }),
-                            parts.end());
-                if (parts.empty())
+                PromptLeftOut out = LeaveOutMessages(*it, gone);
+                changed = true;
+                whole = out.whole;
+                files = std::move(out.files);
+                if (whole)
                 {
                     ss.queue.erase(it);
-                    whole = true;
-                    changed = true;
                     return;
                 }
-                if (parts.size() == 1)
-                {
-                    it->remoteSource = L"telegram:" + std::to_wstring(parts.front().messageId);
-                    it->remoteParts.clear();
-                }
-                else
-                {
-                    it->remoteParts = parts;
-                }
-                it->text = MergedRemoteText(parts);
-                it->label = TgFirstLine(it->text, 56);
-                changed = true;
+                left = PromptMessageIds(*it);
             });
             if (!changed)
             {
@@ -1644,6 +1661,8 @@ namespace Agentmaster::Msg
                 _tickRequested = true; // the ticket ends at the next tick, not a period later
             }
             _tickCv.notify_all();
+            _noteReactedWhere(prompt.id, sessionId, std::move(left)); // nothing for a prompt that is gone
+            _dropWaitAgain(sessionId, files);
             _log(L"[msg] " + ShortId(sessionId) + L" phone message " + IdsText(gone) + L" was deleted in Telegram before its send; " +
                  (whole ? L"left out of the queue" : L"its part left out of the merged prompt"));
             LogNav(L"remote telegram queue deleted-message " + ShortId(sessionId) + (whole ? L" -> left out" : L" -> part left out"));
@@ -1694,6 +1713,29 @@ namespace Agentmaster::Msg
 
     // ===== the ❌ and ➕ replies ===========================================================================================
 
+    QueueReplyTarget MessagingService::_queueReplyTargetLocked(int64_t messageId) const
+    {
+        QueueReplyTarget target;
+        if (messageId <= 0)
+        {
+            return target; // a ticket whose post is still on its way has no message either: "none" must not match it
+        }
+        target.messageId = messageId;
+        for (const auto& [pid, t] : _tickets)
+        {
+            if (t.messageId == messageId)
+            {
+                target.ticketOf = pid;
+                break;
+            }
+        }
+        if (const auto e = _voiceEchoNotes.find(messageId); e != _voiceEchoNotes.end())
+        {
+            target.standsFor = e->second;
+        }
+        return target;
+    }
+
     bool MessagingService::_takeQueueReply(const std::wstring& sessionId, const json::Value& msg, int64_t threadId)
     {
         const QueueReplyKind kind = ClassifyQueueReply(msg.StrAt(L"text"));
@@ -1701,17 +1743,10 @@ namespace Agentmaster::Msg
         {
             return false;
         }
-        const json::Value* rt = msg.Find(L"reply_to_message");
-        if (!rt || rt->type != json::Value::Type::Obj)
+        const json::Value* rt = QuotedMessageOf(msg, threadId);
+        if (!rt)
         {
             return false; // a lone ❌ or + that replies to nothing is an ordinary message
-        }
-        const int64_t target = rt->I64At(L"message_id", 0);
-        // In a topic, a message that replies to nothing still carries reply_to_message: the topic's creation message (its id is the
-        // thread's). Only a REAL reply is a gesture.
-        if (target <= 0 || target == threadId || rt->Find(L"forum_topic_created"))
-        {
-            return false;
         }
         const int64_t msgId = msg.I64At(L"message_id", 0);
         const int64_t now = WallMs();
@@ -1721,26 +1756,12 @@ namespace Agentmaster::Msg
             return false;
         }
         // What the reply points at: a ticket, a voice note's 🎤 echo, or a message of a prompt.
-        std::wstring ticketPrompt;
-        int64_t noteId = 0;
+        QueueReplyTarget target;
         {
             std::lock_guard lk{ _mtx };
-            for (const auto& [pid, t] : _tickets)
-            {
-                if (t.messageId == target)
-                {
-                    ticketPrompt = pid;
-                    break;
-                }
-            }
-            if (const auto e = _voiceEchoNotes.find(target); e != _voiceEchoNotes.end())
-            {
-                noteId = e->second;
-            }
+            target = _queueReplyTargetLocked(rt->I64At(L"message_id", 0));
         }
-        const auto matches = [&](const QueuedPrompt& q) {
-            return (!ticketPrompt.empty() && q.id == ticketPrompt) || PromptHasMessage(q, target) || (noteId > 0 && PromptHasMessage(q, noteId));
-        };
+        const auto matches = [&target](const QueuedPrompt& q) { return QueueReplyMeans(target, q); };
         if (kind == QueueReplyKind::Remove)
         {
             const QueuedPrompt* waiting = nullptr;
@@ -1764,6 +1785,33 @@ namespace Agentmaster::Msg
             if (waiting)
             {
                 const std::wstring pid = waiting->id; // copied: the removal changes the queue
+                // §21.69: on a LINKED file it means that file alone (an album: all of it); its message, or the part the message belongs to.
+                int64_t file = 0;
+                std::vector<int64_t> left;
+                _registry->Update(sessionId, [&](SessionInfo& ss) {
+                    const auto it = std::find_if(ss.queue.begin(), ss.queue.end(), [&pid](const QueuedPrompt& x) { return x.id == pid; });
+                    if (it == ss.queue.end() || !PromptWaits(*it))
+                    {
+                        return;
+                    }
+                    file = UnlinkDropFromPrompt(*it, target.messageId) ? target.messageId : UnlinkDropFromPrompt(*it, target.standsFor) ? target.standsFor : 0;
+                    left = PromptMessageIds(*it);
+                });
+                if (file != 0)
+                {
+                    _noteReactedWhere(pid, sessionId, std::move(left));
+                    {
+                        std::lock_guard lk{ _mtx };
+                        ++_ticketGen[pid]; // its line no longer names the file
+                        _stateDirty = true;
+                    }
+                    _react(file, L"");
+                    _syncTicketsOf(sessionId);
+                    _deleteChatMessage(msgId, SendPriority::Final, {});
+                    _log(L"[msg] " + ShortId(sessionId) + L" linked file message " + std::to_wstring(file) + L" taken out of prompt " + ShortId(pid) + L" by a reply \x274C");
+                    LogNav(L"remote telegram queue reply-x " + ShortId(sessionId) + L" -> unlinked");
+                    return true;
+                }
                 _removeQueuedPrompt(sessionId, pid, L"a reply \x274C");
                 _deleteChatMessage(msgId, SendPriority::Final, {}); // the gesture did its work: the ❌ goes (a bot may, in a private chat)
                 return true;
@@ -1795,11 +1843,12 @@ namespace Agentmaster::Msg
                 LogNav(L"remote telegram queue reply-plus " + ShortId(sessionId) + L" -> refused:transcribing");
                 return true;
             }
-            for (const auto& part : it->remoteParts)
+            for (size_t i = 0; i < it->remoteParts.size(); ++i)
             {
-                if (part.messageId == target || (noteId > 0 && part.messageId == noteId))
+                const int64_t id = it->remoteParts[i].messageId;
+                if (id > 0 && (id == target.messageId || id == target.standsFor))
                 {
-                    words = part.text;
+                    words = RemotePartWithFiles(it->remoteParts, i); // §21.69: with the files linked to that message
                     break;
                 }
             }

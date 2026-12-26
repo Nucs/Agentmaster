@@ -902,13 +902,17 @@ namespace Agentmaster::Msg
         // again, so every reader below — the voice path, the /search pair, the wizard, the hand-over — reads the message where the
         // user meant it. An edit of a moved message is routed the same way. The mark keeps the copy from being routed twice; a
         // message the voice lane hands back was routed when it first came; a service message (no content) never takes part.
+        // §21.69: and a REPLY to such words, written in "All" too, is about them: it follows them into their thread, however much later.
         if (!fromVoiceLane && !msg.BoolAt(kNewThreadMovedKey) && NewThreadMessageCarriesContent(msg))
         {
             const int64_t messageId = msg.I64At(L"message_id", 0);
             int64_t routed = 0;
+            bool reply = false;
             {
                 std::lock_guard lk{ _mtx };
-                routed = _openerFollow.Route(threadId, msg.I64At(L"date", 0), messageId, edited);
+                routed = edited ? 0 : _movedReplyThreadLocked(msg);
+                reply = routed != 0;
+                routed = reply ? routed : _openerFollow.Route(threadId, msg.I64At(L"date", 0), messageId, edited);
             }
             if (threadId == 0 && routed != 0)
             {
@@ -917,8 +921,9 @@ namespace Agentmaster::Msg
                                                      json::Value::MkBool(true));
                 _log(L"[msg] new thread " + std::to_wstring(routed) + L": " +
                      (edited ? L"an edit of its opener (message " + std::to_wstring(messageId) + L") came without the thread's id; it goes to the thread" :
+                      reply  ? L"message " + std::to_wstring(messageId) + L", written in \x201C" L"All\x201D, replies to words of its; taken as the thread's" :
                                L"its opener (message " + std::to_wstring(messageId) + L") came without the thread's id (Telegram Android's \x201C" L"All\x201D view); taken as the thread's"));
-                LogNav(L"remote telegram new-thread " + std::to_wstring(routed) + (edited ? L" opener-edit" : L" opener") + L" msg=" + std::to_wstring(messageId));
+                LogNav(L"remote telegram new-thread " + std::to_wstring(routed) + (edited ? L" opener-edit" : reply ? L" reply" : L" opener") + L" msg=" + std::to_wstring(messageId));
                 _handleMessage(moved, edited, fromVoiceLane);
                 return;
             }
@@ -986,9 +991,9 @@ namespace Agentmaster::Msg
         // follow-up reach the session (or, in the 🔎 Search topic, the Search agent) in the order the user sent them. The tick
         // hands a held message back here with fromVoiceLane set, which skips this step (it must never be held twice).
         // §21.68: a dropped FILE (a document, a photo, a video) comes first: it takes its own place in the lane and is downloaded at once,
-        // then read as its caption with the file. Held in the lane like a typed message, it would be downloaded only once its turn came, a
-        // stop would lose it, and an edit of its caption would change nothing.
-        if (_dropTake(msg, sessionId, threadId, bindHandingOver, edited))
+        // then read as its caption with the file. Held in the lane like a typed message, it would be downloaded only once its turn came. Only
+        // one that may reply to something the lane still holds waits there (§21.69), and comes back here in its turn.
+        if (_dropTake(msg, sessionId, threadId, bindHandingOver, edited, false, fromVoiceLane))
         {
             return;
         }
@@ -1149,6 +1154,7 @@ namespace Agentmaster::Msg
                         if (q.remoteParts.empty())
                         {
                             q.text = ReplaceDropWords(q.text, decision.text);
+                            q.label = RemotePromptLabel(q.text);
                         }
                         else
                         {
@@ -1159,9 +1165,8 @@ namespace Agentmaster::Msg
                                     part.text = ReplaceDropWords(part.text, decision.text);
                                 }
                             }
-                            q.text = MergedRemoteText(q.remoteParts);
+                            RejoinRemoteParts(q); // the caption of a file linked to a voice note may change before the note has words (§21.69)
                         }
-                        q.label = TgFirstLine(DropTextForDisplay(q.text), 56);
                         replaced = true;
                         break;
                     }
@@ -1543,6 +1548,7 @@ namespace Agentmaster::Msg
         bool external = false;
         RemoteWait waits = RemoteWait::None;
         std::vector<int64_t> messageIds; // the prompt's messages: the note's — or the re-post that stands for it in a newer topic (§21.57.8)
+        std::vector<std::wstring_view> marks; // each one's reaction while it waits: ✍, or the 🤝 of a file linked to the note (§21.69)
         _registry->Update(sessionId, [&](SessionInfo& ss) {
             const size_t at = FindVoiceSlot(ss.queue, slotId);
             if (at == std::wstring::npos)
@@ -1552,6 +1558,10 @@ namespace Agentmaster::Msg
             QueuedPrompt& q = ss.queue[at];
             filled = FillVoiceSlotPrompt(q, text);
             messageIds = PromptMessageIds(q);
+            for (const int64_t id : messageIds)
+            {
+                marks.push_back(WaitingMarkOf(q, id));
+            }
             if (filled && q.remoteQueuedBusyUnixMs == 0)
             {
                 // §21.44: a slot that waits for a turn NOW — one typed at the PC, a delivery, or a message ahead of it while it was
@@ -1579,9 +1589,9 @@ namespace Agentmaster::Msg
         }
         _tickCv.notify_all();
         _noteReactedWhere(slotId, sessionId, messageIds); // §21.57.9 fix 1: its ✍ comes off if it leaves the queue by any way
-        for (const int64_t id : messageIds)
+        for (size_t i = 0; i < messageIds.size(); ++i)
         {
-            _react(id, L"\x270D"); // the user's pick: 👀 while transcribed, ✍ once the words are in and it waits
+            _react(messageIds[i], marks[i]); // the user's pick: 👀 while transcribed, ✍ once the words are in and it waits
         }
         LogNav(L"remote telegram queue " + ShortId(sessionId) + L" chars=" + std::to_wstring(text.size()) + L" (a voice note's words, its place kept)");
         _log(L"[msg] " + ShortId(sessionId) + L" queued from topic (message " + std::to_wstring(messageId) + L", " + std::to_wstring(text.size()) +
@@ -3913,9 +3923,15 @@ namespace Agentmaster::Msg
             }
             if (next != before->queue.end() && IsTopicPrompt(*next) && !_remotePreSendCheck(sessionId, *next))
             {
-                _reply(threadId, L"The next queued message was deleted in Telegram: it is left out. /sendnow again sends the one after it.", false);
-                LogNav(L"remote telegram send-now " + ShortId(sessionId) + L" -> left-out:deleted");
-                return;
+                // One message of a merged prompt, or a linked file, may be all that was deleted: the rest is next in line still, and goes below.
+                const auto after = _registry->Get(sessionId);
+                const bool waits = after && std::any_of(after->queue.begin(), after->queue.end(), [&next](const QueuedPrompt& q) { return q.id == next->id && PromptWaits(q); });
+                if (!waits)
+                {
+                    _reply(threadId, L"The next queued message was deleted in Telegram: it is left out. /sendnow again sends the one after it.", false);
+                    LogNav(L"remote telegram send-now " + ShortId(sessionId) + L" -> left-out:deleted");
+                    return;
+                }
             }
         }
         // The Manager's Send-now recipe: mark the first Pending prompt Sent, then the ONE send seam.
@@ -6037,6 +6053,34 @@ namespace Agentmaster::Msg
         return true;
     }
 
+    int64_t MessagingService::_movedReplyThreadLocked(const json::Value& msg)
+    {
+        if (msg.I64At(L"message_thread_id", 0) != 0)
+        {
+            return 0; // it says itself where it belongs
+        }
+        const json::Value* quoted = QuotedMessageOf(msg, 0);
+        const std::wstring album = msg.StrAt(L"media_group_id");
+        int64_t thread = quoted ? _openerFollow.MovedThreadOf(quoted->I64At(L"message_id", 0)) : 0;
+        if (thread == 0 && !album.empty() && _movedReplyAlbum.first == album)
+        {
+            thread = _movedReplyAlbum.second;
+        }
+        const bool there = thread != 0 && (_newThreads.count(thread) > 0 ||
+                                           std::any_of(_threadBinds.begin(), _threadBinds.end(), [thread](const ThreadBind& b) { return b.threadId == thread; }) ||
+                                           std::any_of(_state.topics.begin(), _state.topics.end(), [thread](const auto& t) { return t.second.threadId == thread; }));
+        if (!there)
+        {
+            return 0; // no reply to moved words, or their thread was cancelled or closed: it is the main view's, like anything written there
+        }
+        if (!album.empty())
+        {
+            _movedReplyAlbum = { album, thread };
+        }
+        _openerFollow.Remember(msg.I64At(L"message_id", 0), thread); // it lies in "All" as well: its edits, and a reply to it, find the thread
+        return thread;
+    }
+
     void MessagingService::_holdForNewThread(int64_t threadId, const json::Value& msg, bool edited)
     {
         const std::wstring text = msg.StrAt(L"text");
@@ -7499,7 +7543,7 @@ namespace Agentmaster::Msg
         std::vector<std::wstring> texts;
         for (const auto& m : rec.held)
         {
-            texts.push_back(m.StrAt(L"text"));
+            texts.push_back(MessageForDisplay(m)); // a file by its name, with its caption
         }
         if (!texts.empty())
         {
